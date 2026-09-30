@@ -649,6 +649,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // Slots of the per-event TC count buffer filled by CountSurvivingTCs, read back in one copy.
+  namespace tcCount {
+    enum : unsigned int {
+      kPT5 = 0,  // surviving objects
+      kPT3,
+      kT5,
+      kT4,
+      kPLS,
+      kSegmentOverflows,  // overflow counters
+      kTripletOverflows,
+      kQuintupletOverflows,
+      kT5byMDOverflows,
+      kT5CapDrops,
+      kN
+    };
+  }  // namespace tcCount
+
   // TC counts with the conditions of the Add*TrackCandidate kernels: exact for the pT5s (a demoted one is a T5 TC),
   // pT3s and T5s (they also size the CrossCleanT4 buckets), upper bounds for the T4s and pLSs.
   struct CountSurvivingTCs {
@@ -664,20 +681,28 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   PixelSeedsConst pixelSeeds,
                                   PixelSegmentsConst pixelSegments,
                                   ObjectRangesConst ranges,
-                                  unsigned int* nSurviving,
+                                  unsigned int* tcStageCounts,
                                   bool tc_pls_triplets) const {
+      // The overflow counters ride along, read back in the same copy.
+      if (cms::alpakatools::once_per_grid(acc)) {
+        tcStageCounts[tcCount::kSegmentOverflows] = ranges.nSegmentOverflows();
+        tcStageCounts[tcCount::kTripletOverflows] = ranges.nTripletOverflows();
+        tcStageCounts[tcCount::kQuintupletOverflows] = ranges.nQuintupletOverflows();
+        tcStageCounts[tcCount::kT5byMDOverflows] = ranges.nT5byMDOverflows();
+        tcStageCounts[tcCount::kT5CapDrops] = ranges.nQuintupletCapDrops();
+      }
       // Count surviving pT5s
       unsigned int nPixelQuintuplets = pixelQuintuplets.nPixelQuintuplets();
       for (unsigned int i : cms::alpakatools::uniform_elements(acc, nPixelQuintuplets)) {
         if (!pixelQuintuplets.isDup()[i])
-          alpaka::atomicAdd(acc, &nSurviving[0], 1u, alpaka::hierarchy::Blocks{});
+          alpaka::atomicAdd(acc, &tcStageCounts[tcCount::kPT5], 1u, alpaka::hierarchy::Blocks{});
       }
 
       // Count surviving pT3s
       unsigned int nPixelTriplets = pixelTriplets.nPixelTriplets();
       for (unsigned int i : cms::alpakatools::uniform_elements(acc, nPixelTriplets)) {
         if (!pixelTriplets.isDup()[i])
-          alpaka::atomicAdd(acc, &nSurviving[1], 1u, alpaka::hierarchy::Blocks{});
+          alpaka::atomicAdd(acc, &tcStageCounts[tcCount::kPT3], 1u, alpaka::hierarchy::Blocks{});
       }
 
       // Count surviving T5s
@@ -688,7 +713,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         for (unsigned int jdx = 0; jdx < nQuints; ++jdx) {
           unsigned int quintupletIndex = ranges.quintupletModuleIndices()[idx] + jdx;
           if (!quintuplets.isDup()[quintupletIndex] && !quintuplets.partOfPT5()[quintupletIndex])
-            alpaka::atomicAdd(acc, &nSurviving[2], 1u, alpaka::hierarchy::Blocks{});
+            alpaka::atomicAdd(acc, &tcStageCounts[tcCount::kT5], 1u, alpaka::hierarchy::Blocks{});
         }
       }
 
@@ -700,7 +725,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         for (unsigned int jdx = 0; jdx < nQuads; ++jdx) {
           unsigned int quadrupletIndex = ranges.quadrupletModuleIndices()[idx] + jdx;
           if (!quadruplets.isDup()[quadrupletIndex])
-            alpaka::atomicAdd(acc, &nSurviving[3], 1u, alpaka::hierarchy::Blocks{});
+            alpaka::atomicAdd(acc, &tcStageCounts[tcCount::kT4], 1u, alpaka::hierarchy::Blocks{});
         }
       }
 
@@ -708,7 +733,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       unsigned int nPixels = segmentsOccupancy.nSegments()[nLowerModules];
       for (unsigned int i : cms::alpakatools::uniform_elements(acc, nPixels)) {
         if ((tc_pls_triplets || pixelSeeds.isQuad()[i]) && !pixelSegments.isDup()[i])
-          alpaka::atomicAdd(acc, &nSurviving[4], 1u, alpaka::hierarchy::Blocks{});
+          alpaka::atomicAdd(acc, &tcStageCounts[tcCount::kPLS], 1u, alpaka::hierarchy::Blocks{});
       }
     }
   };
@@ -722,9 +747,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   PixelSeedsConst pixelSeeds,
                                   ObjectRangesConst ranges,
                                   unsigned int nAllocated) const {
-      // implementation is 1D with a single block
-      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[0] == 1));
-
       unsigned int nPixelTriplets = pixelTriplets.nPixelTriplets();
       unsigned int pLS_offset = ranges.segmentModuleIndices()[nLowerModules];
       for (unsigned int pixelTripletIndex : cms::alpakatools::uniform_elements(acc, nPixelTriplets)) {
@@ -732,16 +754,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           continue;
 
         unsigned int trackCandidateIdx =
-            alpaka::atomicAdd(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Threads{});
+            alpaka::atomicAdd(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Blocks{});
         if (trackCandidateIdx >= nAllocated) {
 #ifdef WARNINGS
           printf("Track Candidate excess alert! Type = pT3");
 #endif
-          alpaka::atomicSub(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Threads{});
+          alpaka::atomicSub(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Blocks{});
           break;
 
         } else {
-          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatespT3(), 1u, alpaka::hierarchy::Threads{});
+          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatespT3(), 1u, alpaka::hierarchy::Blocks{});
 
           float radius = 0.5f * (__H2F(pixelTriplets.pixelRadius()[pixelTripletIndex]) +
                                  __H2F(pixelTriplets.tripletRadius()[pixelTripletIndex]));
@@ -864,9 +886,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   PixelSegments pixelSegments,
                                   ObjectRangesConst ranges,
                                   unsigned int nAllocated) const {
-      // implementation is 1D with a single block
-      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[0] == 1));
-
       int nPixelQuintuplets = pixelQuintuplets.nPixelQuintuplets();
       unsigned int pLS_offset = ranges.segmentModuleIndices()[nLowerModules];
       for (int pixelQuintupletIndex : cms::alpakatools::uniform_elements(acc, nPixelQuintuplets)) {
@@ -874,12 +893,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           continue;
 
         unsigned int trackCandidateIdx =
-            alpaka::atomicAdd(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Threads{});
+            alpaka::atomicAdd(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Blocks{});
         if (trackCandidateIdx >= nAllocated) {
 #ifdef WARNINGS
           printf("Track Candidate excess alert! Type = pT5");
 #endif
-          alpaka::atomicSub(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Threads{});
+          alpaka::atomicSub(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Blocks{});
           break;
 
         } else if (__H2F(pixelQuintuplets.pixelRadius()[pixelQuintupletIndex]) >= kpT5HighPtRadius &&
@@ -887,7 +906,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           // Above 5 GeV no chi2 cut checks the pixel-T5 pairing, so in dense environments a genuine T5 is often
           // paired with a foreign pLS. Such a pT5 is written as a T5 TC and its pLS is kept dead.
           // Below 5 GeV the pairing is already checked by the rPhi chi2 cuts when the pT5 is built.
-          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatesT5(), 1u, alpaka::hierarchy::Threads{});
+          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatesT5(), 1u, alpaka::hierarchy::Blocks{});
           unsigned int quintupletIndex = pixelQuintuplets.quintupletIndices()[pixelQuintupletIndex];
           // Kill the pLS so that CrossCleanpLS / AddpLSasTrackCandidate skip it.
           // Keeping pLS barely increases jet core efficiency and it increases the DR
@@ -907,7 +926,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                     trackCandidateIdx,
                                     quintupletIndex);
         } else {
-          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatespT5(), 1u, alpaka::hierarchy::Threads{});
+          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatespT5(), 1u, alpaka::hierarchy::Blocks{});
 
           float radius = 0.5f * (__H2F(pixelQuintuplets.pixelRadius()[pixelQuintupletIndex]) +
                                  __H2F(pixelQuintuplets.quintupletRadius()[pixelQuintupletIndex]));
