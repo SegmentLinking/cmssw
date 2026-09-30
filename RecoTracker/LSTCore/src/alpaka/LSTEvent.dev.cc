@@ -128,13 +128,17 @@ namespace {
                         cells.start.data());
   }
 
+  // Work division flat over n elements, threadsPerBlock threads per block.
+  auto makeFlatWorkDiv(alpaka_common::Vec3D const& maxGridBlockExtent, unsigned int n, unsigned int threadsPerBlock) {
+    return cms::alpakatools::make_workdiv<Acc1D>(
+        std::clamp(cms::alpakatools::divide_up_by(n, threadsPerBlock), 1u, maxGridBlocks<Acc1D>(maxGridBlockExtent)),
+        threadsPerBlock);
+  }
+
   // Work division flat over nObjects for the count and fill passes of the cleaning grids and hit buckets.
   auto makeCellFillWorkDiv(alpaka_common::Vec3D const& maxGridBlockExtent, unsigned int nObjects) {
     constexpr unsigned int kThreadsPerBlock = 64;
-    return cms::alpakatools::make_workdiv<Acc1D>(
-        std::clamp(
-            cms::alpakatools::divide_up_by(nObjects, kThreadsPerBlock), 1u, maxGridBlocks<Acc1D>(maxGridBlockExtent)),
-        kThreadsPerBlock);
+    return makeFlatWorkDiv(maxGridBlockExtent, nObjects, kThreadsPerBlock);
   }
 }  // namespace
 
@@ -344,11 +348,13 @@ void LSTEvent::createMiniDoublets() {
   // Hit pairs accepted by CountMiniDoublets, one bit mask per lower hit (indexed by hit); transient.
   const int32_t nHits = lstInputDC_->size()[0];
   auto mdPassMask_buf = cms::alpakatools::make_device_buffer<MDPassMaskType[]>(queue_, nHits);
+  // Cut terms of the hits that set the MD cut, once per hit (indexed by hit); transient.
+  auto mdHitTerms_buf = cms::alpakatools::make_device_buffer<MDHitTerms[]>(queue_, nHits);
   float mdPassMaskMB = 0;
   if (objectsStatistics_) {
-    mdPassMaskMB = bufferMB(mdPassMask_buf);
+    mdPassMaskMB = bufferMB(mdPassMask_buf) + bufferMB(mdHitTerms_buf);
     trackTransientMB(mdPassMaskMB);
-    lstWarning("[MEM] (transient) MiniDoublet pass masks: {} hits ({:.1f} MB)", nHits, mdPassMaskMB);
+    lstWarning("[MEM] (transient) MiniDoublet pass masks and hit terms: {} hits ({:.1f} MB)", nHits, mdPassMaskMB);
   }
 
   auto rangesOccupancy = rangesDC_->view();
@@ -375,6 +381,16 @@ void LSTEvent::createMiniDoublets() {
        1u},
       {kMDCountModulesPerBlock, kMDCountLowerHitThreads});
 
+  // The count's work division: modules over y, their hits over x.
+  alpaka::exec<Acc2D>(queue_,
+                      countMiniDoublets_workDiv,
+                      FillMDHitTerms{},
+                      modules_.const_view().modules(),
+                      hitsDC_->const_view().extended(),
+                      hitsDC_->const_view().ranges(),
+                      mdHitTerms_buf.data(),
+                      ptCut_);
+
   alpaka::exec<Acc2D>(queue_,
                       countMiniDoublets_workDiv,
                       CountMiniDoublets{},
@@ -384,6 +400,7 @@ void LSTEvent::createMiniDoublets() {
                       hitsDC_->const_view().ranges(),
                       rangesDC_->view(),
                       mdPassMask_buf.data(),
+                      mdHitTerms_buf.data(),
                       ptCut_,
                       clustSizeCut_);
 
@@ -457,6 +474,7 @@ void LSTEvent::createMiniDoublets() {
                       miniDoubletsDC_->view().miniDoubletsOccupancy(),
                       rangesDC_->const_view(),
                       mdPassMask_buf.data(),
+                      mdHitTerms_buf.data(),
                       ptCut_,
                       clustSizeCut_);
 
@@ -506,13 +524,25 @@ void LSTEvent::createSegmentsWithModuleMap() {
   // First mask bit of each connected module slot of each inner module, filled by CountMiniDoubletConnections; transient.
   auto segSlotOffsets_buf =
       cms::alpakatools::make_device_buffer<uint16_t[]>(queue_, nLowerModules_ * max_connected_modules);
+  // Outer-MD terms of the segment selection (asin of the anchor rt), once per OT MD; transient.
+  auto outerMDTerms_buf = cms::alpakatools::make_device_buffer<SegOuterMDTerms[]>(queue_, nTotalMDsOT_);
   float segPassMaskMB = 0;
   if (objectsStatistics_) {
-    segPassMaskMB = bufferMB(segPassMask_buf) + bufferMB(segSlotOffsets_buf);
+    segPassMaskMB = bufferMB(segPassMask_buf) + bufferMB(segSlotOffsets_buf) + bufferMB(outerMDTerms_buf);
     trackTransientMB(segPassMaskMB);
-    lstWarning(
-        "[MEM] (transient) Segment pass masks and slot offsets: {} MDs ({:.1f} MB)", nTotalMDsOT_, segPassMaskMB);
+    lstWarning("[MEM] (transient) Segment pass masks, slot offsets and outer-MD terms: {} MDs ({:.1f} MB)",
+               nTotalMDsOT_,
+               segPassMaskMB);
   }
+
+  constexpr unsigned int kSegOuterMDTermsThreads = 256;  // threads per block, one OT MD each (tuning value)
+  alpaka::exec<Acc1D>(queue_,
+                      makeFlatWorkDiv(maxGridBlockExtent_, nTotalMDsOT_, kSegOuterMDTermsThreads),
+                      FillSegOuterMDTerms{},
+                      miniDoubletsDC_->const_view().miniDoublets(),
+                      nTotalMDsOT_,
+                      outerMDTerms_buf.data(),
+                      ptCut_);
 
   // One block per inner module: connected modules over y, their MD pairs over x (tuning values; the kernel uses no
   // warp-level operations).
@@ -532,6 +562,7 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       rangesDC_->const_view(),
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
+                      outerMDTerms_buf.data(),
                       ptCut_);
 
   auto const createSegmentArrayRanges_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
@@ -592,6 +623,7 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       rangesDC_->view(),
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
+                      outerMDTerms_buf.data(),
                       ptCut_);
 
   compactSegments(candidatesDC);

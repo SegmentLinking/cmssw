@@ -128,6 +128,38 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return mod;
   }
 
+  // Terms of the segment selection that depend only on the outer MD's anchor rt: computed once per MD.
+  struct SegOuterMDTerms {
+    float sdSlopeSin;
+    float sdSlope;
+    float dzDrtScale;  // tan(asin(s))/asin(s), barrel
+    float drtDzScale;  // asin(s)/tan(asin(s)), endcap
+  };
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SegOuterMDTerms segOuterMDTerms(TAcc const& acc, float rtOut, const float ptCut) {
+    SegOuterMDTerms terms;
+    terms.sdSlopeSin = alpaka::math::min(acc, rtOut * k2Rinv1GeVf / ptCut, kSinAlphaMax);
+    terms.sdSlope = alpaka::math::asin(acc, terms.sdSlopeSin);
+    // Exact: tan(asin(s))/asin(s) = s/(asin(s)*sqrt(1-s^2)), eliminates tan call
+    terms.dzDrtScale =
+        terms.sdSlopeSin / (terms.sdSlope * alpaka::math::sqrt(acc, 1.f - terms.sdSlopeSin * terms.sdSlopeSin));
+    // Exact: asin(s)/tan(asin(s)) = asin(s)*sqrt(1-s^2)/s, eliminates tan call
+    terms.drtDzScale =
+        terms.sdSlope * alpaka::math::sqrt(acc, 1.f - terms.sdSlopeSin * terms.sdSlopeSin) / terms.sdSlopeSin;
+    return terms;
+  }
+
+  // SegOuterMDTerms of every OT MD, read per pair by the LS count and by CreateSegments past the pass mask;
+  // every slot below nMDs holds an MD, since the MD count equals the MD creation.
+  struct FillSegOuterMDTerms {
+    ALPAKA_FN_ACC void operator()(
+        Acc1D const& acc, MiniDoubletsConst mds, unsigned int nMDs, SegOuterMDTerms* terms, const float ptCut) const {
+      for (unsigned int mdIndex : cms::alpakatools::uniform_elements(acc, nMDs))
+        terms[mdIndex] = segOuterMDTerms(acc, mds.anchorRt()[mdIndex], ptCut);
+    }
+  };
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void dAlphaThreshold(TAcc const& acc,
                                                       float* dAlphaThresholdValues,
@@ -469,6 +501,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                   float& zLo,
                                                                   float& zHi,
 #endif
+                                                                  SegOuterMDTerms const& outerTerms,
                                                                   const float ptCut) {
 #ifndef CUT_VALUE_DEBUG
     float dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
@@ -486,10 +519,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     zOut = mds.anchorZ()[outerMDIndex];
     rtOut = mds.anchorRt()[outerMDIndex];
 
-    const float sdSlopeSin = alpaka::math::min(acc, rtOut * k2Rinv1GeVf / ptCut, kSinAlphaMax);
-    float sdSlope = alpaka::math::asin(acc, sdSlopeSin);
-    // Exact: tan(asin(s))/asin(s) = s/(asin(s)*sqrt(1-s^2)), eliminates tan call
-    float dzDrtScale = sdSlopeSin / (sdSlope * alpaka::math::sqrt(acc, 1.f - sdSlopeSin * sdSlopeSin));
+    const float sdSlopeSin = outerTerms.sdSlopeSin;
+    const float sdSlope = outerTerms.sdSlope;
+    const float dzDrtScale = outerTerms.dzDrtScale;
 
     const float zGeom = innerMod.layer <= 2 ? 2.f * kPixelPSZpitch : 2.f * kStrip2SZpitch;
 
@@ -593,6 +625,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                   float& rtLo,
                                                                   float& rtHi,
 #endif
+                                                                  SegOuterMDTerms const& outerTerms,
                                                                   const float ptCut) {
 #ifndef CUT_VALUE_DEBUG
     float dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
@@ -610,7 +643,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     zOut = mds.anchorZ()[outerMDIndex];
     rtOut = mds.anchorRt()[outerMDIndex];
 
-    const float sdSlopeSin = alpaka::math::min(acc, rtOut * k2Rinv1GeVf / ptCut, kSinAlphaMax);
+    const float sdSlopeSin = outerTerms.sdSlopeSin;
     float rtGeom = ((rtIn < kDisks2SMinRadius && rtOut < kDisks2SMinRadius)
                         ? (2.f * kPixelPSZpitch)
                         : ((rtIn < kDisks2SMinRadius || rtOut < kDisks2SMinRadius) ? (kPixelPSZpitch + kStrip2SZpitch)
@@ -622,9 +655,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     float dz = zOut - zIn;
     float dLum = alpaka::math::copysign(acc, kDeltaZLum, zIn);
-    float sdSlope = alpaka::math::asin(acc, sdSlopeSin);
-    // Exact: asin(s)/tan(asin(s)) = asin(s)*sqrt(1-s^2)/s, eliminates tan call
-    float drtDzScale = sdSlope * alpaka::math::sqrt(acc, 1.f - sdSlopeSin * sdSlopeSin) / sdSlopeSin;
+    const float sdSlope = outerTerms.sdSlope;
+    const float drtDzScale = outerTerms.drtDzScale;
 
     //rt should increase
     rtLo = alpaka::math::max(acc, rtIn * (1.f + dz / (zIn + dLum) * drtDzScale) - rtGeom, rtIn - 0.5f * rtGeom);
@@ -726,6 +758,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                             float& rtLo,
                                                             float& rtHi,
 #endif
+                                                            SegOuterMDTerms const& outerTerms,
                                                             const float ptCut) {
     if (innerMod.subdet == Barrel and outerMod.subdet == Barrel) {
 #ifdef CUT_VALUE_DEBUG
@@ -752,6 +785,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          zLo,
                                          zHi,
 #endif
+                                         outerTerms,
                                          ptCut);
     } else {
 #ifdef CUT_VALUE_DEBUG
@@ -778,6 +812,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          rtLo,
                                          rtHi,
 #endif
+                                         outerTerms,
                                          ptCut);
     }
   }
@@ -791,6 +826,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                            MiniDoubletsBuildConst mdsBuild,
                                                            unsigned int innerMDIndex,
                                                            unsigned int outerMDIndex,
+                                                           SegOuterMDTerms const& outerTerms,
                                                            const float ptCut) {
     float dPhi = 0, dPhiMin = 0, dPhiMax = 0, dPhiChange = 0, dPhiChangeMin = 0, dPhiChangeMax = 0;
 #ifdef CUT_VALUE_DEBUG
@@ -818,6 +854,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                  rtLo,
                                  rtHi,
 #endif
+                                 outerTerms,
                                  ptCut);
   }
 
@@ -897,6 +934,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRanges ranges,
                                   const SegPassMaskWordType* segPassMask,
                                   const uint16_t* segSlotOffsets,
+                                  const SegOuterMDTerms* outerMDTerms,
                                   const float ptCut) const {
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1));
       for (uint16_t innerLowerModuleIndex : cms::alpakatools::uniform_groups_y(acc, modules.nLowerModules())) {
@@ -948,7 +986,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           for (unsigned int outerMDArrayIdx = kSegPassMaskBits - firstBit; outerMDArrayIdx < nOuterMDs;
                ++outerMDArrayIdx) {
             const unsigned int outerMDIndex = ranges.mdRanges()[outerLowerModuleIndex][0] + outerMDArrayIdx;
-            if (!passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut))
+            if (!passSegmentSelection(acc,
+                                      innerMod,
+                                      outerMod,
+                                      mds,
+                                      mdsBuild,
+                                      innerMDIndex,
+                                      outerMDIndex,
+                                      outerMDTerms[outerMDIndex],
+                                      ptCut))
               continue;
             addSegmentCandidate(acc,
                                 candidates,
@@ -972,6 +1018,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRangesConst ranges,
                                   SegPassMaskWordType* segPassMask,
                                   uint16_t* segSlotOffsets,
+                                  const SegOuterMDTerms* outerMDTerms,
                                   const float ptCut) const {
       // The atomicAdd below with hierarchy::Threads{} requires one block in x, y dimensions.
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1) &&
@@ -1017,7 +1064,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
               continue;
             }
 
-            if (!passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut))
+            if (!passSegmentSelection(acc,
+                                      innerMod,
+                                      outerMod,
+                                      mds,
+                                      mdsBuild,
+                                      innerMDIndex,
+                                      outerMDIndex,
+                                      outerMDTerms[outerMDIndex],
+                                      ptCut))
               continue;
             alpaka::atomicAdd(acc, &mdsBuild.connectedMax()[innerMDIndex], 1u, alpaka::hierarchy::Threads{});
             alpaka::atomicOr(acc,
@@ -1194,6 +1249,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 zHi,
                                 rtLo,
                                 rtHi,
+                                segOuterMDTerms(acc, mds.anchorRt()[outerMDIndex], ptCut),
                                 ptCut);
 #else
           // Only the stored payload: the selection already passed in CreateSegments.

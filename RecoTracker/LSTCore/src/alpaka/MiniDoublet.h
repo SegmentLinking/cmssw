@@ -93,7 +93,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mds.anchorY()[idx] = hitsBase.ys()[anchorHitIndex];
     mds.anchorZ()[idx] = hitsBase.zs()[anchorHitIndex];
     mds.anchorRt()[idx] = hitsExtended.rts()[anchorHitIndex];
-    mds.anchorPhi()[idx] = hitsExtended.phis()[anchorHitIndex];
+    // hit phi, computed only for the MD anchor hits (the Hits collection does not store it)
+    mds.anchorPhi()[idx] = cms::alpakatools::phi(acc, hitsBase.xs()[anchorHitIndex], hitsBase.ys()[anchorHitIndex]);
     // hit eta, computed only for the MD anchor hits (the Hits collection does not store it)
     float const anchorX = hitsBase.xs()[anchorHitIndex];
     float const anchorY = hitsBase.ys()[anchorHitIndex];
@@ -109,7 +110,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mds.outerZ()[idx] = hitsBase.zs()[outerHitIndex];
 #ifdef CUT_VALUE_DEBUG
     mds.outerRt()[idx] = hitsExtended.rts()[outerHitIndex];
-    mds.outerPhi()[idx] = hitsExtended.phis()[outerHitIndex];
+    mds.outerPhi()[idx] = cms::alpakatools::phi(acc, hitsBase.xs()[outerHitIndex], hitsBase.ys()[outerHitIndex]);
     {
       float const outerX = hitsBase.xs()[outerHitIndex];
       float const outerY = hitsBase.ys()[outerHitIndex];
@@ -210,10 +211,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   }
 
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE float dPhiThreshold(
-      TAcc const& acc, float rt, ModuleMDData const& mod, const float ptCut, float dPhi = 0, float dz = 0) {
-    const float miniSlope = alpaka::math::asin(acc, alpaka::math::min(acc, rt * k2Rinv1GeVf / ptCut, kSinAlphaMax));
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float miniSlopeOf(TAcc const& acc, float rt, const float ptCut) {
+    return alpaka::math::asin(acc, alpaka::math::min(acc, rt * k2Rinv1GeVf / ptCut, kSinAlphaMax));
+  }
 
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float dPhiThreshold(
+      TAcc const& acc, float miniSlope, ModuleMDData const& mod, float dPhi = 0, float dz = 0) {
     // Barrel flat: no tilt or luminous region correction
     if (mod.subdet == Barrel and mod.side == Center) {
       return miniSlope + mod.sqrtMiniMulsAndPVoff;
@@ -352,6 +356,28 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     shiftedCoords[2] = zn;
   }
 
+  // Per-hit terms of the MD selection (functions of the hit rt and its lower module only), computed once per hit by
+  // FillMDHitTerms. Barrel: cut = dPhiThreshold, tanCut = its Pade tangent bound; endcap: cut = miniSlope, no tanCut.
+  struct MDHitTerms {
+    float cut;
+    float tanCut;
+  };
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE MDHitTerms
+  mdHitTerms(TAcc const& acc, ModuleMDData const& mod, float rt, const float ptCut) {
+    MDHitTerms terms;
+    if (mod.subdet == Barrel) {
+      terms.cut = dPhiThreshold(acc, miniSlopeOf(acc, rt, ptCut), mod);
+      const float miniCutSq = terms.cut * terms.cut;
+      terms.tanCut = alpaka::math::sqrt(acc, miniCutSq / (1.f - (2.f / 3.f) * miniCutSq));
+    } else {
+      terms.cut = miniSlopeOf(acc, rt, ptCut);
+      terms.tanCut = 0.f;
+    }
+    return terms;
+  }
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runMiniDoubletDefaultAlgoBarrel(TAcc const& acc,
                                                                       ModuleMDData const& mod,
@@ -371,7 +397,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                       float yUpper,
                                                                       float zUpper,
                                                                       float rtUpper,
-                                                                      const float ptCut) {
+                                                                      float miniCut,
+                                                                      float tanMiniCut) {
     dz = zLower - zUpper;
     const float dzCut = mod.moduleType == PS ? 2.f : 10.f;
     const float sign = ((dz > 0) - (dz < 0)) * ((zLower > 0) - (zLower < 0));
@@ -380,9 +407,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     if ((alpaka::math::abs(acc, dz) >= dzCut) || (invertedcrossercut > 0)) {
       return false;
     }
-
-    float miniCut = mod.moduleLayerType == Pixel ? dPhiThreshold(acc, rtLower, mod, ptCut)
-                                                 : dPhiThreshold(acc, rtUpper, mod, ptCut);
 
     float x1, y1, x2, y2, r1sq, r2sq;
     float shiftedRt2 = 0.f;
@@ -430,8 +454,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // Cross-product pre-checks: Pade [2,2] approximant overestimates tan(miniCut)
     const float crossDPhi = x1 * y2 - x2 * y1;
     const float dotDPhi = x1 * x2 + y1 * y2;
-    const float miniCutSq = miniCut * miniCut;
-    const float tanMiniCut = alpaka::math::sqrt(acc, miniCutSq / (1.f - (2.f / 3.f) * miniCutSq));
     const float absCrossDPhi = alpaka::math::abs(acc, crossDPhi);
     if (dotDPhi <= 0.f || absCrossDPhi >= tanMiniCut * dotDPhi)
       return false;
@@ -483,7 +505,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                       float yUpper,
                                                                       float zUpper,
                                                                       float rtUpper,
-                                                                      const float ptCut) {
+                                                                      const float ptCut,
+                                                                      float miniSlope) {
     // Cut #1: dz cut. The dz difference can't be larger than 1cm. (max separation is 4mm for modules in the endcap)
     // Ref to original code: https://github.com/slava77/cms-tkph2-ntuple/blob/184d2325147e6930030d3d1f780136bc2dd29ce6/doubletAnalysis.C#L3093
     // For PS module in case when it is tilted a different dz (after the strip hit shift) is calculated later.
@@ -587,8 +610,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // Cut #3: dphi
     dPhi = alpaka::math::atan2(acc, crossDPhi, dotDPhi);
 
-    float miniCut = mod.moduleLayerType == Pixel ? dPhiThreshold(acc, rtLower, mod, ptCut, dPhi, dz)
-                                                 : dPhiThreshold(acc, rtUpper, mod, ptCut, dPhi, dz);
+    const float miniCut = dPhiThreshold(acc, miniSlope, mod, dPhi, dz);
 
     if (alpaka::math::abs(acc, dPhi) >= miniCut) {
       return false;
@@ -627,7 +649,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                 const float ptCut,
                                                                 uint16_t clustSizeLower,
                                                                 uint16_t clustSizeUpper,
-                                                                const uint16_t clustSizeCut) {
+                                                                const uint16_t clustSizeCut,
+                                                                MDHitTerms const& hitTerms) {
     if (clustSizeLower > clustSizeCut or clustSizeUpper > clustSizeCut) {
       return false;
     }
@@ -650,7 +673,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                              yUpper,
                                              zUpper,
                                              rtUpper,
-                                             ptCut);
+                                             hitTerms.cut,
+                                             hitTerms.tanCut);
     } else {
       return runMiniDoubletDefaultAlgoEndcap(acc,
                                              mod,
@@ -670,7 +694,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                              yUpper,
                                              zUpper,
                                              rtUpper,
-                                             ptCut);
+                                             ptCut,
+                                             hitTerms.cut);
     }
   }
 
@@ -719,6 +744,29 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   using MDPassMaskType = uint64_t;
   constexpr int kMDPassMaskBits = std::numeric_limits<MDPassMaskType>::digits;
 
+  // MDHitTerms of the hits that set the MD cut (lower hits if the lower sensor is the pixel one, else upper hits).
+  struct FillMDHitTerms {
+    ALPAKA_FN_ACC void operator()(Acc2D const& acc,
+                                  ModulesConst modules,
+                                  HitsExtendedConst hitsExtended,
+                                  HitsRangesConst hitsRanges,
+                                  MDHitTerms* hitTerms,
+                                  const float ptCut) const {
+      for (uint16_t lowerModuleIndex : cms::alpakatools::uniform_elements_y(acc, modules.nLowerModules())) {
+        if (hitsRanges.hitRangesLower()[lowerModuleIndex] == -1)
+          continue;
+        ModuleMDData mod = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut);
+        const bool onLower = (mod.moduleLayerType == Pixel);
+        const int nHits =
+            onLower ? hitsRanges.hitRangesnLower()[lowerModuleIndex] : hitsRanges.hitRangesnUpper()[lowerModuleIndex];
+        const unsigned int hit0 =
+            onLower ? hitsRanges.hitRangesLower()[lowerModuleIndex] : hitsRanges.hitRangesUpper()[lowerModuleIndex];
+        for (int hitIndex : cms::alpakatools::uniform_elements_x(acc, nHits))
+          hitTerms[hit0 + hitIndex] = mdHitTerms(acc, mod, hitsExtended.rts()[hit0 + hitIndex], ptCut);
+      }
+    }
+  };
+
   struct CreateMiniDoublets {
     ALPAKA_FN_ACC void operator()(Acc2D const& acc,
                                   ModulesConst modules,
@@ -730,6 +778,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   MiniDoubletsOccupancy mdsOccupancy,
                                   ObjectRangesConst ranges,
                                   const MDPassMaskType* mdPassMask,
+                                  const MDHitTerms* hitTerms,
                                   const float ptCut,
                                   const uint16_t clustSizeCut) const {
       for (uint16_t lowerModuleIndex : cms::alpakatools::uniform_elements_y(acc, modules.nLowerModules())) {
@@ -770,6 +819,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             float rtUpper = hitsExtended.rts()[upperHitArrayIndex];
             uint16_t clustSizeUpper = hitsBase.clustsize()[upperHitArrayIndex];
 
+            const MDHitTerms cutHitTerms =
+                hitTerms[mod.moduleLayerType == Pixel ? lowerHitArrayIndex : upperHitArrayIndex];
             float dz, dphi, dphichange, shiftedX, shiftedY, shiftedZ, noShiftedDphi, noShiftedDphiChange;
             bool success = runMiniDoubletDefaultAlgo(acc,
                                                      mod,
@@ -792,7 +843,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                      ptCut,
                                                      clustSizeLower,
                                                      clustSizeUpper,
-                                                     clustSizeCut);
+                                                     clustSizeCut,
+                                                     cutHitTerms);
             if (!success)
               continue;
             int totOccupancyMDs = alpaka::atomicAdd(
@@ -839,6 +891,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   HitsRangesConst hitsRanges,
                                   ObjectRanges ranges,
                                   MDPassMaskType* mdPassMask,
+                                  const MDHitTerms* hitTerms,
                                   const float ptCut,
                                   const uint16_t clustSizeCut) const {
       for (uint16_t lowerModuleIndex : cms::alpakatools::uniform_elements_y(acc, modules.nLowerModules())) {
@@ -869,6 +922,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             float rtUpper = hitsExtended.rts()[upperHitArrayIndex];
             uint16_t clustSizeUpper = hitsBase.clustsize()[upperHitArrayIndex];
 
+            const MDHitTerms cutHitTerms =
+                hitTerms[mod.moduleLayerType == Pixel ? lowerHitArrayIndex : upperHitArrayIndex];
             float dz, dphi, dphichange, shiftedX, shiftedY, shiftedZ, noShiftedDphi, noShiftedDphiChange;
             bool success = runMiniDoubletDefaultAlgo(acc,
                                                      mod,
@@ -891,7 +946,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                      ptCut,
                                                      clustSizeLower,
                                                      clustSizeUpper,
-                                                     clustSizeCut);
+                                                     clustSizeCut,
+                                                     cutHitTerms);
             if (success) {
               ++nPass;
               if (upperHitIndex < kMDPassMaskBits)
