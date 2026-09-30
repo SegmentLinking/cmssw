@@ -504,8 +504,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 dPhi))
       return false;
 
-    dPhiChange = segmentDPhiChangeBarrel(acc, mds, innerMDIndex, xIn, yIn, xOut, yOut);
-
     float dAlphaBfield = 0.f;
     float dAlphaResMuls = 0.f;
     float dAlphaThresholdValues[3];
@@ -530,13 +528,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     float innerMDAlpha = mdsBuild.dphichanges()[innerMDIndex];
     float outerMDAlpha = mdsBuild.dphichanges()[outerMDIndex];
-    dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
-    dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
     dAlphaInnerMDOuterMD = innerMDAlpha - outerMDAlpha;
 
     float dAlphaInnerMDSegmentThreshold = dAlphaThresholdValues[0];
     float dAlphaOuterMDSegmentThreshold = dAlphaThresholdValues[1];
     float dAlphaInnerMDOuterMDThreshold = dAlphaThresholdValues[2];
+
+    // The MD-MD cut needs no dPhiChange: test it before the atan2 (same decision, NaN included).
+    if (not(alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold))
+      return false;
+
+    dPhiChange = segmentDPhiChangeBarrel(acc, mds, innerMDIndex, xIn, yIn, xOut, yOut);
+    dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
+    dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
 
     // Origin-free line residual: the chord makes equal angles with the tangents at its ends for any radius and d0.
     const float lineResidual = innerMDAlpha + outerMDAlpha + dPhi - 2.f * dPhiChange;
@@ -549,7 +553,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       return false;
     if (alpaka::math::abs(acc, dAlphaOuterMDSegment) >= dAlphaOuterMDSegmentThreshold)
       return false;
-    return alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold;
+    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
@@ -619,21 +623,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             acc, mds, innerMDIndex, outerMDIndex, xIn, yIn, xOut, yOut, rtIn, rtOut, sdSlopeSin, dPhi, sdSlope))
       return false;
 
-    segmentDPhiChangesEndcap(acc,
-                             outerMod,
-                             mds,
-                             innerMDIndex,
-                             xOut,
-                             yOut,
-                             zIn,
-                             zOut,
-                             dPhi,
-                             dPhiMin,
-                             dPhiMax,
-                             dPhiChange,
-                             dPhiChangeMin,
-                             dPhiChangeMax);
-
     float dAlphaBfield = 0.f;
     float dAlphaResMuls = 0.f;
     float dAlphaThresholdValues[3];
@@ -658,13 +647,36 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     float innerMDAlpha = mdsBuild.dphichanges()[innerMDIndex];
     float outerMDAlpha = mdsBuild.dphichanges()[outerMDIndex];
-    dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
-    dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
     dAlphaInnerMDOuterMD = innerMDAlpha - outerMDAlpha;
 
     float dAlphaInnerMDSegmentThreshold = dAlphaThresholdValues[0];
     float dAlphaOuterMDSegmentThreshold = dAlphaThresholdValues[1];
     float dAlphaInnerMDOuterMDThreshold = dAlphaThresholdValues[2];
+
+    // Cheapest cuts first (same decision, NaN included): MD-MD, then MD-segment, then the chord residual.
+    if (not(alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold))
+      return false;
+
+    segmentDPhiChangesEndcap(acc,
+                             outerMod,
+                             mds,
+                             innerMDIndex,
+                             xOut,
+                             yOut,
+                             zIn,
+                             zOut,
+                             dPhi,
+                             dPhiMin,
+                             dPhiMax,
+                             dPhiChange,
+                             dPhiChangeMin,
+                             dPhiChangeMax);
+    dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
+    dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
+    if (alpaka::math::abs(acc, dAlphaInnerMDSegment) >= dAlphaInnerMDSegmentThreshold)
+      return false;
+    if (alpaka::math::abs(acc, dAlphaOuterMDSegment) >= dAlphaOuterMDSegmentThreshold)
+      return false;
 
     // Endcap dPhiChange is a z-extrapolation, so the chord turn is rebuilt; the resolution is the symmetric one.
     const float chord =
@@ -672,12 +684,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const float lineResidual = innerMDAlpha + outerMDAlpha + dPhi - 2.f * chord;
     if (alpaka::math::abs(acc, lineResidual) >= kLsLineResidCut * 2.f * dAlphaResMuls)
       return false;
-
-    if (alpaka::math::abs(acc, dAlphaInnerMDSegment) >= dAlphaInnerMDSegmentThreshold)
-      return false;
-    if (alpaka::math::abs(acc, dAlphaOuterMDSegment) >= dAlphaOuterMDSegmentThreshold)
-      return false;
-    return alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold;
+    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
