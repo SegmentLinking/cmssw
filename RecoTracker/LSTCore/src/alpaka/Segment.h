@@ -213,6 +213,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                          float dPhiChange,
                                                          float dPhiChangeMin,
                                                          float dPhiChangeMax,
+                                                         float dPhiChangeOut,
 #ifdef CUT_VALUE_DEBUG
                                                          float dPhi,
                                                          float dPhiMin,
@@ -238,6 +239,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #endif
     segments.dPhiChangeMins()[idx] = __F2H(dPhiChangeMin);
     segments.dPhiChangeMaxs()[idx] = __F2H(dPhiChangeMax);
+    segments.dPhiChangeOuts()[idx] = dPhiChangeOut;
 
 #ifdef CUT_VALUE_DEBUG
     segments.zHis()[idx] = __F2H(zHi);
@@ -393,6 +395,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       TAcc const& acc, MiniDoubletsConst mds, unsigned int innerMDIndex, float xIn, float yIn, float xOut, float yOut) {
     return cms::alpakatools::reducePhiRange(
         acc, cms::alpakatools::phi(acc, xOut - xIn, yOut - yIn) - mds.anchorPhi()[innerMDIndex]);
+  }
+
+  // Same angle measured at the outer anchor, in the form runQuintupletdBetaCutBBBB uses for its outer segment.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float segmentDPhiChangeOut(TAcc const& acc,
+                                                            MiniDoubletsConst mds,
+                                                            unsigned int innerMDIndex,
+                                                            unsigned int outerMDIndex) {
+    return cms::alpakatools::reducePhiRange(
+        acc,
+        cms::alpakatools::phi(acc,
+                              mds.anchorX()[outerMDIndex] - mds.anchorX()[innerMDIndex],
+                              mds.anchorY()[outerMDIndex] - mds.anchorY()[innerMDIndex]) -
+            mds.anchorPhi()[outerMDIndex]);
   }
 
   // Stored payload of an endcap segment from its dPhi; shared by the algorithm and FillCompactSegments.
@@ -1212,6 +1228,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                              dPhiChange,
                              dPhiChangeMin,
                              dPhiChangeMax,
+                             segmentDPhiChangeOut(acc, mds, innerMDIndex, outerMDIndex),
 #ifdef CUT_VALUE_DEBUG
                              dPhi,
                              dPhiMin,
