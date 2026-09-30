@@ -1609,6 +1609,7 @@ void LSTEvent::createPixelTriplets() {
                       pixelSegmentsDC_->const_view(),
                       tripletsDC_->view().triplets(),
                       tripletsDC_->const_view().tripletsOccupancy(),
+                      tripletsDC_->const_view().tripletsBySegment(),
                       pixelTripletsDC_->view(),
                       connectedPixelSize_dev_buf.data(),
                       connectedPixelIndex_dev_buf.data(),
