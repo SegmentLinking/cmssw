@@ -376,6 +376,60 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return false;
   }
 
+  // A triplet admitted only by the widened bound is flagged and used only in quintuplets.
+  constexpr float kT3PointingWiden = 1.7f;
+
+  // The pointing decision for s = sinSlope, c = resCut and sin(betaIn)^2 r^2 = sinBetaInSq: 0 fails, 1 passes, 2 passes
+  // only the widened cut.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int pointingDecisionExact(
+      TAcc const& acc, float sinSlope, float resCut, float sinBetaInSq, float r2) {
+    const float betaInCut = alpaka::math::asin(acc, sinSlope) + resCut;
+    const float sinBetaInCut = alpaka::math::sin(acc, betaInCut);
+    const float sinBetaInCutSq = sinBetaInCut * sinBetaInCut;
+    const float sinWideCut = alpaka::math::sin(acc, kT3PointingWiden * betaInCut);
+    const float sinWideCutSq = sinWideCut * sinWideCut;
+    if (sinBetaInSq >= sinWideCutSq * r2)
+      return 0;
+    return (sinBetaInSq < sinBetaInCutSq * r2) ? 1 : 2;
+  }
+
+  // The pointing decision from trig-free bounds of the two cuts where they suffice (0, 1, 2), -1 otherwise.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int pointingDecisionBound(float sinSlope, float resCut, float sinBetaInSq, float r2) {
+    if (sinSlope >= 0.f and resCut >= 0.f) {
+      // For s, c >= 0 and w = k (s + c) < 1 (k = kT3PointingWiden): sin(k (asin(s) + c)) <= w, so this rejects only
+      // what the wide cut rejects, without the asin and the two sin.
+      const float wideBound = kT3PointingWiden * (sinSlope + resCut);
+      if (wideBound < 1.f and sinBetaInSq >= wideBound * wideBound * r2 * (1.f + kFastBoundRelMargin))
+        return 0;
+      // For x = asin(s) + c <= u = (pi/2) s + c and k u <= pi/2: sin(x) is in [s + c (1 - u^2 / 2), s + c]
+      // and sin(k x) >= max(sin(x), k (s + c) - (k u)^3 / 6).
+      const float maxBetaInCut = 0.5f * kPi * sinSlope + resCut;
+      if (kT3PointingWiden * maxBetaInCut <= 0.5f * kPi * (1.f - kFastBoundRelMargin)) {
+        const float tightLow =
+            (sinSlope + resCut * (1.f - 0.5f * maxBetaInCut * maxBetaInCut)) * (1.f - kFastBoundRelMargin) -
+            kFastBoundAbsMargin;
+        if (tightLow > 0.f and sinBetaInSq < tightLow * tightLow * r2)
+          return 1;
+        const float tightHigh = (sinSlope + resCut) * (1.f + kFastBoundRelMargin) + kFastBoundAbsMargin;
+        const float maxWideCut = kT3PointingWiden * maxBetaInCut;
+        const float wideLow = (wideBound - maxWideCut * maxWideCut * maxWideCut / 6.f) * (1.f - kFastBoundRelMargin) -
+                              kFastBoundAbsMargin;
+        if (wideLow > 0.f and sinBetaInSq >= tightHigh * tightHigh * r2 and sinBetaInSq < wideLow * wideLow * r2)
+          return 2;
+      }
+    }
+    return -1;
+  }
+
+  // pointingDecisionExact, decided first by pointingDecisionBound where it suffices (same decisions).
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int pointingDecision(
+      TAcc const& acc, float sinSlope, float resCut, float sinBetaInSq, float r2) {
+    const int bound = pointingDecisionBound(sinSlope, resCut, sinBetaInSq, r2);
+    return bound >= 0 ? bound : pointingDecisionExact(acc, sinSlope, resCut, sinBetaInSq, r2);
+  }
+
   // Returns 0 if the pointing constraint fails, 1 if it passes, 2 if it passes only the widened bound.
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE int passPointingConstraint(
@@ -421,19 +475,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     if (not cosPositive)
       return 0;
 
-    // A triplet admitted only by the widened bound is flagged and used only in quintuplets.
-    constexpr float kT3PointingWiden = 1.7f;
     const float sinSlope =
         alpaka::math::min(acc, (-innerSegData.rt_InSeg + drt_tl_axis) * k2Rinv1GeVf / ptCut, kSinAlphaMax);
     const float resCut = 0.02f / innerSegData.drt_InSeg;
-    const float betaInCut = alpaka::math::asin(acc, sinSlope) + resCut;
-    const float sinBetaInCut = alpaka::math::sin(acc, betaInCut);
-    const float sinBetaInCutSq = sinBetaInCut * sinBetaInCut;
-    const float sinWideCut = alpaka::math::sin(acc, kT3PointingWiden * betaInCut);
-    const float sinWideCutSq = sinWideCut * sinWideCut;
-    if (sinBetaInSq >= sinWideCutSq * r2)
-      return 0;
-    return (sinBetaInSq < sinBetaInCutSq * r2) ? 1 : 2;
+    return pointingDecision(acc, sinSlope, resCut, sinBetaInSq, r2);
   }
 
   // The r-z cut of runTripletConstraintsAndAlgo (loosened by cutScale > 1 for the counting kernel).

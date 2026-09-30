@@ -871,6 +871,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   }
 
+  // Terms of the BBBB dBeta cut that rejectDBetaByBound bounds as well.
+  constexpr float kDBetaResolution = 0.02f;      // dBetaRes times the shorter segment rt span
+  constexpr float kDBetaResolutionWeight = 2.f;  // the resolution term counts once per segment
+  constexpr float kDBetaMulsPtScale = 16.f;      // dBetaMuls2 = thetaMuls2 * kDBetaMulsPtScale / ptBeta^2
+  // Factor of thetaMuls2 that grows with the rt span of the candidate.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float dBetaMulsRtFactor(float rtIn, float rtOut) {
+    return 0.1f + 0.2f * (rtOut - rtIn) / 50.f;
+  }
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runQuintupletdBetaCutBBBB(TAcc const& acc,
                                                                 ModulesConst modules,
@@ -898,7 +907,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float r3_InLo = alpaka::math::sqrt(acc, z_InLo * z_InLo + rt_InLo * rt_InLo);
     float drt_InSeg = rt_InOut - rt_InLo;
 
-    float thetaMuls2 = (kMulsInGeV * kMulsInGeV) * (0.1f + 0.2f * (rt_OutLo - rt_InLo) / 50.f) * (r3_InLo / rt_InLo);
+    float thetaMuls2 = (kMulsInGeV * kMulsInGeV) * dBetaMulsRtFactor(rt_InLo, rt_OutLo) * (r3_InLo / rt_InLo);
 
     float midPointX = 0.5f * (mds.anchorX()[firstMDIndex] + mds.anchorX()[thirdMDIndex]);
     float midPointY = 0.5f * (mds.anchorY()[firstMDIndex] + mds.anchorY()[thirdMDIndex]);
@@ -1010,7 +1019,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     float min_ptBeta_maxPtBeta = alpaka::math::min(
         acc, alpaka::math::abs(acc, pt_beta), kPt_betaMax);  //need to confimm the range-out value of 7 GeV
-    const float dBetaMuls2 = thetaMuls2 * 16.f / (min_ptBeta_maxPtBeta * min_ptBeta_maxPtBeta);
+    const float dBetaMuls2 = thetaMuls2 * kDBetaMulsPtScale / (min_ptBeta_maxPtBeta * min_ptBeta_maxPtBeta);
 
     const float alphaInAbsReg =
         alpaka::math::max(acc,
@@ -1034,9 +1043,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const float dBetaROut2 = dBetaROut * dBetaROut;
 
-    float dBetaRes = 0.02f / alpaka::math::min(acc, sdOut_d, drt_InSeg);
+    // rejectDBetaByBound relies on this form of the cut.
+    float dBetaRes = kDBetaResolution / alpaka::math::min(acc, sdOut_d, drt_InSeg);
     float dBetaCut2 =
-        (dBetaRes * dBetaRes * 2.0f + dBetaMuls2 + dBetaLum2 + dBetaROut2 +
+        (dBetaRes * dBetaRes * kDBetaResolutionWeight + dBetaMuls2 + dBetaLum2 + dBetaROut2 +
          0.25f *
              (alpaka::math::abs(acc, betaInRHmin - betaInRHmax) + alpaka::math::abs(acc, betaOutRHmin - betaOutRHmax)) *
              (alpaka::math::abs(acc, betaInRHmin - betaInRHmax) + alpaka::math::abs(acc, betaOutRHmin - betaOutRHmax)));
@@ -1459,6 +1469,97 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return false;
   }
 
+  // Trig-free sufficient reject of runQuintupletdBetaCutBBBB if its last module is not a 2S endcap module (no RH, lum,
+  // ROut terms): bounds the raw angles, the runDeltaBetaIterations correction and the cut; false = run the exact cut.
+  // Same arguments as runQuintupletdBetaAlgoSelector.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool rejectDBetaByBound(TAcc const& acc,
+                                                         ModulesConst modules,
+                                                         MiniDoubletsConst mds,
+                                                         SegmentsConst segments,
+                                                         uint16_t innerInnerLowerModuleIndex,
+                                                         uint16_t innerOuterLowerModuleIndex,
+                                                         uint16_t outerInnerLowerModuleIndex,
+                                                         uint16_t outerOuterLowerModuleIndex,
+                                                         unsigned int innerSegmentIndex,
+                                                         unsigned int outerSegmentIndex,
+                                                         unsigned int firstMDIndex,
+                                                         unsigned int secondMDIndex,
+                                                         unsigned int thirdMDIndex,
+                                                         unsigned int fourthMDIndex) {
+    const short lastSubdet = modules.subdets()[outerOuterLowerModuleIndex];
+    if (modules.subdets()[innerInnerLowerModuleIndex] != Barrel or
+        modules.subdets()[innerOuterLowerModuleIndex] != Barrel or
+        modules.subdets()[outerInnerLowerModuleIndex] != Barrel or
+        !(lastSubdet == Barrel or (lastSubdet == Endcap and modules.moduleType()[outerOuterLowerModuleIndex] != TwoS)))
+      return false;
+    const float x1 = mds.anchorX()[firstMDIndex], y1 = mds.anchorY()[firstMDIndex], rt1 = mds.anchorRt()[firstMDIndex];
+    const float alphaIn = __H2F(segments.dPhiChanges()[innerSegmentIndex]);
+    const float alphaOut = segments.dPhiChangeOuts()[outerSegmentIndex];
+    const float x4 = mds.anchorX()[fourthMDIndex], y4 = mds.anchorY()[fourthMDIndex];
+    const float axisX = x4 - x1, axisY = y4 - y1;
+    // tan u and tan v share one cross product; |tan| < 2 keeps their rounding far below the angle margin
+    const float cross = x1 * y4 - y1 * x4;
+    const float dotIn = x1 * axisX + y1 * axisY, dotOut = x4 * axisX + y4 * axisY;
+    const float halfAbsCross = 0.5f * alpaka::math::abs(acc, cross);
+    if (!(dotIn > halfAbsCross and dotOut > halfAbsCross))
+      return false;
+    const float tanIn = cross / dotIn, tanOut = cross / dotOut;
+    // atan(t) lies between t - t^3/3 and t; the margin covers the stored anchor phi and atan2 rounding
+    const float cubeIn = tanIn * tanIn * tanIn * (1.f / 3.f), cubeOut = tanOut * tanOut * tanOut * (1.f / 3.f);
+    const float center = alphaIn + alphaOut - tanIn - tanOut;
+    const float cubes = cubeIn + cubeOut;  // tanIn and tanOut have the sign of cross
+    const float low = center + (cubes < 0.f ? cubes : 0.f) - 2.f * kFastBoundAngleMargin;
+    const float high = center + (cubes > 0.f ? cubes : 0.f) + 2.f * kFastBoundAngleMargin;
+    const float distance = low > 0.f ? low : -high;  // distance of 0 from [low, high] when positive
+    if (!(distance > 0.f))
+      return false;
+    const float betaInMax =
+        alpaka::math::abs(acc, alphaIn - tanIn) + alpaka::math::abs(acc, cubeIn) + kFastBoundAngleMargin;
+    const float betaOutMax =
+        alpaka::math::abs(acc, tanOut - alphaOut) + alpaka::math::abs(acc, cubeOut) + kFastBoundAngleMargin;
+    const float betaMax = betaInMax > betaOutMax ? betaInMax : betaOutMax;
+    // The iterations move dBeta by +-(asin(aIn) - asin(aOut)), a = min(sd |sin t| / drt, kSinAlphaMax) for one angle
+    // |t| <= betaMax + asin(a0); asin(a) <= a + a^3 on [0, 1] and asin'(a) <= 1 / (1 - a^2).
+    const float x2 = mds.anchorX()[secondMDIndex], y2 = mds.anchorY()[secondMDIndex];
+    const float sdIn = alpaka::math::sqrt(acc, (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+    const float x3 = mds.anchorX()[thirdMDIndex], y3 = mds.anchorY()[thirdMDIndex];
+    const float sdOut = alpaka::math::sqrt(acc, (x4 - x3) * (x4 - x3) + (y4 - y3) * (y4 - y3));
+    const float sdMax = sdIn > sdOut ? sdIn : sdOut;
+    const float invDrt = 1.f / alpaka::math::sqrt(acc, axisX * axisX + axisY * axisY);
+    const float sinT0 = betaMax < 1.f ? betaMax : 1.f;
+    const float scaled0 = sdMax * sinT0 * invDrt;
+    const float a0 = scaled0 < kSinAlphaMax ? scaled0 : kSinAlphaMax;
+    const float angleT = betaMax + a0 + a0 * a0 * a0;
+    const float sinT = angleT < 1.f ? angleT : 1.f;
+    const float scaled1 = sdMax * sinT * invDrt;
+    const float a1 = scaled1 < kSinAlphaMax ? scaled1 : kSinAlphaMax;
+    const float deltaMax =
+        alpaka::math::abs(acc, sdIn - sdOut) * sinT * invDrt / (1.f - a1 * a1) * (1.f + kFastBoundRelMargin) +
+        kFastBoundAbsMargin;
+    const float lower = distance - deltaMax;
+    if (!(lower > 0.f))
+      return false;
+    // The final |betaAv| <= betaMax + asin(a1) bounds 1 / min(|pt_beta|, kPt_betaMax) from above
+    const float angleAv = betaMax + a1 + a1 * a1 * a1;
+    const float sinAv = angleAv < 1.f ? angleAv : 1.f;
+    const float invPtBound = sinAv * invDrt * (1.f / k2Rinv1GeVf);
+    const float invPt = invPtBound > 1.f / kPt_betaMax ? invPtBound : 1.f / kPt_betaMax;
+    const float rt3 = mds.anchorRt()[thirdMDIndex];
+    const float z1 = mds.anchorZ()[firstMDIndex];
+    const float thetaMuls2 =
+        (kMulsInGeV * kMulsInGeV) * alpaka::math::sqrt(acc, z1 * z1 + rt1 * rt1) / rt1 * dBetaMulsRtFactor(rt1, rt3);
+    const float mulsTerm = thetaMuls2 > 0.f ? thetaMuls2 * kDBetaMulsPtScale * invPt * invPt : 0.f;
+    // The exact cut's resolution term, both sides multiplied by resDen^2
+    const float drtIn = mds.anchorRt()[secondMDIndex] - rt1;
+    const float sdOutDr = mds.anchorRt()[fourthMDIndex] - rt3;
+    const float resDen = sdOutDr < drtIn ? sdOutDr : drtIn;
+    const float resDen2 = resDen * resDen;
+    return lower * lower * resDen2 >
+           (kDBetaResolutionWeight * kDBetaResolution * kDBetaResolution + mulsTerm * resDen2) *
+               (1.f + kFastBoundRelMargin);
+  }
+
   // The cuts of a T5 that depend only on the inner T3 and the outer T3's first segment (outer LS1, thirdSegmentIndex):
   // the first dBeta cut. The T5 builders apply them once per (inner T3, outer LS1).
   template <alpaka::concepts::Acc TAcc>
@@ -1481,6 +1582,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const unsigned int secondMDIndex = segments.mdIndices()[secondSegmentIndex][0];
     const unsigned int thirdMDIndex = segments.mdIndices()[secondSegmentIndex][1];
     const unsigned int fourthMDIndex = segments.mdIndices()[thirdSegmentIndex][1];
+    // A trig-free bound rejects first; dBeta1 is then unset.
+    if (rejectDBetaByBound(acc,
+                           modules,
+                           mds,
+                           segments,
+                           lowerModuleIndex1,
+                           lowerModuleIndex2,
+                           lowerModuleIndex3,
+                           lowerModuleIndex4,
+                           firstSegmentIndex,
+                           thirdSegmentIndex,
+                           firstMDIndex,
+                           secondMDIndex,
+                           thirdMDIndex,
+                           fourthMDIndex))
+      return false;
     return runQuintupletdBetaAlgoSelector(acc,
                                           modules,
                                           mds,
@@ -1523,6 +1640,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const unsigned int secondMDIndex = segments.mdIndices()[secondSegmentIndex][0];
     const unsigned int fourthMDIndex = segments.mdIndices()[thirdSegmentIndex][1];
     const unsigned int fifthMDIndex = segments.mdIndices()[fourthSegmentIndex][1];
+    // A trig-free bound rejects first; dBeta2 is then unset.
+    if (rejectDBetaByBound(acc,
+                           modules,
+                           mds,
+                           segments,
+                           lowerModuleIndex1,
+                           lowerModuleIndex2,
+                           lowerModuleIndex4,
+                           lowerModuleIndex5,
+                           firstSegmentIndex,
+                           fourthSegmentIndex,
+                           firstMDIndex,
+                           secondMDIndex,
+                           fourthMDIndex,
+                           fifthMDIndex))
+      return false;
     return runQuintupletdBetaAlgoSelector(acc,
                                           modules,
                                           mds,
