@@ -566,6 +566,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return RMSE;
   }
 
+  // Result of the pLS x inner-segment test for the last inner segment tested (the test depends on the pLS and the
+  // segment only), so that T3s sharing an inner segment evaluate it once.
+  struct PixelSegmentTestMemo {
+    unsigned int segment = kInvalidU32Idx;
+    bool pass = false;
+  };
+
   template <typename WP = dnn::pt3dnn::pT3WP, alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runPixelTripletDefaultAlgo(TAcc const& acc,
                                                                  ModulesConst modules,
@@ -574,6 +581,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                  const PixelSeedData& pixelData,
                                                                  TripletsConst triplets,
                                                                  unsigned int tripletIndex,
+                                                                 PixelSegmentTestMemo& segMemo,
                                                                  float& pixelRadius,
                                                                  float& tripletRadius,
                                                                  float& centerX,
@@ -604,15 +612,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 upperModuleIndex))
       return false;
 
-    if (not runPixelTrackletDefaultAlgopT3(acc,
-                                           modules,
-                                           mds,
-                                           segments,
-                                           pixelData,
-                                           lowerModuleIndex,
-                                           middleModuleIndex,
-                                           triplets.segmentIndices()[tripletIndex][0],
-                                           ptCut))
+    const unsigned int innerSegment = triplets.segmentIndices()[tripletIndex][0];
+    if (segMemo.segment != innerSegment) {
+      segMemo.segment = innerSegment;
+      segMemo.pass = runPixelTrackletDefaultAlgopT3(
+          acc, modules, mds, segments, pixelData, lowerModuleIndex, middleModuleIndex, innerSegment, ptCut);
+    }
+    if (not segMemo.pass)
       return false;
 
     if (not runPixelTrackletDefaultAlgopT3(acc,
@@ -718,6 +724,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   PixelSegmentsConst pixelSegments,
                                   Triplets triplets,
                                   TripletsOccupancyConst tripletsOccupancy,
+                                  TripletsBySegmentConst tripletsBySegment,
                                   PixelTriplets pixelTriplets,
                                   unsigned int* connectedPixelSize,
                                   unsigned int* connectedPixelIndex,
@@ -737,6 +744,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         unsigned int pixelSegmentIndex = ranges.segmentModuleIndices()[pixelModuleIndex] + i_pLS;
 
         PixelSeedData pixelData = loadPixelSeedData(pixelSeeds, pixelSegments, mds, segments, pixelSegmentIndex, i_pLS);
+        PixelSegmentTestMemo segMemo;  // per pLS
 
         for (unsigned int iLSModule :
              cms::alpakatools::uniform_elements_y(acc, connectedPixelIndex[i_pLS], iLSModule_max)) {
@@ -770,10 +778,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             continue;
           }
 
-          //fetch the triplet
+          // The module's T3s in by-inner-segment order: a thread's T3s of one inner segment are adjacent, so its memo
+          // skips the rest of them after a failed pLS x segment test.
+          const unsigned int moduleOffset = ranges.tripletModuleIndices()[tripletLowerModuleIndex];
           for (unsigned int outerTripletArrayIndex : cms::alpakatools::uniform_elements_x(acc, nOuterTriplets)) {
-            unsigned int outerTripletIndex =
-                ranges.tripletModuleIndices()[tripletLowerModuleIndex] + outerTripletArrayIndex;
+            unsigned int outerTripletIndex = tripletsBySegment.tripletIndex()[moduleOffset + outerTripletArrayIndex];
+            if (segMemo.segment == triplets.segmentIndices()[outerTripletIndex][0] && !segMemo.pass)
+              continue;
             if (modules.moduleType()[triplets.lowerModuleIndices()[outerTripletIndex][1]] == TwoS)
               continue;  //REMOVES PS-2S
 
@@ -793,6 +804,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                       pixelData,
                                                       triplets,
                                                       outerTripletIndex,
+                                                      segMemo,
                                                       pixelRadius,
                                                       tripletRadius,
                                                       centerX,
