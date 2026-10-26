@@ -183,6 +183,16 @@ void LSTEvent::trackTransientMB(double mb) {
   memoryPeakLiveMB_ = std::max(memoryPeakLiveMB_, memoryLiveMB_);
 }
 
+template <typename... TBufs>
+double LSTEvent::trackScratchMB(std::string_view stage, TBufs const&... bufs) {
+  if (!objectsStatistics_)
+    return 0;
+  const double mb = (0. + ... + double(bufferMB(bufs)));
+  trackTransientMB(mb);
+  lstWarning("[MEM] (transient) {} scratch ({:.1f} MB)", stage, mb);
+  return mb;
+}
+
 template <typename TDC, typename THC>
 void LSTEvent::releaseDeviceCollection(std::optional<TDC>& dc, std::optional<THC>& hc) {
   if (!dc)
@@ -1092,6 +1102,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
     auto const grid = EtaPhiGrid::make(std::sqrt(kCrossCleanpT3DR2));
     auto cells = makeCellOffsets(queue_, grid.nCells());
     auto cellPT5s_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nPT5);
+    const double scratchMB = trackScratchMB("TrackCandidates pT3 x pT5 grid", cells.count, cells.start, cellPT5s_buf);
     auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nPT5);
 
     alpaka::exec<Acc1D>(queue_,
@@ -1129,6 +1140,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                         grid,
                         cells.start.data(),
                         cellPT5s_buf.data());
+    memoryLiveMB_ -= scratchMB;  // scratch released at the end of the block
   }
 
   // Pull nEligibleT5Modules from the device.
@@ -1147,6 +1159,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
     const unsigned int nT5ModuleBlocks = std::max<unsigned int>(nEligibleModules, 1u);
     auto cells = makeCellOffsets(queue_, grid.nCells());
     auto cellT5s_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nT5Slots);
+    const double scratchMB = trackScratchMB("TrackCandidates T5 duplicate grid", cells.count, cells.start, cellT5s_buf);
     auto const gridFill_workDiv = cms::alpakatools::make_workdiv<Acc2D>(
         {std::min(nT5ModuleBlocks, maxGridBlocks<Acc2D>(maxGridBlockExtent_)), 1u}, {1u, 128u});
 
@@ -1180,6 +1193,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
         grid,
         cells.start.data(),
         cellT5s_buf.data());
+    memoryLiveMB_ -= scratchMB;
   }
 
   {
@@ -1188,6 +1202,8 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
     const unsigned int nPixelObjects = nPT5 + nPT3;
     auto cells = makeCellOffsets(queue_, grid.nCells());
     auto cellPixelObjects_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nPixelObjects);
+    const double scratchMB =
+        trackScratchMB("TrackCandidates T5 x pixel grid", cells.count, cells.start, cellPixelObjects_buf);
     auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nPixelObjects);
     alpaka::exec<Acc1D>(queue_,
                         gridFill_workDiv,
@@ -1222,6 +1238,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                         grid,
                         cells.start.data(),
                         cellPixelObjects_buf.data());
+    memoryLiveMB_ -= scratchMB;
   }
 
   constexpr int threadsPerBlockY = 16;
@@ -1405,6 +1422,8 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
     auto buckets = makeCellOffsets(queue_, hitBuckets::kNBuckets);
     auto bucketTCs_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nBucketEntries);
     auto bucketHits_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nBucketEntries);
+    const double scratchMB =
+        trackScratchMB("TrackCandidates T4 hit buckets", buckets.count, buckets.start, bucketTCs_buf, bucketHits_buf);
     auto const bucketFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nTotal);
 
     alpaka::exec<Acc1D>(queue_,
@@ -1445,6 +1464,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                         buckets.start.data(),
                         bucketTCs_buf.data(),
                         bucketHits_buf.data());
+    memoryLiveMB_ -= scratchMB;
   }
 
   alpaka::exec<Acc2D>(queue_,
@@ -1469,6 +1489,8 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
     auto const grid = EtaPhiGrid::make(std::sqrt(std::max(kCrossCleanpLST5DR2, kCrossCleanpLSPixelDR2)));
     auto cells = makeCellOffsets(queue_, grid.nCells());
     auto cellTCs_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nTotal);
+    const double scratchMB =
+        trackScratchMB("TrackCandidates pLS bits and grid", hitKeyBits_buf, cells.count, cells.start, cellTCs_buf);
     auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nTotal);
 
     alpaka::exec<Acc1D>(queue_,
@@ -1522,6 +1544,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                         hitKeyBits_buf.data(),
                         cells.start.data(),
                         cellTCs_buf.data());
+    memoryLiveMB_ -= scratchMB;
   }
 
   auto const addpLSasTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 384);
@@ -1605,6 +1628,7 @@ void LSTEvent::fillConnectedPixels() {
 
   connectedPixelSize_.emplace(cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments));
   connectedPixelIndex_.emplace(cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments));
+  connectedPixelMB_ = trackScratchMB("PixelMap ranges", *connectedPixelSize_, *connectedPixelIndex_);
   alpaka::memcpy(queue_, *connectedPixelSize_, connectedPixelSize_host_buf, nInnerSegments);
   alpaka::memcpy(queue_, *connectedPixelIndex_, connectedPixelIndex_host_buf, nInnerSegments);
 }
@@ -1652,6 +1676,7 @@ void LSTEvent::createPixelTriplets() {
   // Last reader of the pixel-map ranges.
   connectedPixelSize_.reset();
   connectedPixelIndex_.reset();
+  memoryLiveMB_ -= connectedPixelMB_;
 
 #ifdef WARNINGS
   auto nPixelTriplets_buf = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
@@ -1669,6 +1694,7 @@ void LSTEvent::createPixelTriplets() {
     auto buckets = makeCellOffsets(queue_, hitBuckets::kNBuckets);
     auto bucketPT3s_buf =
         cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, n_max_pixel_triplets * Params_T3::kHits);
+    const double scratchMB = trackScratchMB("PixelTriplets hit buckets", buckets.count, buckets.start, bucketPT3s_buf);
     auto const bucketFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, n_max_pixel_triplets);
 
     alpaka::exec<Acc1D>(queue_,
@@ -1693,6 +1719,7 @@ void LSTEvent::createPixelTriplets() {
                         pixelTripletsDC_->view(),
                         buckets.start.data(),
                         bucketPT3s_buf.data());
+    memoryLiveMB_ -= scratchMB;
   }
 
   compactPixelTriplets(queue_);
@@ -2018,6 +2045,7 @@ void LSTEvent::createPixelQuintuplets() {
     auto const grid = EtaPhiGrid::make(kPT5DupWindow);
     auto cells = makeCellOffsets(queue_, grid.nCells());
     auto cellPT5s_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, n_max_pixel_quintuplets);
+    const double scratchMB = trackScratchMB("PixelQuintuplets duplicate grid", cells.count, cells.start, cellPT5s_buf);
     auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, n_max_pixel_quintuplets);
     alpaka::exec<Acc1D>(queue_,
                         gridFill_workDiv,
@@ -2049,6 +2077,7 @@ void LSTEvent::createPixelQuintuplets() {
         grid,
         cells.start.data(),
         cellPT5s_buf.data());
+    memoryLiveMB_ -= scratchMB;
   }
 
   auto const setPartOfPT5_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256);
