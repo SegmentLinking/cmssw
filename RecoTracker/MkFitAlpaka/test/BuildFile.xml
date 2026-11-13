@@ -108,3 +108,5 @@
   <flags NO_TESTRUN="1"/>
 </bin>
 <test name="testMkFitAlpakaEarlyDelete" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testEarlyDeleteMkFitAlpaka.sh"/>
+<!-- the menu customise on the HLT_75e33 menus (configuration only), including the configurations it refuses -->
+<test name="testMkFitAlpakaCustomise" command="python3 ${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testCustomiseMkFitAlpaka.py"/>
