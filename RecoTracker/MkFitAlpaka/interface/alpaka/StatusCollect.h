@@ -1,17 +1,10 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_alpaka_StatusCollect_h
 #define RecoTracker_MkFitAlpaka_interface_alpaka_StatusCollect_h
 
-// Device-side filling of the per-event status product. Entry points defined in src/alpaka/Status.dev.cc.
-// Use (build module, once per event, all asynchronous in the event queue):
-//   MkFitStatusDeviceObject status(queue);
-//   zeroStatus(queue, status);
-//   StatusSources src;
-//   src.add(seedsD.view().metadata().addressOf_nOverflowHits(), kSeedHitsTruncated);   // any device scalar counter
-//   ...
-//   collectStatus(queue, status, src);   // status.counter[index] += *address, for every source
-//   iEvent.emplace(statusToken_, std::move(status));
-// Kernels may also atomicAdd on status.data()->counter[i] directly (hierarchy::Blocks = device scope).
+// Device-side filling of the per-event status product (src/alpaka/Status.dev.cc): zeroStatus, then collectStatus adds
+// every StatusSources counter, asynchronous in the event queue; kernels may also atomicAdd on the counters directly.
 
+#include <cstddef>
 #include <cstdint>
 
 #include "FWCore/Utilities/interface/Exception.h"
@@ -34,6 +27,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     // throws when full or for an index outside the status counters
     void add(const uint32_t* counter, int index) { push(StatusSource{counter, nullptr, index}); }
     void add(const int32_t* counter, int index) { push(StatusSource{nullptr, counter, index}); }
+    // a counter member of a device struct, given its offsetof: the device pointer is not dereferenced on the host
+    template <typename TCounter, typename TStruct>
+    void addMember(const TStruct* object, std::size_t offset, int index) {
+      add(reinterpret_cast<const TCounter*>(reinterpret_cast<const char*>(object) + offset), index);
+    }
 
   private:
     void push(StatusSource const& source) {
