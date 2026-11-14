@@ -5,6 +5,8 @@
 <use name="FWCore/MessageLogger"/>
 <use name="DataFormats/Common"/>
 <use name="DataFormats/Portable"/>
+<use name="DataFormats/SiPixelClusterSoA"/>
+<use name="DataFormats/SiPixelDigiSoA"/>
 <use name="DataFormats/SoATemplate"/>
 <use name="HeterogeneousCore/AlpakaInterface"/>
 <use name="RecoTracker/MkFitCore"/>
