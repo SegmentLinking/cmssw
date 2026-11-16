@@ -12,10 +12,8 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
 
-  // seed_post_cleaning + import_seeds (phase2:1, binnor rank, region-major) + insertSeed.
-  // 'seeds' rows [0, nSeeds) hold the input (host packer, interface/seeds/SeedsHostPack.h); 'capacity' = its rows.
-  // Writes the import results into 'seeds' and the initial CombCandidate rows [0, nKept) of the cands SoAs
-  // (capacity >= capacity of 'seeds'; hotsPerSeed = HoT rows per seed of 'hots').
+  // seed_post_cleaning + import_seeds + insertSeed: 'seeds' rows [0, nSeeds) hold the input (capacity = its rows);
+  // writes the import results and the initial CombCandidate rows [0, nKept) (cands capacity >= seeds'; hotPool).
   // Last-hit positions from the device EventOfHits (HitSoA x/y/z columns and LayerSoA hitBase column, device memory).
   struct DeviceHitPositions {
     float const* x;
@@ -31,38 +29,26 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                    ::mkfitdev::SeedCandsSoA::View seedCands,
                    ::mkfitdev::CandSlotsSoA::View slots,
                    ::mkfitdev::CandHotsSoA::View hots,
-                   int32_t hotsPerSeed,
+                   ::mkfitdev::HotPoolLayout const& hotPool,
                    DeviceHitPositions const& hitPos);
 
-  // export_best_comb_cands(out, remove_missing_hits = true): front candidate of every seed row
-  // s < *nSeedsDev that has candidates -> TrackSoA, in seed order. Sets out.nTracks() (and overflow counters).
-  // nSeedsDev: device pointer to the number of seed rows (e.g. &seeds.nKept()); capacity = rows of seedCands.
-  // brokenChains (optional, device): incremented once per exported track whose HoT chain does not hold exactly
-  // nFound valid hits along nFound + nMissing nodes (e.g. repackCandPostBkwSearch applied twice). Must stay 0.
+  // export_best_comb_cands(remove_missing_hits = true): front candidate of every seed row s < *nSeedsDev (device) with
+  // candidates, in seed order; brokenChains (optional, device) counts exported inconsistent HoT chains, must stay 0.
   void exportBestCands(Queue& queue,
                        ::mkfitdev::SeedCandsSoA::ConstView seedCands,
                        ::mkfitdev::CandSlotsSoA::ConstView slots,
                        ::mkfitdev::CandHotsSoA::ConstView hots,
-                       int32_t hotsPerSeed,
                        int32_t const* nSeedsDev,
                        int32_t capacity,
                        ::mkfitdev::TrackSoAView out,
                        uint32_t* brokenChains = nullptr);
 
-  // Chain tail of the build module: the engine owns the post-backward-search filter, repack and compaction; this
-  // function applies NO filter and NO repack:
-  //   export_best_comb_cands(remove_missing_hits = true) -> the duplicate cleaner (dupClean) -> export_tracks.
-  // nSeedsDev: device pointer to the survivor count of the engine's last compaction (the rows are in the result
-  //   buffer). Rows s >= *nSeedsDev are never read, so stale rows of a capacity-wide buffer cannot be exported.
-  //   capacity = rows of seedCands (>= *nSeedsDev), also the row count of 'exported' and 'out'.
-  // 'exported' gets the export before the cleaner, 'out' the final tracks (MkFitProducer output).
-  // dupClean: the duplicate-cleaner parameters of the iteration (used when removeDuplicates).
-  // brokenChains: as in exportBestCands (optional; for the status product).
+  // Chain tail of the build module, NO filter or repack (the engine owns them): export -> dupClean -> export_tracks;
+  // rows s >= *nSeedsDev are never read. 'exported' gets the export before the cleaner, 'out' the final tracks.
   void exportAndClean(Queue& queue,
                       ::mkfitdev::SeedCandsSoA::ConstView seedCands,
                       ::mkfitdev::CandSlotsSoA::ConstView slots,
                       ::mkfitdev::CandHotsSoA::ConstView hots,
-                      int32_t hotsPerSeed,
                       int32_t const* nSeedsDev,
                       int32_t capacity,
                       bool removeDuplicates,

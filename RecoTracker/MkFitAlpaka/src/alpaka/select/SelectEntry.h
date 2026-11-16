@@ -15,11 +15,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select {
 
   constexpr int kSelectBlockSize = 64;
 
-  // nListMax: host upper bound of list.n() (grid size); the kernel processes list.n() rows.
-  // engProp / engSel (required, non-null): the clone engine's CandSelHitsSoA prop / sel columns; K2 also writes the
-  // engine rows selRow(seed, ic) of every listed candidate (no separate scatter kernel).
-  // GPU backends: groupScan = true runs KernelSelectPrep then KernelSelectScan (kSelLanes lanes per candidate in the
-  // hit scan); false runs the thread-per-candidate KernelSelectHits. CPU backends always run KernelSelectHits.
+  // nListMax: host upper bound of list.n() (grid size); engProp / engSel (required): the engine's CandSelHitsSoA
+  // columns, written for every listed candidate. GPU: KernelSelectPrep + KernelSelectScan, CPU: KernelSelectHits.
   void runSelectHits(Queue& queue,
                      ::mkfitdev::CandSlotsSoA::ConstView slots,
                      ::mkfitdev::SelListSoA::ConstView list,
@@ -32,8 +29,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select {
                      ::mkfitdev::PropStateSoA::View props,
                      ::mkfitdev::SelHitsSoA::View sels,
                      ::mkfitdev::CandPropState* engProp,
-                     ::mkfitdev::CandSelHits* engSel,
-                     bool groupScan = true);
+                     ::mkfitdev::CandSelHits* engSel);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select
 

@@ -19,61 +19,58 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select {
                      ::mkfitdev::PropStateSoA::View props,
                      ::mkfitdev::SelHitsSoA::View sels,
                      ::mkfitdev::CandPropState* engProp,
-                     ::mkfitdev::CandSelHits* engSel,
-                     bool groupScan) {
+                     ::mkfitdev::CandSelHits* engSel) {
     assert(engProp != nullptr && engSel != nullptr);
     if (nListMax <= 0)
       return;
     if constexpr (kNN == 1) {
-      if (groupScan) {
-        const auto wdPrep = cms::alpakatools::make_workdiv<Acc1D>(
-            cms::alpakatools::divide_up_by(nListMax, kSelPrepBlock), kSelPrepBlock);
-        alpaka::exec<Acc1D>(queue,
-                            wdPrep,
-                            KernelSelectPrep{},
-                            slots,
-                            list,
-                            es,
-                            eohLayers,
-                            eohBinned,
-                            eohBins,
-                            props,
-                            sels,
-                            engProp,
-                            engSel);
-        const auto wdScan = cms::alpakatools::make_workdiv<Acc1D>(
-            cms::alpakatools::divide_up_by(nListMax, kSelScanCands), kSelScanBlock);
-        alpaka::exec<Acc1D>(queue,
-                            wdScan,
-                            KernelSelectScan{},
-                            list,
-                            es,
-                            eohLayers,
-                            eohBinned,
-                            eohBins,
-                            hits,
-                            ::mkfitdev::PropStateSoA::ConstView{props},
-                            sels,
-                            engSel);
-        return;
-      }
+      const auto wdPrep =
+          cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nListMax, kSelPrepBlock), kSelPrepBlock);
+      alpaka::exec<Acc1D>(queue,
+                          wdPrep,
+                          KernelSelectPrep{},
+                          slots,
+                          list,
+                          es,
+                          eohLayers,
+                          eohBinned,
+                          eohBins,
+                          props,
+                          sels,
+                          engProp,
+                          engSel);
+      const auto wdScan =
+          cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nListMax, kSelScanCands), kSelScanBlock);
+      alpaka::exec<Acc1D>(queue,
+                          wdScan,
+                          KernelSelectScan{},
+                          list,
+                          es,
+                          eohLayers,
+                          eohBinned,
+                          eohBins,
+                          hits,
+                          ::mkfitdev::PropStateSoA::ConstView{props},
+                          sels,
+                          engSel);
+    } else {
+      const auto workDiv = cms::alpakatools::make_workdiv<Acc1D>(
+          cms::alpakatools::divide_up_by(nListMax, kSelectBlockSize), kSelectBlockSize);
+      alpaka::exec<Acc1D>(queue,
+                          workDiv,
+                          KernelSelectHits{},
+                          slots,
+                          list,
+                          es,
+                          eohLayers,
+                          eohBinned,
+                          eohBins,
+                          hits,
+                          props,
+                          sels,
+                          engProp,
+                          engSel);
     }
-    const auto workDiv = cms::alpakatools::make_workdiv<Acc1D>(
-        cms::alpakatools::divide_up_by(nListMax, kSelectBlockSize), kSelectBlockSize);
-    alpaka::exec<Acc1D>(queue,
-                        workDiv,
-                        KernelSelectHits{},
-                        slots,
-                        list,
-                        es,
-                        eohLayers,
-                        eohBinned,
-                        eohBins,
-                        hits,
-                        props,
-                        sels,
-                        engProp,
-                        engSel);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select

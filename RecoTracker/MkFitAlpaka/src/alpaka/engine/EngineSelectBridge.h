@@ -27,24 +27,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     ::mkfitdev::BinSoA::ConstView eohBins;
     ::mkfitdev::HitSoA::ConstView hits;
     int nSeeds;
-    bool groupScan = true;  // GPU: K2 hit scan with kSelLanes lanes per candidate; false: one thread per candidate
 
     void operator()(Queue& queue, EngineBuffers& bufs, int /*step*/, int nSeedsNow) const {
       engineBuildSelectList(queue, bufs, list, nSeedsNow);
-      select::runSelectHits(queue,
-                            bufs.slots.const_view(),
-                            list,
-                            nSeedsNow * ::mkfitdev::kMaxCandsPerSeed,
-                            es,
-                            eohLayers,
-                            eohBinned,
-                            eohBins,
-                            hits,
-                            props,
-                            sels,
-                            bufs.step->sel.view().metadata().addressOf_prop(),
-                            bufs.step->sel.view().metadata().addressOf_sel(),  // K2 writes the engine rows (no scatter)
-                            groupScan);
+      select::runSelectHits(
+          queue,
+          bufs.slots.const_view(),
+          list,
+          nSeedsNow * ::mkfitdev::kMaxCandsPerSeed,
+          es,
+          eohLayers,
+          eohBinned,
+          eohBins,
+          hits,
+          props,
+          sels,
+          bufs.step->sel.view().metadata().addressOf_prop(),
+          bufs.step->sel.view().metadata().addressOf_sel());  // K2 writes the engine rows (no scatter)
     }
   };
 
