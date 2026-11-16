@@ -1,10 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_math_MathUtils_h
 #define RecoTracker_MkFitAlpaka_interface_math_MathUtils_h
 
-// Portable copies of the small inline helpers of MkFitCore:
-//   RecoTracker/MkFitCore/interface/MathInlineCore.h       hipo
-//   RecoTracker/MkFitCore/interface/MathInlineFunctions.h  squashPhiMinimal, getPhi, getTheta, getEta
-// Same formulas (vdt calls go to the portable mkfitdev::vdt).
+// Portable copies of the small inline helpers of MkFitCore's MathInlineCore.h (hipo) and MathInlineFunctions.h
+// (squashPhi*, getPhi, getTheta, getEta): same formulas, vdt calls to the portable mkfitdev::vdt.
 
 #include <cmath>
 #include <cstdint>
@@ -28,6 +26,10 @@ namespace mkfitdev {
   }
 
   // ---- MathInlineFunctions.h
+  ALPAKA_FN_HOST_ACC inline float squashPhiGeneral(float phi) {
+    return phi - std::floor(0.5 * Const::InvPI * (phi + Const::PI)) * Const::TwoPI;
+  }
+
   ALPAKA_FN_HOST_ACC inline float squashPhiMinimal(float phi) {
     return phi >= Const::PI ? phi - Const::TwoPI : (phi < -Const::PI ? phi + Const::TwoPI : phi);
   }

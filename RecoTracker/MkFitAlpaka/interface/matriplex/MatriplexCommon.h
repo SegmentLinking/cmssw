@@ -6,12 +6,15 @@
 
 #include <alpaka/core/Common.hpp>
 
-// MPLEX_SIMD: MkFitCore writes "#pragma omp simd" (built with -fopenmp-simd) in front of the lane loops.
-// Here: the same pragma for the host compiler (the CPU backends build with -fopenmp-simd), nothing for device compilers.
+// MPLEX_SIMD: MkFitCore's "#pragma omp simd" for the host compiler (the CPU backends build with -fopenmp-simd), nothing
+// on device. MPLEX_UNROLL: fully unroll a short loop inside a lane loop so the host compiler vectorizes it as one body.
+#define MPLEX_PRAGMA(x) _Pragma(#x)
 #if defined(__CUDACC__) || defined(__HIPCC__) || defined(__clang__) || !defined(__GNUC__)
 #define MPLEX_SIMD
+#define MPLEX_UNROLL
 #else
 #define MPLEX_SIMD _Pragma("omp simd")
+#define MPLEX_UNROLL MPLEX_PRAGMA(GCC unroll 16)
 #endif
 
 // MPLEX_ALIGN for x86-64-v3 (AVX2) is 32 bytes.
