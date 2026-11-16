@@ -1,14 +1,5 @@
-# Phase-2 HLT: the mkFit chain of the LST initial step on the device with Alpaka, on GPU and CPU backends.
-# Switched on with --procModifiers trackingMkFitFit,trackingMkFitAlpaka (HLT_75e33 menus), or applied with --customise
-# RecoTracker/MkFitAlpaka/customizeHLTforMkFitAlpaka.customizeHLTforMkFitAlpaka on top of the menu with --procModifiers
-# trackingMkFitFit. Module labels of the menu are kept, so downstream InputTags resolve unchanged. The seeds stay the
-# menu's (hltInitialStepSeeds -> hltInputLST -> hltLST -> LSTOutputConverter -> MkFitSeedConverter). What runs where:
-#   hltMkFitAlpakaOTRecHits         device OT rechits of the mkFit hit input, from the OT clusters
-#   hltMkFitEventOfHits             device hit input + EventOfHits binning (pixel rechit SoA + device OT rechits)
-#   hltInitialStepTrackCandidatesMkFitDevice     device building (clone engine, backward fit, cleaning)
-#   hltInitialStepTrackCandidatesMkFitFitDevice  device mkFit final fit (with the pixel CPE)
-#   hltInitialStepTracks            host conversion to reco::Track
-# With procModifier alpakaValidationHLT the chain also runs as SerialSync clones (_serialSyncClones).
+# Phase-2 HLT: the mkFit chain of the LST initial step on the device (procModifiers trackingMkFitFit,trackingMkFitAlpaka
+# or this customisation on top of trackingMkFitFit); the menu's module labels are kept, so downstream InputTags resolve.
 import FWCore.ParameterSet.Config as cms
 from HeterogeneousCore.AlpakaCore.functions import makeSerialClone
 
@@ -48,6 +39,9 @@ _CPE_LORENTZ_DEFAULTS = {'useLAFromDB': True, 'lAOffset': 0., 'lAWidthBPix': 0.,
 _FIT_HONOURED = {'tracks', 'eventOfHits', 'mkFitPixelHits', 'pixelCPE', 'candCutSel', 'candMinPtCut',
                  'candMinNHitsCut', 'candMinPtRelaxedCut', 'candMinAbsEtaForRelaxedCut', 'mkFitSilent',
                  'limitConcurrency', 'mightGet'}
+# MkFitProducer building routines the device implements (MkFitCore's clone engine and MkFinderV2p2); its tunings come
+# with the iteration config, so the device module needs only the name
+_BUILDING_ROUTINES = ('cloneEngine', 'v2p2')
 # plugins that read the hit labels only as MkFitClusterIndexToHit
 _INDEX_ONLY_READERS = ('MkFitOutputConverter', 'MkFitOutputTrackConverter', 'MkFitAlpakaBuildProducer@alpaka',
                        'MkFitAlpakaFitDeviceProducer@alpaka')
@@ -129,9 +123,12 @@ def _removeFromDirectSequences(process, module, replacement=None):
 
 # ---- checks: the menu modules are inside the configuration the device code reproduces ----
 def _checkMkFitBuildConfig(mkf):
-    want = {'buildingRoutine': 'cloneEngine', 'backwardFitInCMSSW': False, 'seedCleaning': True,
-            'removeDuplicates': True, 'config': ITERATION_CONFIG}
+    # seedCleaning and removeDuplicates: checked with the iteration config in C++ (checkSupportedBuildConfig)
+    want = {'backwardFitInCMSSW': False, 'config': ITERATION_CONFIG}
     bad = []
+    routine = mkf.buildingRoutine.value() if hasattr(mkf, 'buildingRoutine') else None
+    if routine not in _BUILDING_ROUTINES:
+        bad.append('buildingRoutine=%s (supported: %s)' % (routine, ' or '.join(_BUILDING_ROUTINES)))
     for name, supported in want.items():
         have = getattr(mkf, name).value() if hasattr(mkf, name) else None
         if have != (supported.value() if hasattr(supported, 'value') else supported):
