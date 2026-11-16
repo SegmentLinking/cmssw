@@ -1,14 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_src_alpaka_select_SelectKernel_h
 #define RecoTracker_MkFitAlpaka_src_alpaka_select_SelectKernel_h
 
-// K2 of the clone engine: thread per listed candidate.
-//   1. inter-layer propagation of the candidate state to the layer (MkBase::propagateTracksToR / ToZ with
-//      prop_config.finding_inter_layer_pflags, after clearFailFlag)            -> PropStateSoA
-//   2. MkFinder::selectHitIndicesV2 on the propagated state (iI = iP)          -> SelHitsSoA (hits, raw wsr, in_gap)
+// K2 of the clone engine: inter-layer propagation (MkBase::propagateTracksToR / ToZ) then MkFinder::selectHitIndicesV2;
 // find_tracks_handle_missed_layers is applied by the clone engine (K4) on the raw wsr.
-// GPU backends: one candidate per thread (N = 1). CPU backends run step 1 and the Bins of step 2 on kNN = 8
-// candidates per Matriplex (MkFitCore NN): the Matriplex<8> R/Z propagators match MkFitCore bitwise, whatever the
-// caller's inlining.
 
 #include <limits>
 
@@ -165,9 +159,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select {
                                   ::mkfitdev::SelHitsSoA::View sels,
                                   ::mkfitdev::CandPropState* engProp,
                                   ::mkfitdev::CandSelHits* engSel) const {
-      const int nList = list.n();
-      const auto pflags = interLayerFlags(es);
       if constexpr (kNN > 1) {
+        const int nList = list.n();
+        const auto pflags = interLayerFlags(es);
         // CPU: kNN candidates per Matriplex (NN), barrel and endcap candidates of a batch separately
         int batchItems[kNN];
         int nBatch = 0;
@@ -239,59 +233,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::select {
                            engSel,
                            pflags);
         }
-      } else {
-        for (int32_t i : cms::alpakatools::uniform_elements(acc, nList)) {
-          const ::mkfitdev::CandState cs = slots[list[i].row()].state();
-          const int layer = list[i].layer();
-          const bool isBarrel = es.isBarrel(layer);
-          ::mkfitdev::PropState& ps = props[i].ps();
-
-          // 1. propagate to the layer
-          MPlexLS<1> inErr, outErr;
-          MPlexLV<1> inPar, outPar;
-          MPlexQI<1> chg, fail;
-          MPlexQF<1> msTarget;
-          for (int k = 0; k < 6; ++k)
-            inPar(0, k, 0) = cs.par[k];
-          for (int k = 0; k < 21; ++k)
-            inErr.fArray[k] = cs.err[k];
-          chg(0, 0, 0) = cs.charge;
-          fail(0, 0, 0) = 0;  // clearFailFlag
-          msTarget(0, 0, 0) = es.layers[layer].propagate_to();
-          if (isBarrel)
-            propagateHelixToRMPlex(inErr, inPar, chg, msTarget, outErr, outPar, fail, 1, pflags);
-          else
-            propagateHelixToZMPlex(inErr, inPar, chg, msTarget, outErr, outPar, fail, 1, pflags);
-
-          for (int k = 0; k < 6; ++k)
-            ps.par[k] = outPar(0, k, 0);
-          for (int k = 0; k < 21; ++k)
-            ps.err[k] = outErr.fArray[k];
-          ps.fail = fail(0, 0, 0);
-
-          // 2. selectHitIndicesV2
-          const ::mkfitdev::LayerOfHitsAccess layerHits{eohLayers, eohBinned, eohBins, layer};
-          Bins B;
-          SelResult res;
-          selectHitIndicesV2(ps.par, ps.err, cs.charge, ps.fail, layer, es, layerHits, hits, B, res);
-          storeResult(i, cs.charge, res, list, props, sels, engProp, engSel);
-        }
       }
     }
   };
 
   //--------------------------------------------------------------------------------------------------------------
-  // K2, GPU flavour: two kernels.
-  //   K2a KernelSelectPrep  thread per candidate: inter-layer propagation, Bins, WSR (as KernelSelectHits, N = 1);
-  //                         hand-off in SelHitsSoA::scan; candidates without a hit scan are finished here.
-  //   K2b KernelSelectScan  kSelLanes lanes per candidate, kSelScanCands candidates per block: each lane takes the hits
-  //                         at MkFitCore scan positions lane, lane + kSelLanes, ... (q bin outer, phi bin inner, binned
-  //                         order: the MkFitCore loop order) and keeps a sorted best-6 by (ddphi, scan position); lane 0
-  //                         merges the lanes' lists into the 6 smallest (ddphi, scan position), best first.
-  // MkFitCore keeps the 6 smallest ddphi in a std::priority_queue with a strict '<' insert and drains it best first:
-  // the same hits in the same order unless two contending ddphi are exactly equal (then MkFitCore's heap order
-  // decides). Exact ties: a conservative detector flags every candidate where a tie could matter and
-  // lane 0 then reruns the MkFitCore heap loop (selectScanHeap) for it: the result is MkFitCore's in every case.
+  // K2, GPU flavour: K2a KernelSelectPrep (thread per candidate: propagation, Bins, WSR), K2b KernelSelectScan (lanes
+  // per candidate, merged on lane 0 into MkFitCore's smallest-ddphi list; a possible exact tie reruns its heap loop).
   //--------------------------------------------------------------------------------------------------------------
   constexpr int kSelLanes = 16;
   constexpr int kSelScanCands = 8;
