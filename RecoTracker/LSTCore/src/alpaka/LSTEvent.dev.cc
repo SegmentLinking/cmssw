@@ -300,7 +300,9 @@ void LSTEvent::createMiniDoublets() {
                       rangesDC_->view(),
                       mdPassMask_buf.data(),
                       ptCut_,
-                      clustSizeCut_);
+                      clustSizeCut_,
+                      originToleranceZ_,
+                      originToleranceR_);
 
   auto const createMDArrayRangesGPU_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
 
@@ -373,7 +375,9 @@ void LSTEvent::createMiniDoublets() {
                       rangesDC_->const_view(),
                       mdPassMask_buf.data(),
                       ptCut_,
-                      clustSizeCut_);
+                      clustSizeCut_,
+                      originToleranceZ_,
+                      originToleranceR_);
 
   // Pixel MDs (two per pLS) at the pixel-module slots reserved above.
   auto const addPixelMiniDoublets_workdiv =
@@ -447,7 +451,8 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       rangesDC_->const_view(),
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
-                      ptCut_);
+                      ptCut_,
+                      originToleranceZ_);
 
   auto const createSegmentArrayRanges_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
 
@@ -507,7 +512,8 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       rangesDC_->view(),
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
-                      ptCut_);
+                      ptCut_,
+                      originToleranceZ_);
 
   compactSegments(candidatesDC);
   if (objectsStatistics_)
@@ -565,7 +571,8 @@ void LSTEvent::compactSegments(SegmentCandidatesDeviceCollection const& candidat
                       candidatesDC.const_view().segmentsOccupancy(),
                       compactOffsets_buf.data(),
                       segmentsDC_->view().segments(),
-                      ptCut_);
+                      ptCut_,
+                      originToleranceZ_);
 
   alpaka::exec<Acc1D>(queue_,
                       cms::alpakatools::make_workdiv<Acc1D>(1, 1024),

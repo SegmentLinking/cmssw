@@ -30,6 +30,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ptCut_(config.getParameter<double>("ptCut")),
           ptCutStr_(lst::floatToStr(ptCut_, 1)),
           clustSizeCut_(static_cast<uint16_t>(config.getParameter<uint32_t>("clustSizeCut"))),
+          originToleranceZ_(config.getParameter<double>("originToleranceZ")),
+          originToleranceR_(config.getParameter<double>("originToleranceR")),
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
@@ -46,6 +48,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               verbose_,
               ptCut_,
               clustSizeCut_,
+              originToleranceZ_,
+              originToleranceR_,
               &lstESDeviceData,
               &lstInputDC,
               nopLSDupClean_,
@@ -62,6 +66,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<bool>("verbose", false);
       desc.add<double>("ptCut", 0.8);
       desc.add<uint32_t>("clustSizeCut", 16);
+      desc.add<double>("originToleranceZ", 0.)
+          ->setComment(
+              "Distance (cm) from the beam spot along the beam up to which the mini-doublet and segment selections "
+              "accept track origins; 0 keeps the selections for origins in the luminous region only");
+      desc.add<double>("originToleranceR", 0.1)
+          ->setComment(
+              "Transverse distance (cm) from the beam spot up to which the barrel mini-doublet selection accepts "
+              "track origins");
       desc.add<bool>("nopLSDupClean", false);
       desc.add<bool>("tcpLSTriplets", false);
       descriptions.addWithDefaultLabel(desc);
@@ -72,6 +84,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const double ptCut_;
     const std::string ptCutStr_;
     const uint16_t clustSizeCut_;
+    const double originToleranceZ_;
+    const double originToleranceR_;
     const bool nopLSDupClean_;
     const bool tcpLSTriplets_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;

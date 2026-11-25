@@ -23,11 +23,13 @@ void LST::run(Queue& queue,
               bool verbose,
               float const ptCut,
               uint16_t const clustSizeCut,
+              float const originToleranceZ,
+              float const originToleranceR,
               LSTESData<Device> const* deviceESData,
               LSTInputDeviceCollection const* lstInputDC,
               bool no_pls_dupclean,
               bool tc_pls_triplets) {
-  auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData);
+  auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData, originToleranceZ, originToleranceR);
 
   event.addInputToEvent(lstInputDC);
   event.addHitToEvent();

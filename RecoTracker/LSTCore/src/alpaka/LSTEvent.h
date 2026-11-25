@@ -43,6 +43,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     Queue& queue_;
     const float ptCut_;
     const uint16_t clustSizeCut_;
+    // Origin tolerance (cm) of the MD and LS selections along the beam, and transverse of the barrel MD selection
+    const float originToleranceZ_;
+    const float originToleranceR_;
     const alpaka_common::Vec3D maxGridBlockExtent_;  // grid limits of the device, read once per event (flat launches)
 
     std::array<unsigned int, 6> n_minidoublets_by_layer_barrel_{};
@@ -127,11 +130,18 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
   public:
     // Constructor used for CMSSW integration. Uses an external queue.
-    LSTEvent(
-        bool verbose, const float ptCut, const uint16_t clustSizeCut, Queue& q, const LSTESData<Device>* deviceESData)
+    LSTEvent(bool verbose,
+             const float ptCut,
+             const uint16_t clustSizeCut,
+             Queue& q,
+             const LSTESData<Device>* deviceESData,
+             const float originToleranceZ = 0.f,
+             const float originToleranceR = 0.1f)
         : queue_(q),
           ptCut_(ptCut),
           clustSizeCut_(clustSizeCut),
+          originToleranceZ_(originToleranceZ),
+          originToleranceR_(originToleranceR),
           maxGridBlockExtent_(alpaka::getAccDevProps<Acc3D>(alpaka::getDev(q)).m_gridBlockExtentMax),
           nModules_(deviceESData->nModules),
           nLowerModules_(deviceESData->nLowerModules),

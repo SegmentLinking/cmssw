@@ -21,6 +21,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              bool verbose,
              const float ptCut,
              const uint16_t clustSizeCut,
+             const float originToleranceZ,
+             const float originToleranceR,
              LSTESData<Device> const* deviceESData,
              LSTInputDeviceCollection const* lstInputDC,
              bool no_pls_dupclean,
