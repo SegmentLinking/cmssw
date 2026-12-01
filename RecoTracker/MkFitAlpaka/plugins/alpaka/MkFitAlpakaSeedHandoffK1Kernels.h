@@ -29,6 +29,7 @@ namespace mkfitdev::k1 {
     int8_t barrel;      // GeomDetEnumerators::isBarrel
     int8_t slot;        // OT: the LST logical layer of the module (barrel layer 1-6, endcap 6 + disk); 0 otherwise
     int16_t pad;
+    uint32_t stack;  // OT: TrackerTopology::stack (the module of the sensor); 0 otherwise
   };
   constexpr int kOTSlots = 12;      // logical layers 1..11
   constexpr int kSlotCapacity = 4;  // hits per logical layer (pixel-track OT hits + LST hits; more: error row)

@@ -247,17 +247,18 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::k1 {
             continue;
           }
           // LSTOutputConverter's selections, in place (the selected hits keep their order)
+          // T5 / T4: the helix starts from two hits on different modules and not on a PS strip sensor (the
+          // LSTOutputConverter rule since 333df1d7e96; the earlier rule, first two hits on PS pixel sensors for a T5,
+          // dropped the T5s / T4s on 2S modules, i.e. the particles produced beyond the PS layers)
           int ns = 0;
-          int32_t firstLayer = -1;
+          uint32_t firstStack = 0;
           for (int k = 0; k < n; ++k) {
             DetInfo const& di = dets[list[k].det];
-            if (type == ::lst::LSTObjType::T5 && ns < 2 && di.type != 1)
-              continue;  // the first two should be P
-            if (type == ::lst::LSTObjType::T4) {
-              if (ns == 0)
-                firstLayer = di.topoLayer;
-              else if (di.topoLayer == firstLayer && di.type == 2)
+            if (isT5orT4 && ns < 2) {
+              if (di.type == 2 || (ns == 1 && di.stack == firstStack))
                 continue;
+              if (ns == 0)
+                firstStack = di.stack;
             }
             list[ns++] = list[k];
           }
