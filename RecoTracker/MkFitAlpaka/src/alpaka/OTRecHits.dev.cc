@@ -30,8 +30,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::othits {
                                                               view[i].clustSize());
           view[i].lx() = position.x;
           view[i].ly() = position.y;
+          float xyz[3];
+          // the contraction of the host Surface::toGlobal on the default x86-64-v3 build (first product fused)
+          ::mkfitdev::localToGlobal(cpeModule.surface, position.x, position.y, xyz);
           view[i].exx() = cpeModule.exx;
           view[i].eyy() = cpeModule.eyy;
+          view[i].gx() = xyz[0];
+          view[i].gy() = xyz[1];
+          view[i].gz() = xyz[2];
         }
       }
     };
@@ -50,11 +56,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::othits {
         for (uint32_t i : uniform_elements(acc, nSpans)) {
           const ::mkfitdev::othits::OTDetSetSpan span = spans[i];
           const int32_t gind = span.tableIndex + firstIndex;
+          const uint32_t detId = table[span.tableIndex].detId;
           for (uint32_t k = span.first; k < span.first + span.size; ++k) {
             uint16_t size;
             uint32_t strip;
             ::mkfitdev::othits::decodeCluster(raw[2 * k], raw[2 * k + 1], size, strip);
             view[k].module() = gind;
+            view[k].detId() = detId;
             view[k].clustSize() = size;
             view[k].strip() = strip;
           }
