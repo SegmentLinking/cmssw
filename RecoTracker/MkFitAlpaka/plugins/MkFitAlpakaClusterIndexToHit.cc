@@ -1,8 +1,9 @@
-// Index-only replacement of MkFitPhase2HitConverter under its menu label: the device EventOfHits makes the OT hits, so
-// readers need only mkfit::convertHits' map from OT cluster key to legacy rechit, and its size.
+// MkFitPhase2HitConverter's map from OT cluster key to legacy rechit (as mkfit::convertHits), without hit conversion;
+// sizeFromClusters: one nullptr entry per OT cluster (no legacy OT rechits, readers make the hits on demand).
 #include <algorithm>
 #include <utility>
 
+#include "DataFormats/Phase2TrackerCluster/interface/Phase2TrackerCluster1D.h"
 #include "DataFormats/TrackerRecHit2D/interface/Phase2TrackerRecHit1D.h"
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/MakerMacros.h"
@@ -14,19 +15,30 @@
 
 class MkFitAlpakaPhase2ClusterIndexToHit : public edm::global::EDProducer<> {
 public:
-  explicit MkFitAlpakaPhase2ClusterIndexToHit(edm::ParameterSet const& iConfig)
-      : hitsToken_{consumes(iConfig.getParameter<edm::InputTag>("hits"))}, putToken_{produces()} {}
+  explicit MkFitAlpakaPhase2ClusterIndexToHit(edm::ParameterSet const& iConfig) : putToken_{produces()} {
+    if (auto const& clusters = iConfig.getParameter<edm::InputTag>("sizeFromClusters"); !clusters.label().empty())
+      clustersToken_ = consumes(clusters);
+    else
+      hitsToken_ = consumes(iConfig.getParameter<edm::InputTag>("hits"));
+  }
 
   static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
     edm::ParameterSetDescription desc;
     desc.add("hits", edm::InputTag{"siPhase2RecHits"})->setComment("the legacy Phase-2 OT rechits");
+    desc.add("sizeFromClusters", edm::InputTag{""})
+        ->setComment("the OT clusters: one nullptr map entry per cluster, no rechits read (empty = use hits)");
     descriptions.addWithDefaultLabel(desc);
   }
 
   void produce(edm::StreamID, edm::Event& iEvent, edm::EventSetup const&) const override {
-    const auto& hits = iEvent.get(hitsToken_);
     MkFitClusterIndexToHit out;
     auto& map = out.hits();
+    if (!clustersToken_.isUninitialized()) {
+      map.resize(iEvent.get(clustersToken_).dataSize(), nullptr);
+      iEvent.emplace(putToken_, std::move(out));
+      return;
+    }
+    const auto& hits = iEvent.get(hitsToken_);
     if (!hits.empty()) {
       // convertHits size: max(last hit's cluster key + 1, dataSize())
       map.resize(std::max<std::size_t>(hits.data().back().firstClusterRef().index() + 1, hits.dataSize()), nullptr);
@@ -42,7 +54,8 @@ public:
   }
 
 private:
-  const edm::EDGetTokenT<Phase2TrackerRecHit1DCollectionNew> hitsToken_;
+  edm::EDGetTokenT<Phase2TrackerRecHit1DCollectionNew> hitsToken_;
+  edm::EDGetTokenT<Phase2TrackerCluster1DCollectionNew> clustersToken_;
   const edm::EDPutTokenT<MkFitClusterIndexToHit> putToken_;
 };
 

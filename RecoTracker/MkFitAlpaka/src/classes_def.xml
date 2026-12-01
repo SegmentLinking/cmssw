@@ -27,4 +27,9 @@
   <class name="mkfitdev::OTRecHitHostCollection::Layout" persistent="false"/>
   <class name="mkfitdev::OTRecHitSoALayout<128,false>" persistent="false"/>
   <class name="edm::Wrapper<mkfitdev::OTRecHitHostCollection>" splitLevel="0" persistent="false"/>
+  <!-- device states at the beam-line PCA for the output conversion -->
+  <class name="mkfitdev::OutConvHostCollection" persistent="false"/>
+  <class name="mkfitdev::OutConvHostCollection::Layout" persistent="false"/>
+  <class name="mkfitdev::OutConvLayout<128,false>" persistent="false"/>
+  <class name="edm::Wrapper<mkfitdev::OutConvHostCollection>" splitLevel="0" persistent="false"/>
 </lcgdict>
