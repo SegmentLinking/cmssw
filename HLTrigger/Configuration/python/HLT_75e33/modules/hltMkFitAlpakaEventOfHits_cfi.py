@@ -14,7 +14,15 @@ hltMkFitAlpakaEventOfHits = cms.EDProducer('MkFitAlpakaEventOfHitsProducer@alpak
     seeds = cms.InputTag('hltInitialStepMkFitSeeds'),
     usePixelQualityDB = cms.bool(True),
     producePixelIndexToHit = cms.bool(True),
+    producePixelSrcRows = cms.bool(False),
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')
     )
+)
+
+# With the seeds in Alpaka the LST input also reads these hits, before the seeds
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltMkFitAlpakaEventOfHits,
+    seeds = '',
+    producePixelSrcRows = True
 )

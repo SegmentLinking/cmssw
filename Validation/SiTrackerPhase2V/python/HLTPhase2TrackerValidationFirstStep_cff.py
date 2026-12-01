@@ -47,3 +47,11 @@ from Configuration.ProcessModifiers.hltPhase2LegacyTracking_cff import hltPhase2
     hltTrackerphase2ValidationSource,
     lambda s: s.__iadd__(hltRechitValidOT)
 )
+
+# The mkFit chain in Alpaka does not make these rechits
+from HLTrigger.Configuration.HLT_75e33.modules.hltSiPhase2RecHits_cfi import hltSiPhase2RecHits
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(
+    hltTrackerphase2ValidationSource,
+    lambda s: s.insert(0, hltSiPhase2RecHits)
+)

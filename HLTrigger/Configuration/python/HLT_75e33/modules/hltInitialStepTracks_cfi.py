@@ -62,7 +62,11 @@ _hltInitialStepTracksMkFitAlpaka = cms.EDProducer("MkFitAlpakaOutputTrackConvert
     hitStates = cms.InputTag(""),
     mkFitPixelHits = cms.InputTag("hltMkFitAlpakaEventOfHits", "pixelIndexToHit"),
     mkFitStripHits = cms.InputTag("hltMkFitAlpakaPhase2ClusterIndexToHit"),
+    otClustersOnDemand = cms.InputTag(""),
+    Phase2StripCPE = cms.ESInputTag("hltESPPhase2StripCPE", "Phase2StripCPEHLT"),
     seeds = cms.InputTag("hltInitialStepTrajectorySeedsLST"),
+    seedCount = cms.InputTag(""),
+    pcaStates = cms.InputTag(""),
     algorithmName = cms.string('initialStep'),
     beamSpot = cms.InputTag("hltOnlineBeamSpot"),
     propagatorAlong = cms.ESInputTag('', 'PropagatorWithMaterial'),
@@ -84,4 +88,13 @@ from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFit
 (trackingMkFitAlpaka & ~ngtScouting & mtd_at_hlt).toModify(hltInitialStepTracks,
     trajectoryInEvent = True,
     hitStates = "hltInitialStepTrackCandidatesMkFitFitDevice"
+)
+
+# No TrajectorySeeds and no legacy OT rechits
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltInitialStepTracks,
+    otClustersOnDemand = "hltSiPhase2Clusters",
+    seeds = "",
+    seedCount = "hltInitialStepMkFitSeedsDevice:pixelTrackOfSeed",
+    pcaStates = "hltInitialStepOutConvStates"
 )

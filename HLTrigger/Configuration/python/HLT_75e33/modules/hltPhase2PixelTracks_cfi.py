@@ -12,6 +12,15 @@ hltPhase2PixelTracks = cms.EDProducer("PixelTrackProducerFromSoAAlpaka",
     requireQuadsFromConsecutiveLayers = cms.bool(False)
 )
 
+# The OT hits of the mkFit chain in Alpaka: no legacy OT rechits, the ones of the tracks are made from their clusters
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltPhase2PixelTracks,
+    outerTrackerRecHitSrc = "",
+    outerTrackerRecHitSoAConverterSrc = "hltMkFitAlpakaOTRecHits:ca",
+    otClustersOnDemand = cms.InputTag("hltSiPhase2Clusters"),
+    Phase2StripCPE = cms.ESInputTag("hltESPPhase2StripCPE", "Phase2StripCPEHLT")
+)
+
 from Configuration.ProcessModifiers.hltPhase2LegacyTracking_cff import hltPhase2LegacyTracking
 _hltPhase2PixelTracksLegacy = cms.EDProducer("PixelTrackProducer",
     Cleaner = cms.string('hltPixelTracksCleanerBySharedHits'),

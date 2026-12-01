@@ -29,3 +29,9 @@ from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFit
 from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
 (alpakaValidationHLT & trackingMkFitAlpaka & ~ngtScouting).toReplaceWith(
     HLTDQMTrackReconstruction, _HLTDQMTrackReconstructionMkFitAlpaka)
+
+# With the seeds in Alpaka there are no TrajectorySeeds to compare
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+(alpakaValidationHLT & trackingMkFitAlpakaDeviceSeeds).toReplaceWith(HLTDQMTrackReconstruction,
+    HLTDQMTrackReconstruction.copyAndExclude([hltInitialStepSeedsTrackToTrackSerialSync])
+)

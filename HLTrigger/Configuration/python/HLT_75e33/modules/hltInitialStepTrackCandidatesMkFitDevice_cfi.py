@@ -5,6 +5,13 @@ hltInitialStepTrackCandidatesMkFitDevice = cms.EDProducer('MkFitAlpakaBuildProdu
     seeds = cms.InputTag('hltInitialStepMkFitSeeds'),
     trajectorySeeds = cms.InputTag('hltInitialStepTrajectorySeedsLST'),
     iterationConfig = cms.ESInputTag('', ''),
+    deviceSeeds = cms.InputTag(''),
+    pixelSeedStates = cms.InputTag(''),
+    pixelTrackOfSeed = cms.InputTag(''),
+    seedCreatorMinOneOverPtError = cms.double(1),
+    seedCreatorOriginTransverseErrorMultiplier = cms.double(1),
+    seedPropagatorMaxDPhi = cms.double(1.6),
+    statusInputs = cms.VInputTag(),
     eventOfHits = cms.InputTag('hltMkFitAlpakaEventOfHits'),
     beamSpot = cms.InputTag('hltOnlineBeamSpot'),
     esData = cms.ESInputTag('', 'hltMkFitAlpakaES'),
@@ -17,4 +24,15 @@ hltInitialStepTrackCandidatesMkFitDevice = cms.EDProducer('MkFitAlpakaBuildProdu
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')
     )
+)
+
+# The settings of the seed fit are those of the SeedCreatorPSet of hltInitialStepMkFitSeedsDevice
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltInitialStepTrackCandidatesMkFitDevice,
+    seeds = '',
+    trajectorySeeds = '',
+    deviceSeeds = 'hltInitialStepMkFitSeedsDevice',
+    pixelSeedStates = 'hltInputLSTDevice:pixelSeedStates',
+    pixelTrackOfSeed = 'hltInitialStepMkFitSeedsDevice:pixelTrackOfSeed',
+    statusInputs = ['hltInputLSTDevice:status', 'hltInitialStepMkFitSeedsDevice:status']
 )

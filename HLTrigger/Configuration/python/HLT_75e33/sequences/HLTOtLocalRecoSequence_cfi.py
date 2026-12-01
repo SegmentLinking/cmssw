@@ -11,3 +11,9 @@ from Configuration.ProcessModifiers.hltPhase2LegacyTracking_cff import hltPhase2
 hltPhase2LegacyTracking.toReplaceWith(HLTOtLocalRecoSequence,
                                       HLTOtLocalRecoSequence.copyAndExclude([hltSiPhase2RecHits])
                                       )
+
+# The mkFit chain in Alpaka makes its OT rechits from the clusters
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toReplaceWith(HLTOtLocalRecoSequence,
+                                             HLTOtLocalRecoSequence.copyAndExclude([hltSiPhase2RecHits])
+                                             )
