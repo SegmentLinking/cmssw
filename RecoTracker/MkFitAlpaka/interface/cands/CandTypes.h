@@ -1,7 +1,7 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_CandTypes_h
 #define RecoTracker_MkFitAlpaka_interface_cands_CandTypes_h
 
-// Candidate bookkeeping of the clone engine and of MkFinderV2p2: device-usable PODs that mirror MkFitCore
+// Candidate bookkeeping of MkFinderV2p2 and the candidate chain: device-usable PODs that mirror MkFitCore
 // (TrackStructures.h: TrackCand, HoTNode, HitMatch(Pair); IdxChi2List.h; MkFinder.h: UpdateIndices).
 // All functions are ALPAKA_FN_HOST_ACC and transliterate the MkFitCore code (same operations, same order).
 
@@ -18,17 +18,9 @@
 
 namespace mkfitdev {
 
-  // ---- capacities (fixed; options and extras cannot overflow by construction, the HoT pool is counted) ----
+  // ---- capacities (fixed; the HoT pool is counted) ----
   // maxCandsPerSeed of the LST step is 5 (forward and backward); the slots are sized for it.
   constexpr int kMaxCandsPerSeed = 5;
-  // MkFinder::selectHitIndicesV2 keeps at most NEW_MAX_HIT = 6 hits per candidate (MkFinder.cc).
-  constexpr int kMaxHitsPerCand = 6;
-  // Option slots per seed: per candidate kMaxHitsPerCand hit options + 1 invalid ("no hit") option.
-  // Layout written by the chi2 kernel: slot = j * kMaxCandsPerSeed + ic, j = hit slot (0..5) or 6 (invalid),
-  // i.e. hit-slot major like MkFitCore's MkFinder::findCandidatesCloneEngine loop (hit_cnt outer, track inner).
-  constexpr int kMaxOptsPerSeed = (kMaxHitsPerCand + 1) * kMaxCandsPerSeed;  // 35
-  // Held-back ("extra") candidates per seed: at most one per live candidate.
-  constexpr int kMaxExtrasPerSeed = kMaxCandsPerSeed;
   // Default HoT nodes a seed can hold (runtime value: SeedCandsSoA::hotsPerSeed). MkFitCore reserves 128 and grows.
   // Overflow is flagged and counted, never silent.
   constexpr int kDefaultHotsPerSeed = 256;
@@ -218,36 +210,6 @@ namespace mkfitdev {
     int32_t nSeedHits;  // TrackBase::getNSeedHits()
   };
 
-  // IdxChi2List (IdxChi2List.h), same members and order
-  struct CandOption {
-    uint32_t module;
-    int32_t hitIdx;
-    int32_t trkIdx;
-    int32_t nhits;
-    int32_t ntailholes;
-    int32_t noverlaps;
-    int32_t nholes;
-    float pt;
-    float chi2;
-    float chi2_hit;
-    float score;
-  };
-
-  // UpdateIndices (MkFinder.h), seed index implicit (per-seed fixed slots)
-  struct CandUpdate {
-    int32_t cand_idx;
-    int32_t hit_idx;
-    int32_t ovlp_idx;
-  };
-
-  // A held-back candidate (MkBuilder::find_tracks_handle_missed_layers): bookkeeping copy + the slot its state
-  // comes from (index into the seed's input candidates).
-  struct CandExtra {
-    CandBook book;
-    int32_t stateSrc;
-    int32_t needsStop;  // barrel-region copy of a barrel-layer WSR_Failed cand: append a -2 stop node (K4)
-  };
-
   // What a track scorer sees of a track or candidate (FunctionTypes.h TrackScoreInput). Hole counts are always the
   // real ones; penalize_tail_holes says whether the caller wants the tail holes charged. score_in is the score the
   // object carries when the scorer is called, 0 where it carries none.
@@ -280,21 +242,6 @@ namespace mkfitdev {
     float score = bonus * in.n_found_hits + overlapBonus * in.n_overlap_hits - penalty * in.n_inside_holes -
                   tailPenalty * ntailholes - in.chi2;
     return score;
-  }
-
-  // getScoreStruct (Track.h)
-  ALPAKA_FN_HOST_ACC inline float getScoreStruct(const CandOption& cand1) {
-    TrackScoreInput in;
-    in.n_found_hits = cand1.nhits;
-    in.n_tail_holes = cand1.ntailholes;
-    in.n_overlap_hits = cand1.noverlaps;
-    in.n_inside_holes = cand1.nholes;
-    // Do not allow for chi2<0 in score calculation
-    in.chi2 = std::max(cand1.chi2, 0.f);
-    in.pt = cand1.pt;
-    in.penalize_tail_holes = true;
-    in.in_find_candidates = true;
-    return trackScoreDefault(in);
   }
 
   // ---- scorer 'v2p2:llh' (MkBuilder.cc trackScoreV2p2Llh) ----
@@ -350,7 +297,7 @@ namespace mkfitdev {
     return trackScore(scorer, in);
   }
 
-  // ... with the scorer 'default' (the clone engine's search and merge)
+  // ... with the scorer 'default'
   ALPAKA_FN_HOST_ACC inline float getScoreCand(const CandBook& cand1,
                                                float pt,
                                                int nSeedHits,

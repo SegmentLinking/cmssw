@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_v2p2_V2p2SoA_h
 #define RecoTracker_MkFitAlpaka_interface_v2p2_V2p2SoA_h
 
-// Device storage of MkFinderV2p2 for one plan entry, all seeds at once (CCandRep, CandIncoming, PassedHitMatch,
-// CandNode); the node pool holds every seed's in-layer paths, reset per entry, and a row that does not fit is counted.
+// MkFinderV2p2 device storage for one plan entry, all seeds at once (candidate books, HoT pool: CandsSoA.h). The node
+// pool is reset per entry and holds every seed's nodes in creation order; a node that does not fit is only counted.
 
 #include <cmath>
 #include <cstdint>
@@ -126,8 +126,8 @@ namespace mkfitdev {
     return parentKey | (uint32_t(hitPos) << (kV2p2PathKeyBits * (kV2p2MaxHitsPerLayer - 1 - depth)));
   }
 
-  // ---- the total order replacing std::partial_sort's unspecified order of equal scores in select_and_materialise:
-  // larger score, then smaller ordinal (holes, paths, untouched TrackCands, as MkFitCore's m_sel); a NaN score last.
+  // ---- total order replacing std::partial_sort's unspecified tie order in select_and_materialise: larger score, then
+  // smaller ordinal (MkFitCore's m_sel groups: holes, in-layer paths, untouched cands); a NaN score ranks last.
   enum V2p2SelClass : uint64_t { kV2p2SelHole = 0, kV2p2SelNode = 1, kV2p2SelUntouched = 2 };
 
   // the ordinal's fields above the path key: ic, then nHits, then the class, one byte each

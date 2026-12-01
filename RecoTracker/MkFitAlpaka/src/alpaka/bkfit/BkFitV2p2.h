@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_src_alpaka_bkfit_BkFitV2p2_h
 #define RecoTracker_MkFitAlpaka_src_alpaka_bkfit_BkFitV2p2_h
 
-// Backward fit of MkFinderV2p2 tracks: MkFinder::bkFitFitTracksV2p2 (MkFinderV2p2-BkFit.cc), the HoT chain walked back
-// in runs of one physical layer, each nearest module plane first; input, outliers and copy-out as BkFitKernel.h.
+// Port of MkFinder::bkFitFitTracksV2p2 (to planes; backward_fit_to_pca is refused by SupportedConfig): the HoT chain is
+// walked backwards in runs of one physical layer, each run nearest module plane first. Only for BkFit.dev.cc.
 
 #include <cmath>
 
@@ -16,7 +16,7 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
-  // TIO as bkFitFitTracksProp2Plane plus doubleLayerPartner(layer) (LayerInfo::double_layer_partner(), -1 = none) and
+  // TIO of BkFitKernel.h plus doubleLayerPartner(layer) (LayerInfo::double_layer_partner(), -1 = none) and
   // nodeModule(c, k) (module_info(detIDinLayer) of node k's hit).
   template <idx_t N, typename TIO>
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void bkFitFitTracksV2p2(const TIO& io,

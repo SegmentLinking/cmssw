@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_src_alpaka_bkfit_BkFitKernel_h
 #define RecoTracker_MkFitAlpaka_src_alpaka_bkfit_BkFitKernel_h
 
-// Backward fit of every seed's best candidate: MkBuilder::fit_cands (usePropToPlane, no PCA) via MkFinder's bkFit*
-// functions; the MkFinderV2p2 fit is in BkFitV2p2.h. Slots are independent, so the N-wide grouping changes no result.
+// MkBuilder::fit_cands on every seed's best MkFinderV2p2 candidate: bkFitInputTracks (m_Err[iC].scale(100.0f), chi2
+// reset) + BkFitV2p2.h; instantiated only in src/alpaka/BkFit.dev.cc. Thread slots are independent.
 
 #include <alpaka/alpaka.hpp>
 
@@ -21,128 +21,21 @@
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
   // ---- the MkFitCore algorithm, generic over where candidates / nodes / hits come from ----
-  // TIO: see BkFitCandsIO (c = candidate id, k = node index in its pool); candPt is of the INPUT state.
-  template <idx_t N, typename TIO>
-  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void bkFitFitTracksProp2Plane(const TIO& io,
-                                                                    const int (&cand)[N],
-                                                                    const int N_proc,
-                                                                    const PropagationFlags& pflags,
-                                                                    const ::mkfitdev::bkfit::OutlierParams& outl) {
-    MPlexLS<N> errC, errP;
-    MPlexLV<N> parC, parP;
-    MPlexQI<N> chg(0);
-    MPlexQF<N> chi2;
-    int curNode[N];
+  // TIO provides (c = candidate id, k = node index in the candidate's pool):
+  //   void loadCand(int c, MPlexLS<N>&, MPlexLV<N>&, MPlexQI<N>&, int n)   state of the best candidate into slot n
+  //   int lastNode(int c)                                                   TrackCand::lastCcIndex()
+  //   int nodeIndex(int c, int k), nodeLayer(int c, int k), nodePrev(int c, int k)
+  //   void loadHit(int c, int k, MPlexHS<N>& msErr, MPlexHV<N>& msPar, MPlexHV<N>& plNrm, MPlexHV<N>& plDir,
+  //                MPlexHV<N>& plPnt, int n)                                hit + module of node k into slot n
+  //   void storeCand(int c, const MPlexLS<N>&, const MPlexLV<N>&, const MPlexQI<N>&, float chi2, int n)
+  //                                                                         copy-out incl. score recomputation
+  //   float candPt(int c)                                                   TrackCand::pT() of the INPUT state
+  //   void markOutlier(int c, int k)                                        node k -> kHitMissIdx, nFound - 1,
+  //                                                                         nMissing + 1
+  //   void recountHolesAndOverlaps(int c)                                   TrackCand::recountHolesAndOverlaps()
+  // (BkFitV2p2.h lists what bkFitFitTracksV2p2 needs in addition.)
 
-    // ---- MkFinder::bkFitInputTracks(EventOfCombCandidates&, beg, end) ----
-    // every slot is loaded (the free ones repeat cand[0]), so the full-width operations read no unset lanes
-    for (int i = 0; i < N; ++i)
-      io.loadCand(cand[i], errC, parC, chg, i);
-    for (int i = 0; i < N_proc; ++i)
-      curNode[i] = io.lastNode(cand[i]);
-    chi2.setVal(0);      // MkFitCore: m_Chi2.setVal(0)
-    errC.scale(100.0f);  // MkFitCore: m_Err[iC].scale(100.0f)
-
-    // ---- MkFinder::bkFitFitTracksProp2Plane ----
-    MPlexQF<N> tmp_chi2(0.0f);
-    MPlexQI<N> failFlag(0);
-    int done_flag[N];
-    for (int i = 0; i < N; ++i)
-      done_flag[i] = 0;
-    MPlexHV<N> plNrm(0.0f);
-    MPlexHV<N> plDir(0.0f);
-    MPlexHV<N> plPnt(0.0f);
-    MPlexHS<N> msErr(0.0f);
-    MPlexHV<N> msPar(0.0f);
-    int nOutliers[N];  // hits removed as outliers per slot (backward-fit outlier rejection)
-    for (int i = 0; i < N; ++i)
-      nOutliers[i] = 0;
-
-    int done_count = 0;
-    while (done_count != N_proc) {
-      int fitNode[N];  // HoT node fitted in this step, -1 if none
-      for (int i = 0; i < N; ++i)
-        fitNode[i] = -1;
-      int here_count = 0;
-      for (int i = 0; i < N_proc; ++i) {
-        if (done_flag[i])
-          continue;
-
-        // skip invalid hits
-        while (curNode[i] >= 0 && io.nodeIndex(cand[i], curNode[i]) < 0) {
-          curNode[i] = io.nodePrev(cand[i], curNode[i]);
-        }
-
-        if (curNode[i] < 0) {
-          // Mark as done and copy out (chi2 = backward-fit chi2 only).
-          done_flag[i] = 1;
-          ++done_count;
-          // Outliers became misses: the hole and overlap counts follow before the score.
-          if (nOutliers[i] > 0)
-            io.recountHolesAndOverlaps(cand[i]);
-          io.storeCand(cand[i], errC, parC, chg, chi2.At(i, 0, 0), i);
-        } else {
-          // Same-layer run collapsed to its earliest node (overlap hits skipped).
-          const int layer = io.nodeLayer(cand[i], curNode[i]);
-          while (io.nodePrev(cand[i], curNode[i]) >= 0 &&
-                 io.nodeLayer(cand[i], io.nodePrev(cand[i], curNode[i])) == layer)
-            curNode[i] = io.nodePrev(cand[i], curNode[i]);
-
-          io.loadHit(cand[i], curNode[i], msErr, msPar, plNrm, plDir, plPnt, i);
-
-          fitNode[i] = curNode[i];
-          ++here_count;
-
-          curNode[i] = io.nodePrev(cand[i], curNode[i]);
-        }
-      }
-
-      if (done_count == N_proc)
-        break;
-      if (here_count == 0)
-        continue;
-
-      // The propagation fail flag is not checked, as in MkFitCore.
-      failFlag.setVal(0);
-      const MPlexQI<N> chgPrev = chg;
-      propagateHelixToPlaneMPlex(errC, parC, chg, plPnt, plNrm, errP, parP, failFlag, N_proc, pflags);
-      kalmanOperationPlaneLocal(KFO_Calculate_Chi2 | KFO_Update_Params | KFO_Local_Cov,
-                                errP,
-                                parP,
-                                chg,
-                                msErr,
-                                msPar,
-                                plNrm,
-                                plDir,
-                                plPnt,
-                                errC,
-                                parC,
-                                tmp_chi2,
-                                N_proc);
-      kalmanCheckChargeFlip(parC, chg, N_proc);
-
-      // outlier rejection (MkFinder.cc bkFitFitTracksProp2Plane): the hit becomes a missing hit and the
-      // propagated state is kept. Negated comparison on purpose: a NaN chi2 is not treated as an outlier.
-      if (outl.chi2 > 0.f) {
-        for (int i = 0; i < N_proc; ++i) {
-          if (fitNode[i] < 0 || !(tmp_chi2.At(i, 0, 0) > outl.chi2) || nOutliers[i] >= outl.maxOutliers ||
-              io.candPt(cand[i]) < outl.minPt)
-            continue;
-          errC.copySlot(i, errP);
-          parC.copySlot(i, parP);
-          chg.At(i, 0, 0) = chgPrev.constAt(i, 0, 0);
-          tmp_chi2.At(i, 0, 0) = 0.f;
-          io.markOutlier(cand[i], fitNode[i]);
-          ++nOutliers[i];
-        }
-      }
-
-      // update chi2 (MkFinder.cc)
-      chi2.add(tmp_chi2);
-    }
-  }
-
-  // TrackCand copy-out of bkFitFitTracksProp2Plane: chi2, then the score if chi2 is finite, with the post-backward-fit
+  // TrackCand copy-out of the backward fit: chi2, then the score if chi2 is finite, with the post-backward-fit
   // scorer (m_post_bkfit_track_scorer: 'default' here, SupportedConfig) of the copied-out state
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void bkFitScore(::mkfitdev::CandBook& book,
                                                       float chi2,
@@ -154,8 +47,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     }
   }
 
-  // ---- production IO: clone-engine SoAs + the engine's hit inputs ----
-  // Candidate id = seed s, best candidate in slot (s, curBuf, 0) with its compactified HoT chain; hits read as K3 does.
+  // ---- production IO: candidate id = seed s, best candidate = slot (s, curBuf, 0) with its compactified HoT chain;
+  // seeds with nCands == 0 or an overflow bit are skipped.
   struct BkFitCandsIO {
     ::mkfitdev::SeedCandsSoA::ConstView seeds;
     ::mkfitdev::CandSlotsSoA::View slots;
@@ -232,9 +125,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     }
   };
 
-  // ---- kernel: one thread per group of kNN candidates; v2p2 = bkFitFitTracksV2p2 (candidates of MkFinderV2p2) ----
-  // rows (CPU backends): candidates in batch order, nullptr = row order; unused on GPU backends (one per thread)
-  template <typename TIO, bool v2p2 = false>
+  // ---- kernel: one thread per kNN candidates. rows (CPU backends): the batch order, nullptr = row order,
+  // EngineBuffers::rowList = the pre-filter survivors batched as MkFitCore; unused on GPU backends.
+  template <typename TIO>
   struct BkFitKernel {
     template <typename TAcc>
     ALPAKA_FN_ACC void operator()(TAcc const& acc,
@@ -258,10 +151,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
           continue;
         for (int n = N_proc; n < N; ++n)
           cand[n] = cand[0];
-        if constexpr (v2p2)
-          bkFitFitTracksV2p2<N>(io, cand, N_proc, pflags, outl);
-        else
-          bkFitFitTracksProp2Plane<N>(io, cand, N_proc, pflags, outl);
+        bkFitFitTracksV2p2<N>(io, cand, N_proc, pflags, outl);
       }
     }
   };
@@ -269,7 +159,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
   // block size <= 128 for heavy kernels
   constexpr int kBkFitBlockSize = 64;
 
-  template <typename TIO, bool v2p2 = false>
+  template <typename TIO>
   inline void launchBkFit(Queue& queue,
                           TIO const& io,
                           int nCands,
@@ -282,7 +172,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     const int threads = cms::alpakatools::requires_single_thread_per_block_v<Acc1D> ? 1 : kBkFitBlockSize;
     const int blocks = cms::alpakatools::divide_up_by(ngroups, threads);
     auto workDiv = cms::alpakatools::make_workdiv<Acc1D>(blocks, threads);
-    alpaka::exec<Acc1D>(queue, workDiv, BkFitKernel<TIO, v2p2>{}, io, nCands, rows, pflags, outl);
+    alpaka::exec<Acc1D>(queue, workDiv, BkFitKernel<TIO>{}, io, nCands, rows, pflags, outl);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev

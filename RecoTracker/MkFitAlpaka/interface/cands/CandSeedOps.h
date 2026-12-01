@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_CandSeedOps_h
 #define RecoTracker_MkFitAlpaka_interface_cands_CandSeedOps_h
 
-// Per-seed bookkeeping of the clone engine and MkFinderV2p2, transliterated from the MkFitCore CombCandidate,
-// EventOfCombCandidates and MkBuilder functions of the same names; all work on a SeedCandsRef (one thread per seed).
+// Per-seed bookkeeping of MkFinderV2p2 and the candidate chain (one thread per seed), transliterated from MkFitCore's
+// CombCandidate, EventOfCombCandidates and MkBuilder::filter_comb_cands; all on a SeedCandsRef (one seed's rows).
 
 #include <cstdint>
 #include <limits>
@@ -56,67 +56,8 @@ namespace mkfitdev {
       *seed.overflowBits |= kOverflowHotsBit;
   }
 
-  // Kinematics MkFitCore reads from the candidate state in the unroll step, computed by the caller with the portable
-  // math of interface/math; posRsq as the explicit fma of MkFitCore's x86-64-v3 build.
-  struct CandKin {
-    float pt;
-    float posRsq;
-    float posPhi;
-    float momPhi;
-  };
-
-  // MkBuilder::find_tracks_unroll_candidates for one seed. activeIc gets the listed candidates in MkFitCore order.
-  ALPAKA_FN_HOST_ACC inline void activateSeedCands(SeedCandsRef& seed,
-                                                   const CandKin* kin,
-                                                   int layer,
-                                                   int prevLayer,
-                                                   bool pickupOnly,
-                                                   bool fwdSearch,
-                                                   float minPtCut,
-                                                   int32_t* activeIc,
-                                                   int32_t* nActive) {
-    *nActive = 0;
-    if (*seed.state == kDormant && *seed.pickupLayer == prevLayer) {
-      *seed.state = kFinding;
-    }
-    if (!pickupOnly && *seed.state == kFinding) {
-      bool active = false;
-      for (int ic = 0; ic < *seed.nCands; ++ic) {
-        CandBook& tc = seed.cands[ic];
-        if (seed.hot(tc.lastHitIdx).index != kHitStopIdx) {
-          // Stop candidates with pT<X GeV
-          if (kin[ic].pt < minPtCut) {
-            seedAddHitIdx(seed, tc, kHitStopIdx, layer, 0.0f);
-            continue;
-          }
-          // Stop a low-pT candidate near its maximum radius, a looper: the
-          // transverse angle between position and momentum exceeds
-          // pi/2 - 0.2 rad (78.5 deg). dphi = |posPhi - momPhi| lies in
-          // [0, 2pi), so the angle is past the limit when
-          // kMaxAngPosMom < dphi < TwoPI - kMaxAngPosMom; the upper bound is
-          // the wrap image of the lower.
-          if (fwdSearch && kin[ic].pt < 1.2f) {
-            constexpr float kMaxAngPosMom = Const::PIOver2 - 0.2f;
-            const float dphiSigned = kin[ic].posPhi - kin[ic].momPhi;
-            const float dphi = dphiSigned < 0.f ? -dphiSigned : dphiSigned;
-            if (kin[ic].posRsq > 625.f && dphi > kMaxAngPosMom && dphi < Const::TwoPI - kMaxAngPosMom) {
-              seedAddHitIdx(seed, tc, kHitStopIdx, layer, 0.0f);
-              continue;
-            }
-          }
-          active = true;
-          activeIc[(*nActive)++] = ic;
-          tc.overlaps.reset();
-        }
-      }
-      if (!active) {
-        *seed.state = kFinished;
-      }
-    }
-  }
-
-  // CombCandidate::mergeCandsAndBestShortOne with the scorer chosen by name (pt[i] = pT() of candidate i); its
-  // std::sort is transliterated as libstdc++'s __insertion_sort, which it is for up to maxCandsPerSeed candidates.
+  // CombCandidate::mergeCandsAndBestShortOne, scorer chosen by name; pt[i] / ptBest = pT() of cand i / the best short.
+  // Its std::sort is transliterated as libstdc++'s __insertion_sort, which is what it runs on so few candidates.
   ALPAKA_FN_HOST_ACC inline void mergeCandsAndBestShortOne(SeedCandsRef& seed,
                                                            int maxCandsPerSeed,
                                                            TrackScorer scorer,
@@ -285,8 +226,8 @@ namespace mkfitdev {
     // The hole counts were restored by addPreBkwSearchHoles().
   }
 
-  // TrackState::hasNanNSillyValues (TrackState.cc): a diagonal error < 0 or any element not finite; err is the packed
-  // lower triangle in SMatrixSym66 order.
+  // TrackState::hasNanNSillyValues: a negative diagonal error or a non-finite element; err = the packed SMatrixSym66
+  // lower triangle, element (i, j <= i) at i * (i + 1) / 2 + j.
   ALPAKA_FN_HOST_ACC inline bool hasNanNSillyValues(const float* err) {
     for (int i = 0; i < 6; ++i) {
       for (int j = 0; j <= i; ++j) {
@@ -350,8 +291,8 @@ namespace mkfitdev {
     *seed.nCands = 1;
   }
 
-  // Per-seed body of MkBuilder::filter_comb_cands (in-place repacks in MkFitCore order): cand 0, else with
-  // attemptAllCands the first passing one into slot 0. Returns whether the seed survives; the caller drops the others.
+  // Per-seed body of MkBuilder::filter_comb_cands, in-place repacks in MkFitCore's order. Returns whether the seed
+  // survives (first passing cand in slot 0); the caller drops failing seeds, keeping the order.
   ALPAKA_FN_HOST_ACC inline bool filterSeedCands(SeedCandsRef& seed,
                                                  bool bkwRep,
                                                  bool attemptAllCands,

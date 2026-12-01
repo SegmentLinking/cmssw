@@ -107,12 +107,12 @@ namespace mkfitdev {
             "v2p2.max_hits_per_layer = " + std::to_string(cfg.v2p2.max_hits_per_layer) +
             " outside [1, max_hits_per_layer_limit = " + std::to_string(V2p2Params::max_hits_per_layer_limit) + "]");
       violations.require(cfg.params.useHitSelectionV2 && cfg.backward_params.useHitSelectionV2,
-                         "useHitSelectionV2 must be true (only selectHitIndicesV2 is ported)");
+                         "useHitSelectionV2 must be true (not read by v2p2)");
       // iteration flags and runtime mkfit::Config values the device code fixes
       violations.require(!cfg.requires_seed_hit_sorting, "requires_seed_hit_sorting must be false");
       violations.require(!cfg.backward_drop_seed_hits, "backward_drop_seed_hits must be false");
       violations.require(!cfg.params.recheckOverlap && !cfg.backward_params.recheckOverlap,
-                         "recheckOverlap must be false (the overlap re-check is not ported)");
+                         "recheckOverlap must be false (not read by v2p2)");
       violations.require(cfg.backward_search,
                          "backward_search must be true (the engine always runs the backward search)");
       violations.require(cfg.usePropToPlane == Config::usePropToPlane,
@@ -122,7 +122,7 @@ namespace mkfitdev {
       violations.require(!cfg.prop_config.backward_fit_to_pca,
                          "prop_config.backward_fit_to_pca must be false (no PCA step ported)");
       violations.require(cfg.prop_config.finding_requires_propagation_to_hit_pos,
-                         "prop_config.finding_requires_propagation_to_hit_pos must be true");
+                         "prop_config.finding_requires_propagation_to_hit_pos must be true (not read by v2p2)");
     }
 
   }  // namespace
@@ -145,10 +145,9 @@ namespace mkfitdev {
     checkESLevel(violations, cfg);
     // no hit mask column on the device (MkFitProducer fills m_iteration_hit_mask from clustersToSkip)
     violations.require(moduleCfg.clustersToSkip.empty(), "clustersToSkip must be empty: no hit mask on the device");
-    // MkFitProducer's clone engine and MkFinderV2p2 are ported, its bestHit and standard routines are not
-    const bool v2p2 = moduleCfg.buildingRoutine == "v2p2";
-    violations.require(moduleCfg.buildingRoutine == "cloneEngine" || v2p2,
-                       "buildingRoutine must be cloneEngine or v2p2 (bestHit and standard are not ported)");
+    // MkFitProducer's MkFinderV2p2 is ported, its cloneEngine, bestHit and standard routines are not
+    violations.require(moduleCfg.buildingRoutine == "v2p2",
+                       "buildingRoutine must be v2p2 (cloneEngine, bestHit and standard are not ported)");
     violations.require(!moduleCfg.backwardFitInCMSSW,
                        "backwardFitInCMSSW must be false (the device runs mkFit's backward fit)");
     // MkFitCore runs the seed cleaner only if seedCleaning && itconf.m_seed_cleaner; none is ported

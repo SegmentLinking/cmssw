@@ -47,9 +47,9 @@ _CPE_LORENTZ_DEFAULTS = {'useLAFromDB': True, 'lAOffset': 0., 'lAWidthBPix': 0.,
 _FIT_HONOURED = {'tracks', 'eventOfHits', 'mkFitPixelHits', 'pixelCPE', 'candCutSel', 'candMinPtCut',
                  'candMinNHitsCut', 'candMinPtRelaxedCut', 'candMinAbsEtaForRelaxedCut', 'mkFitSilent',
                  'limitConcurrency', 'mightGet'}
-# MkFitProducer building routines the device implements (MkFitCore's clone engine and MkFinderV2p2); its tunings come
-# with the iteration config, so the device module needs only the name
-_BUILDING_ROUTINES = ('cloneEngine', 'v2p2')
+# MkFitProducer building routines the device implements (MkFinderV2p2); its tunings come with the iteration config, so
+# the device module needs only the name
+_BUILDING_ROUTINES = ('v2p2',)
 # plugins that read the hit labels only as MkFitClusterIndexToHit
 _INDEX_ONLY_READERS = ('MkFitOutputConverter', 'MkFitOutputTrackConverter', 'MkFitAlpakaBuildProducer@alpaka',
                        'MkFitAlpakaFitDeviceProducer@alpaka')

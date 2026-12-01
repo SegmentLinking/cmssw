@@ -100,14 +100,6 @@
   <use name="RecoTracker/MkFitCore"/>
   <use name="RecoTracker/MkFitAlpaka"/>
 </bin>
-<!-- the clone engine's candidate selection against MkFitCore's CandCloner on random seeds -->
-<bin file="testCandSelectionMkFitCoreRef.cpp" name="testMkFitAlpakaCandSelectionMkFitCoreRef">
-  <use name="alpaka"/>
-  <use name="RecoTracker/MkFitAlpaka"/>
-  <use name="RecoTracker/MkFitCore"/>
-  <!-- the MkFitCore headers carry "#pragma omp simd" -->
-  <flags CXXFLAGS="-fopenmp-simd"/>
-</bin>
 <!-- the Track::Status bit positions of the seed kernels against mkfit::Track::Status -->
 <bin file="testSeedStatus.cpp" name="testMkFitAlpakaSeedStatus">
   <use name="alpaka"/>
@@ -119,17 +111,6 @@
   <use name="alpaka"/>
   <use name="RecoTracker/MkFitAlpaka"/>
   <use name="RecoTracker/MkFitCore"/>
-</bin>
-<!-- the hit-selection priority queue against std::priority_queue with MkFitCore's comparator, on every backend -->
-<bin file="alpaka/testSelHeap.dev.cc" name="testMkFitAlpakaSelHeap">
-  <use name="alpaka"/>
-  <use name="FWCore/Utilities"/>
-  <use name="HeterogeneousCore/AlpakaInterface"/>
-  <use name="RecoTracker/MkFitAlpaka"/>
-  <flags ALPAKA_BACKENDS="1"/>
-  <!-- the selection headers carry "#pragma omp simd" -->
-  <flags CXXFLAGS="-fopenmp-simd"/>
-  <flags REM_ROCM_HOST_CXXFLAGS="-fopenmp-simd"/>
 </bin>
 <!-- a plugin-library kernel writes known values into the event products, checked on the host copy -->
 <test name="testMkFitAlpakaCudaCanary" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/integ_cuda_canary.sh"/>
