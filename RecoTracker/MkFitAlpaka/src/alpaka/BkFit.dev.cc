@@ -6,19 +6,6 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
-  void backwardFit(Queue& queue,
-                   ::mkfitdev::SeedCandsSoA::ConstView seeds,
-                   ::mkfitdev::CandSlotsSoA::View slots,
-                   ::mkfitdev::CandHotsSoA::View hots,
-                   ::mkfitdev::EngineHitInputs const& hits,
-                   ::mkfitdev::prop::PropagationFlags const& pflags,
-                   int nSeeds,
-                   const int32_t* keptRows,
-                   ::mkfitdev::bkfit::OutlierParams const& outliers) {
-    BkFitCandsIO io{seeds, slots, hots, hits};
-    launchBkFit(queue, io, nSeeds, keptRows, pflags, outliers);
-  }
-
   void backwardFitV2p2(Queue& queue,
                        ::mkfitdev::SeedCandsSoA::ConstView seeds,
                        ::mkfitdev::CandSlotsSoA::View slots,
@@ -29,7 +16,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
                        const int32_t* keptRows,
                        ::mkfitdev::bkfit::OutlierParams const& outliers) {
     BkFitCandsIO io{seeds, slots, hots, hits};
-    launchBkFit<BkFitCandsIO, true>(queue, io, nSeeds, keptRows, pflags, outliers);
+    launchBkFit(queue, io, nSeeds, keptRows, pflags, outliers);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev

@@ -1,17 +1,7 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_CandEngineTypes_h
 #define RecoTracker_MkFitAlpaka_interface_cands_CandEngineTypes_h
 
-// Clone-engine scratch and parameter types.
-//
-// Per plan step, for every listed candidate (row s * kMaxCandsPerSeed + ic):
-//   CandSelHitsSoA   written by K2:
-//                      prop = layer-propagated state (m_Par/m_Err/m_Chg[iP]),
-//                      sel  = hit indices (<= 6, MkFitCore order of m_XHitArr), count, RAW WSR result (BEFORE MkFitCore
-//                             find_tracks_handle_missed_layers turns Failed into Outside), in_gap.
-//                    The engine reproduces find_tracks_handle_missed_layers itself from the raw WSR (K3b, K4).
-//   CandHitChi2SoA   written by K3a, thread per (cand, hit), row (s * kMaxCandsPerSeed + ic) * kMaxHitsPerCand + ih:
-//                      chi2 of kalmanPropagateAndComputeChi2Plane and x, y, z of the plane-propagated parameters
-//                      (the only propPar elements isStripQCompatible reads).
+// Parameter and table types of the candidate chain and the v2p2 search plans.
 
 #include <cstdint>
 #include <vector>
@@ -21,39 +11,7 @@
 
 namespace mkfitdev {
 
-  // Layer-propagated state of a listed candidate (MkFinder m_Par[iP], m_Err[iP], m_Chg).
-  struct CandPropState {
-    float par[6];
-    float err[21];  // lower triangle, MatriplexSym / SMatrixSym66 order
-    int32_t charge;
-  };
-
-  // Selected hits of a listed candidate (m_XHitArr / m_XHitSize / m_XWsrResult).
-  struct CandSelHits {
-    int32_t hit[kMaxHitsPerCand];  // index within the layer's hit wrapper (= HoT index)
-    int8_t n;                      // m_XHitSize (<= 0: no hits)
-    int8_t wsr;                    // WithinSensitiveRegion (es/ESView.h), raw value from the hit selection
-    int8_t inGap;
-    int8_t pad;
-  };
-
-  struct CandHitChi2 {
-    float chi2;  // outChi2 (MkFitCore takes std::abs)
-    float px, py, pz;
-  };
-
-  GENERATE_SOA_LAYOUT(CandSelHitsSoALayout, SOA_COLUMN(CandPropState, prop), SOA_COLUMN(CandSelHits, sel))
-  GENERATE_SOA_LAYOUT(CandHitChi2SoALayout, SOA_COLUMN(CandHitChi2, c2))
-
-  using CandSelHitsSoA = CandSelHitsSoALayout<>;
-  using CandHitChi2SoA = CandHitChi2SoALayout<>;
-
-  ALPAKA_FN_HOST_ACC inline constexpr int selRow(int seed, int ic) { return seed * kMaxCandsPerSeed + ic; }
-  ALPAKA_FN_HOST_ACC inline constexpr int chi2Row(int seed, int ic, int ih) {
-    return (seed * kMaxCandsPerSeed + ic) * kMaxHitsPerCand + ih;
-  }
-
-  // Iteration parameters of the clone engine.
+  // Iteration parameters of the search.
   struct EngineIterParams {
     int maxCandsPerSeed;
     int maxHolesPerCand;

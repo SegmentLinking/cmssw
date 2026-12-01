@@ -1,9 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_CandSeedOps_h
 #define RecoTracker_MkFitAlpaka_interface_cands_CandSeedOps_h
 
-// Per-seed bookkeeping operations of the clone engine and of MkFinderV2p2, transliterated from MkFitCore (one thread
+// Per-seed bookkeeping operations of MkFinderV2p2 and the candidate chain, transliterated from MkFitCore (one thread
 // per seed):
-//   activateSeedCands          MkBuilder::find_tracks_unroll_candidates, per seed
 //   mergeCandsAndBestShortOne  CombCandidate::mergeCandsAndBestShortOne
 //   compactifyHitStorageForBestCand, beginBkwSearch, addPreBkwSearchHoles, repackCandPostBkwSearch (CombCandidate)
 //   passesBkwSearchGate, restorePreBkwSearchCand (EventOfCombCandidates)
@@ -61,67 +60,6 @@ namespace mkfitdev {
       *seed.nHots = node + 1;
     else
       *seed.overflowBits |= kOverflowHotsBit;
-  }
-
-  // Kinematics MkFitCore reads from the candidate state in the unroll step (TrackCand::pT(), posRsq(), posPhi() =
-  // vdt::fast_atan2f(y, x), momPhi() = par[4]); computed by the caller with the portable math of interface/math.
-  // MkFitCore is built for x86-64-v3 and GCC contracts posRsq = x*x + y*y into fma(x, x, y*y): the explicit fma form
-  // reproduces it bitwise on every backend.
-  struct CandKin {
-    float pt;
-    float posRsq;
-    float posPhi;
-    float momPhi;
-  };
-
-  // MkBuilder::find_tracks_unroll_candidates for one seed. activeIc gets the listed candidates in MkFitCore order.
-  ALPAKA_FN_HOST_ACC inline void activateSeedCands(SeedCandsRef& seed,
-                                                   const CandKin* kin,
-                                                   int layer,
-                                                   int prevLayer,
-                                                   bool pickupOnly,
-                                                   bool fwdSearch,
-                                                   float minPtCut,
-                                                   int32_t* activeIc,
-                                                   int32_t* nActive) {
-    *nActive = 0;
-    if (*seed.state == kDormant && *seed.pickupLayer == prevLayer) {
-      *seed.state = kFinding;
-    }
-    if (!pickupOnly && *seed.state == kFinding) {
-      bool active = false;
-      for (int ic = 0; ic < *seed.nCands; ++ic) {
-        CandBook& tc = seed.cands[ic];
-        if (seed.hot(tc.lastHitIdx).index != kHitStopIdx) {
-          // Stop candidates with pT<X GeV
-          if (kin[ic].pt < minPtCut) {
-            seedAddHitIdx(seed, tc, kHitStopIdx, layer, 0.0f);
-            continue;
-          }
-          // Stop a low-pT candidate near its maximum radius, a looper: the
-          // transverse angle between position and momentum exceeds
-          // pi/2 - 0.2 rad (78.5 deg). dphi = |posPhi - momPhi| lies in
-          // [0, 2pi), so the angle is past the limit when
-          // kMaxAngPosMom < dphi < TwoPI - kMaxAngPosMom; the upper bound is
-          // the wrap image of the lower.
-          if (fwdSearch && kin[ic].pt < 1.2f) {
-            constexpr float kMaxAngPosMom = Const::PIOver2 - 0.2f;
-            const float dphiSigned = kin[ic].posPhi - kin[ic].momPhi;
-            const float dphi = dphiSigned < 0.f ? -dphiSigned : dphiSigned;
-            if (kin[ic].posRsq > 625.f && dphi > kMaxAngPosMom && dphi < Const::TwoPI - kMaxAngPosMom) {
-              seedAddHitIdx(seed, tc, kHitStopIdx, layer, 0.0f);
-              continue;
-            }
-          }
-          active = true;
-          activeIc[(*nActive)++] = ic;
-          tc.overlaps.reset();
-        }
-      }
-      if (!active) {
-        *seed.state = kFinished;
-      }
-    }
   }
 
   // CombCandidate::mergeCandsAndBestShortOne(params, score_func, update_score, sort_cands) with the scorer chosen by

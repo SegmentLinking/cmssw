@@ -2,7 +2,7 @@
 #define RecoTracker_MkFitAlpaka_src_alpaka_select_MiniPropagators_h
 
 // Portable transliteration of MkFitCore mini propagators (RecoTracker/MkFitCore/src/MiniPropagators.{h,cc}), as used by
-// MkFinder::selectHitIndicesV2 of the clone engine and by MkFinderV2p2.
+// MkFinderV2p2.
 //   - State / InitialState: the scalar flavour (per-hit propagation). State(par) uses std::cos/sin/tan as MkFitCore.
 //   - StatePlex / InitialStatePlex: the MkFitCore "Plex" flavour (bin limits, layer crossings) over N slots. MkFitCore
 //     evaluates it element-wise on MPlexQF with vdt fast_sincos / fast_tan; every operation is per element, so any

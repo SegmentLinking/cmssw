@@ -4,17 +4,11 @@ refused at job start (interface/SupportedConfig.h and the checks of python/custo
 Building
 - Hit masks (clustersToSkip) and the strip charge cut (passStripChargePCMfromTrack): the LST step has no mask and
   Phase-2 OT layers have no charge information.
-- Building routines other than cloneEngine and v2p2 (bestHit, standard), seed cleaning other than the LST step's,
+- Building routines other than v2p2 (cloneEngine, bestHit, standard), seed cleaning other than the LST step's,
   backwardFitInCMSSW.
 - Seed hit sorting, backward_drop_seed_hits, recheckOverlap and the removal of seed hits.
-- Filters, partitioners, scorers and duplicate cleaners other than the ones of the LST step's iteration config; the
-  final-pick scorer v2p2:llh is accepted only with buildingRoutine v2p2.
-- Debug instrumentation (dprintf, RNT dumps) and the values only it reads (the phi_c = PI - phi_c wrap and dphi of
-  selectHitIndicesV2).
-- Exact score ties among more than 16 options of one seed: the clone engine keeps equal scores in input order, which
-  is MkFitCore's std::sort order only up to 16 options (insertion sort); above that, introsort's order is not
-  reproduced. MkFitCore's input order is hit-slot major only within one Matriplex batch of candidates; when a seed's
-  candidates straddle a batch boundary, exact ties across the boundary can also be ordered differently.
+- Filters, partitioners, scorers and duplicate cleaners other than the ones of the LST step's iteration config.
+- Debug instrumentation (dprintf, RNT dumps) and the values only it reads.
 - v2p2 (MkFinderV2p2): paired plan entries (LayerControl::m_layer_sec, the two-layer MkRZLimits setup) are refused at
   ES fill; CMSSW's IterationConfig never sets them. The constexpr-off knobs sister_hole_drop and early_select (which
   changes no result), MKFIT_TRACE and the stop reason of a TrackCand (trace only) are not ported; late_max_cands,
@@ -30,8 +24,7 @@ Building
   follow MkFitCore's Matriplex code. Decisions differ only where a value sits at a threshold.
 - v2p2 in-layer nodes live in an event-wide pool (module parameter v2p2NodesPerSeed rows per seed); a node beyond it
   is dropped and counted (kV2p2NodeOverflow), and the event is reported as not clean.
-- The device EventOfHits computes the v2p2 hit extents (phi, qbar) and their per-layer maxima for both building
-  routines.
+- The device EventOfHits computes the v2p2 hit extents (phi, qbar) and their per-layer maxima.
 - EventOfHits: MkFitCore sorts layers with fewer than 256 hits with std::sort (not stable); the device order of hits
   with equal bin keys is (key, original index), the order of MkFitCore's radix sort for the larger layers.
 
@@ -60,7 +53,7 @@ Fixed capacities (overflows are counted in the per-event status product, never s
   hand-off (kSlotCapacity, kListCap; more: no seed, handoffErrorRows).
 
 Build dependence
-- Bit identity of the clone engine with MkFitCore and of the hit converters with the host ones holds for the default
+- Bit identity of the hit converters with the host ones holds for the default
   x86-64-v3 GCC build (-Ofast for MkFitCore; v2p2: see Building): the device code writes as explicit fma the products
   GCC contracts there (selection windows, initial states, the hit transforms, the final fit's hit-order key). Other
   targets (x86-64-v2, aarch64) or compilers contract differently; then last-bit differences, and the fit order of

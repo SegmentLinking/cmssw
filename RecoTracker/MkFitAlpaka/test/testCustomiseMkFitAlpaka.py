@@ -137,14 +137,12 @@ def runScenario(scenario):
         routine = getattr(process, mkFitAlpaka.BUILD_DEVICE).buildingRoutine.value()
         check(routine == 'v2p2', 'menu building with its own buildingRoutine: device routine %s' % routine)
     elif scenario == 'cloneEngineBuilding':
-        # the clone engine stays selectable: the menu building with buildingRoutine cloneEngine
-        process = customisedWith(lambda process: setattr(getattr(process, mkFitAlpaka.BUILD), 'buildingRoutine',
-                                                         cms.string('cloneEngine')))
-        checkDeviceChain(process, 'menu building with buildingRoutine cloneEngine')
-        routine = getattr(process, mkFitAlpaka.BUILD_DEVICE).buildingRoutine.value()
-        check(routine == 'cloneEngine', 'menu building with buildingRoutine cloneEngine: device routine %s' % routine)
+        # the device chain ports MkFinderV2p2 only
+        refused(lambda: customisedWith(lambda process: setattr(getattr(process, mkFitAlpaka.BUILD), 'buildingRoutine',
+                                                               cms.string('cloneEngine'))),
+                'buildingRoutine', 'menu building with buildingRoutine cloneEngine')
     elif scenario == 'standardBuilding':
-        # the device chain ports the clone engine and MkFinderV2p2 only
+        # the device chain ports MkFinderV2p2 only
         refused(lambda: customisedWith(lambda process: setattr(getattr(process, mkFitAlpaka.BUILD), 'buildingRoutine',
                                                                cms.string('standard'))),
                 'buildingRoutine', 'menu building with buildingRoutine standard')

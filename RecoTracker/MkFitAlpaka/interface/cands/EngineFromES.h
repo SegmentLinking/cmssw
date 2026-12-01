@@ -1,7 +1,7 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_EngineFromES_h
 #define RecoTracker_MkFitAlpaka_interface_cands_EngineFromES_h
 
-// Host helpers that build the clone engine's tables from the ES product: the region layer plans
+// Host helpers that build the search tables from the ES product: the region layer plans
 // (EnginePlan, for makeEngineStepTables), the iteration parameters, the per-layer
 // table (EngineLayerParams) and the module-plane table (EngineModule, same row convention as ESView:
 // layers[l].module_begin + short id = the hit's detIDinLayer).

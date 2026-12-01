@@ -90,7 +90,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
   //----------------------------------------------------------------------------
   // The TrackCand / TrackState accessors MkFinderV2p2 reads, on one candidate slot of a seed. posRsq() as MkFitCore's
-  // x86-64-v3 build contracts it, fma(x, x, y * y) (the clone engine's K1 does the same).
+  // x86-64-v3 build contracts it, fma(x, x, y * y).
   struct TrackCandView {
     const CandBook* book;
     const CandState* state;

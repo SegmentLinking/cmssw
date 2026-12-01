@@ -145,10 +145,9 @@ namespace mkfitdev {
     checkESLevel(violations, cfg);
     // no hit mask column on the device (MkFitProducer fills m_iteration_hit_mask from clustersToSkip)
     violations.require(moduleCfg.clustersToSkip.empty(), "clustersToSkip must be empty: no hit mask on the device");
-    // MkFitProducer's clone engine and MkFinderV2p2 are ported, its bestHit and standard routines are not
-    const bool v2p2 = moduleCfg.buildingRoutine == "v2p2";
-    violations.require(moduleCfg.buildingRoutine == "cloneEngine" || v2p2,
-                       "buildingRoutine must be cloneEngine or v2p2 (bestHit and standard are not ported)");
+    // MkFitProducer's MkFinderV2p2 is ported, its cloneEngine, bestHit and standard routines are not
+    violations.require(moduleCfg.buildingRoutine == "v2p2",
+                       "buildingRoutine must be v2p2 (cloneEngine, bestHit and standard are not ported)");
     violations.require(!moduleCfg.backwardFitInCMSSW,
                        "backwardFitInCMSSW must be false (the device runs mkFit's backward fit)");
     // MkFitCore runs the seed cleaner only if seedCleaning && itconf.m_seed_cleaner; none is ported

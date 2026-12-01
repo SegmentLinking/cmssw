@@ -1572,32 +1572,6 @@ namespace {
   //--------------------------------------------------------------------------
   // HoT pool: home rows and extension slots
 
-  // selAddHitIdx (the selection and the K-select extras' stops, through SeedSelIO::hot) across the home rows into an
-  // extension, then past the capacity: overflow bit, node not written
-  int checkSelAddHome() {
-    constexpr int kHome = 2, kCap = 6;
-    ::mkfitdev::HoTNode home[kHome] = {}, ext[kCap - kHome] = {};
-    int32_t nHots = 0;
-    uint32_t ovf = 0;
-    ::mkfitdev::SeedSelIO io{};
-    io.hots = home;
-    io.extHots = ext;
-    io.hotHome = kHome;
-    io.hotCap = kCap;
-    io.nHots = &nHots;
-    io.overflowBits = &ovf;
-    ::mkfitdev::CandBook cand{};
-    cand.lastHitIdx = -1;
-    for (int h = 0; h <= kCap; ++h)
-      ::mkfitdev::selAddHitIdx(io, cand, 10 + h, 1, 0.f);
-    bool ok = nHots == kCap && (ovf & ::mkfitdev::kOverflowHotsBit) && cand.lastHitIdx == kCap - 1;
-    for (int n = 0; n < kCap; ++n)
-      ok = ok && io.hot(n).index == 10 + n && io.hot(n).prev == n - 1 &&
-           &io.hot(n) == (n < kHome ? &home[n] : &ext[n - kHome]);
-    std::printf("%-44s %s\n", "selAddHitIdx across the home rows", ok ? "as expected" : "WRONG  OUTSIDE THE GATE");
-    return ok ? 0 : 1;
-  }
-
   // Pool of kHotSeeds seed rows, kHotHome home rows each and one extension slot of kHotPerSeed - kHotHome rows; every
   // seed appends kHotAdd nodes (past its home rows) in seed order, so seed 0 takes the slot and the others overflow.
   constexpr int kHotSeeds = 3, kHotHome = 4, kHotPerSeed = 8, kHotExtSlots = 1, kHotAdd = 6;
@@ -1883,6 +1857,9 @@ namespace {
     ALPAKA_FN_HOST_ACC float candPt(int) const { return 1.f; }
     ALPAKA_FN_HOST_ACC void markOutlier(int, int) const {}
     ALPAKA_FN_HOST_ACC void recountHolesAndOverlaps(int) const {}
+    ALPAKA_FN_HOST_ACC int doubleLayerPartner(int) const { return -1; }
+    ALPAKA_FN_HOST_ACC const ::mkfitdev::EngineModule& nodeModule(int, int) const { return module; }
+    ::mkfitdev::EngineModule module{};
   };
 
   int checkFilterKeptRows(Queue& queue, const PropagationFlags& pf) {
@@ -2122,7 +2099,6 @@ int main(int argc, char** argv) {
   nBad += checkSel(queue, d.sel);
   nBad += checkSelLanes(queue, d.sel);
   nBad += checkHotPool(queue);
-  nBad += checkSelAddHome();
   nBad += checkHarvestAccept();
   nBad += checkDensityAcrossPi(queue);
   nBad += checkPhiMarginCap(queue);

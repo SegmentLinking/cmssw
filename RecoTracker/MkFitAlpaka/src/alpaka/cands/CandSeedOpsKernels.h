@@ -1,7 +1,7 @@
 #ifndef RecoTracker_MkFitAlpaka_src_alpaka_cands_CandSeedOpsKernels_h
 #define RecoTracker_MkFitAlpaka_src_alpaka_cands_CandSeedOpsKernels_h
 
-// Per-seed helpers of the clone-engine and v2p2 kernels (makeSeedRef, engineRows, the HoT pool: reserveHots,
+// Per-seed helpers of the candidate-chain and v2p2 kernels (makeSeedRef, engineRows, the HoT pool: reserveHots,
 // attachHots, failSeedOnHotOverflow); inline only, as two kernel TUs include them.
 
 #include <cstdint>
@@ -110,9 +110,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     if (seeds.overflowBits(s) & kOverflowHotsBit) {
       seeds.state(s) = kFinished;
       seeds.nCands(s) = 0;
-      seeds.nActive(s) = 0;
-      seeds.activeMask(s) = 0;
-      seeds.nUpdates(s) = 0;
       seeds.bestShortValid(s) = 0;
       if (!(ovf0 & kOverflowHotsBit))
         alpaka::atomicAdd(acc, &seeds.nOverflowHots(), 1u, alpaka::hierarchy::Blocks{});

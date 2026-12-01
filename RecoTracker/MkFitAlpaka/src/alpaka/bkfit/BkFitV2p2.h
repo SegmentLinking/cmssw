@@ -6,7 +6,7 @@
 // PCA step: backward_fit_to_pca is refused by SupportedConfig). Input as bkFitInputTracks (errors scaled by 100, chi2
 // reset); the HoT chain is walked backwards in runs of one physical layer (TrackerInfo::get_double_layers), each run
 // fitted nearest module plane first; every hit is fitted, holes and repeated hits are skipped; outlier rejection and
-// copy-out as bkFitFitTracksProp2Plane. Instantiated only in src/alpaka/BkFit.dev.cc (BkFitKernel.h).
+// copy-out as MkFitCore. Instantiated only in src/alpaka/BkFit.dev.cc (BkFitKernel.h).
 
 #include <cmath>
 
@@ -20,7 +20,7 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
-  // TIO as bkFitFitTracksProp2Plane (BkFitKernel.h), plus:
+  // TIO as described in BkFitKernel.h, plus:
   //   int doubleLayerPartner(int layer)                     LayerInfo::double_layer_partner(), -1 = none
   //   const EngineModule& nodeModule(int c, int k)          module_info(detIDinLayer) of the hit of node k
   template <idx_t N, typename TIO>

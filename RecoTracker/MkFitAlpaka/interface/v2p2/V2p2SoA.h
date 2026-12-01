@@ -3,7 +3,7 @@
 
 // Device storage of MkFinderV2p2 for one plan entry, all seeds at once (MkFinderV2p2Structures.h: CCandRep,
 // CandIncoming, PassedHitMatch, CandNode). The candidate books (CombCandidate / TrackCand) and the HoT pool are the
-// clone engine's (interface/cands/CandsSoA.h). Row conventions (s = seed row, ic = TrackCand index in the seed's
+// candidate chain's (interface/cands/CandsSoA.h). Row conventions (s = seed row, ic = TrackCand index in the seed's
 // current buffer = CandIncoming::m_origin_tcand_index, k = position, n = pool row):
 //   V2p2SeedSoA       row s                                    per-seed state of this entry (with the seed's node
 //                                                              list, CCandRep::m_nodes), event counters
