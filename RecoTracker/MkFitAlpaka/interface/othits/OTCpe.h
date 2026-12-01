@@ -74,6 +74,17 @@ namespace mkfitdev::otcpe {
     ly = localY<M>(module, iy);
   }
 
+  // Surface::toGlobal(LocalPoint(lx, ly, 0)) with the rotation and position of the OT module
+  template <Contract M>
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void toGlobal(OTCpeModule const& module, float lx, float ly, float* xyz) {
+    HitModuleDev hitModule;
+    for (int j = 0; j < 9; ++j)
+      hitModule.rotation[j] = module.rotation[j];
+    for (int j = 0; j < 3; ++j)
+      hitModule.position[j] = module.position[j];
+    localToGlobal<M>(hitModule, lx, ly, xyz);
+  }
+
 }  // namespace mkfitdev::otcpe
 
 #endif
