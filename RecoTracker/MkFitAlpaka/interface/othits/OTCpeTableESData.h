@@ -24,6 +24,10 @@ namespace mkfitdev {
 
   // The part of the table that only the host reads.
   struct OTCpeHostIndex {
+    // CA OT layers (Phase2OTRecHitsSoAConverter::beginRun): P modules of the OT barrel in detUnits order
+    std::vector<int32_t> pOffset;  // index = GeomDet index - firstIndex; -1: not a P module of the OT barrel
+    uint32_t nP = 0;
+    uint16_t modulesInPixel = 0;
     // raw DetId -> table index of the valid entries, open addressing (linear probing, load <= 1/2): one cache line
     // per detset instead of TrackerGeometry::idToDetUnit's hash-map node plus the GeomDet read
     std::vector<uint64_t> idSlots;  // (detId << 32) | index; 0 = empty (DetId 0 is never an OT module)
@@ -69,13 +73,21 @@ namespace mkfitdev {
 
   template <typename TDev>
   struct OTCpeTableESData {
-    using Buf = alpaka::Buf<TDev, OTCpeModule, alpaka_common::Dim1D, alpaka_common::Idx>;
-    Buf modules;  // index = GeomDet index - firstIndex
+    template <typename T>
+    using Buf = alpaka::Buf<TDev, T, alpaka_common::Dim1D, alpaka_common::Idx>;
+    Buf<OTCpeModule> modules;  // index = GeomDet index - firstIndex
+    Buf<int32_t> pOffset;      // OTCpeHostIndex::pOffset for the device
     int32_t firstIndex;
     std::shared_ptr<const OTCpeHostIndex> hostIndex;
 
-    OTCpeTableESData(Buf buffer, int32_t first, std::shared_ptr<const OTCpeHostIndex> index)
-        : modules(std::move(buffer)), firstIndex(first), hostIndex(std::move(index)) {}
+    OTCpeTableESData(Buf<OTCpeModule> modulesBuffer,
+                     Buf<int32_t> pOffsetBuffer,
+                     int32_t first,
+                     std::shared_ptr<const OTCpeHostIndex> index)
+        : modules(std::move(modulesBuffer)),
+          pOffset(std::move(pOffsetBuffer)),
+          firstIndex(first),
+          hostIndex(std::move(index)) {}
     const OTCpeModule* data() const { return alpaka::getPtrNative(modules); }
   };
 
@@ -96,7 +108,10 @@ namespace cms::alpakatools {
       } else {
         auto deviceModules = make_device_buffer<mkfitdev::OTCpeModule[]>(queue, alpaka::getExtentProduct(src.modules));
         alpaka::memcpy(queue, deviceModules, src.modules);
-        return mkfitdev::OTCpeTableESData<TDev>(std::move(deviceModules), src.firstIndex, src.hostIndex);
+        auto devicePOffset = make_device_buffer<int32_t[]>(queue, alpaka::getExtentProduct(src.pOffset));
+        alpaka::memcpy(queue, devicePOffset, src.pOffset);
+        return mkfitdev::OTCpeTableESData<TDev>(
+            std::move(deviceModules), std::move(devicePOffset), src.firstIndex, src.hostIndex);
       }
     }
   };

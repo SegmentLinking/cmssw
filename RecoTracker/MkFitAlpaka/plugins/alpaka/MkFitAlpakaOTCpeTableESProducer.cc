@@ -8,8 +8,11 @@
 #include <string>
 #include <utility>
 
+#include "DataFormats/DetId/interface/DetId.h"
 #include "DataFormats/GeometryVector/interface/LocalVector.h"
 #include "DataFormats/Phase2TrackerCluster/interface/Phase2TrackerCluster1D.h"
+#include "DataFormats/SiPixelDetId/interface/PixelSubdetector.h"
+#include "DataFormats/SiStripDetId/interface/StripSubdetector.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
@@ -108,13 +111,42 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         cpeModule.yA = ncols / 2 - 1;
         cpeModule.yShift = ncols / cpr;
         cpeModule.yB = ncols / 2 - 1 + ncols / cpr;
+        // Surface rotation rows and position (GloballyPositioned<float>)
+        auto const& surface = det->surface();
+        auto const& rot = surface.rotation();
+        const float rows[9] = {
+            rot.xx(), rot.xy(), rot.xz(), rot.yx(), rot.yy(), rot.yz(), rot.zx(), rot.zy(), rot.zz()};
+        for (int j = 0; j < 9; ++j)
+          cpeModule.rotation[j] = rows[j];
+        cpeModule.position[0] = surface.position().x();
+        cpeModule.position[1] = surface.position().y();
+        cpeModule.position[2] = surface.position().z();
         cpeModule.detId = det->geographicalId().rawId();
         cpeModule.valid = 1;
       }
       auto hostIndex = std::make_shared<::mkfitdev::OTCpeHostIndex>();
+      // CA OT layers: P modules of the OT barrel in detUnits order (Phase2OTRecHitsSoAConverter::beginRun)
+      hostIndex->pOffset.assign(nModules, -1);
+      uint32_t nPixelModules = 0, nP = 0;
+      for (auto const* detUnit : dus) {
+        const DetId detId = detUnit->geographicalId();
+        if (detId.subdetId() == PixelSubdetector::PixelBarrel || detId.subdetId() == PixelSubdetector::PixelEndcap)
+          ++nPixelModules;
+        if (geom.getDetectorType(detId) == TrackerGeometry::ModuleType::Ph2PSP &&
+            detId.subdetId() == StripSubdetector::TOB) {
+          const int32_t tableIndex = detUnit->index() - int32_t(firstIndex);
+          if (tableIndex < 0 || tableIndex >= int32_t(nModules))
+            throw cms::Exception("MkFitAlpakaOTRecHits") << "P module outside the OT index range";
+          hostIndex->pOffset[tableIndex] = int32_t(nP++);
+        }
+      }
+      hostIndex->nP = nP;
+      hostIndex->modulesInPixel = uint16_t(nPixelModules);
+      auto pOffset = cms::alpakatools::make_host_buffer<int32_t[]>(std::max(nModules, 1u));
+      std::copy(hostIndex->pOffset.begin(), hostIndex->pOffset.end(), pOffset.data());
       hostIndex->buildIdSlots({modules.data(), nModules});
       return std::make_unique<::mkfitdev::OTCpeTableESDataHost>(
-          std::move(modules), int32_t(firstIndex), std::move(hostIndex));
+          std::move(modules), std::move(pOffset), int32_t(firstIndex), std::move(hostIndex));
     }
 
   private:

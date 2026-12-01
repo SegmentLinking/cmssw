@@ -1,11 +1,12 @@
-// Phase-2 OT rechits of the device mkFit hit input from the OT clusters: a kernel applies Phase2StripCPE with per-IOV
-// module constants taken from the CMSSW objects (MkFitAlpakaOTRecHitsKernels); one row per OT cluster key.
+// Device OT rechits (Phase2StripCPE with per-IOV module constants from the CMSSW objects), one row per OT cluster key;
+// produceCAHits also puts the CA OT layers' hits ('ca', 'caKeyStart'), replacing Phase2OTRecHitsSoAConverter.
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -13,9 +14,12 @@
 
 #include <alpaka/alpaka.hpp>
 
+#include "DataFormats/BeamSpot/interface/BeamSpot.h"
 #include "DataFormats/Common/interface/DetSetVectorNew.h"
 #include "DataFormats/Phase2TrackerCluster/interface/Phase2TrackerCluster1D.h"
 #include "DataFormats/TrackerRecHit2D/interface/Phase2TrackerRecHit1D.h"
+#include "DataFormats/TrackingRecHitSoA/interface/alpaka/TrackingRecHitsSoACollection.h"
+#include "DataFormats/TrackingRecHitSoA/interface/TrackingRecHitsHost.h"
 #include "FWCore/MessageLogger/interface/MessageLogger.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
@@ -37,6 +41,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/othits/OTCpeTableESData.h"
 #include "RecoTracker/MkFitAlpaka/interface/othits/OTRecHitSoA.h"
 
+#include "MkFitAlpakaOTCAHitsKernels.h"
 #include "MkFitAlpakaOTRecHitsKernels.h"
 #include "MkFitAlpakaReleaseOrder.h"
 
@@ -63,7 +68,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           clustersToken_{consumes(iConfig.getParameter<edm::InputTag>("src"))},
           cpeTableToken_{esConsumes(edm::ESInputTag("", iConfig.getParameter<std::string>("cpeTable")))},
           putToken_{produces()},
-          queueToken_{produces("queue")} {
+          queueToken_{produces("queue")},
+          caHits_{iConfig.getParameter<bool>("produceCAHits")} {
+      if (caHits_) {
+        beamSpotToken_ = consumes(iConfig.getParameter<edm::InputTag>("beamSpot"));
+        pixelSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelRecHitSoASource"));
+        caPutToken_ = produces("ca");
+        hitModuleStartPutToken_ = produces("ca");
+        keyStartPutToken_ = produces("caKeyStart");
+      }
       // consumed for scheduling only: the SoA is made once the building's seeds exist; nothing reads the seeds
       if (auto const& seedsTag = iConfig.getParameter<edm::InputTag>("seeds"); !seedsTag.label().empty())
         seedsToken_ = consumes(seedsTag);
@@ -76,6 +89,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment("ComponentName of the MkFitAlpakaOTCpeTableESProducer product (per-module table)");
       desc.add("seeds", edm::InputTag{""})
           ->setComment("scheduling only: the SoA is made once the building's seeds exist (it is deleted early)");
+      desc.add<bool>("produceCAHits", false)
+          ->setComment(
+              "also put the CA OT layers' hit SoA + hitModuleStart (= Phase2OTRecHitsSoAConverter products, instance "
+              "'ca')");
+      desc.add<edm::InputTag>("beamSpot", edm::InputTag("hltOnlineBeamSpot"))->setComment("produceCAHits");
+      desc.add<edm::InputTag>("pixelRecHitSoASource", edm::InputTag("hltPhase2SiPixelRecHitsSoA"))
+          ->setComment("produceCAHits: pixel rechit SoA (host), for the pixel hit count");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -117,13 +137,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                       nClusters);
       }
       mkfitdev::othits::runOTCpe(iEvent.queue(), product.view(), cpeTable.data(), cpeTable.firstIndex, nClusters);
+      if (caHits_)
+        produceCA(iEvent, spans, cpeTable, nClusters, product);
       iEvent.emplace(putToken_, std::move(product));
       // the SoA is deleted early: its reader orders this queue after its reads
       iEvent.emplace(queueToken_, mkfitdev::queueHandle(iEvent.queue()));
     }
 
   private:
-    // CPU backends: the spans, then per cluster key the GeomDet index, size and first strip | column
+    // CPU backends: the spans, then per cluster key the GeomDet index, DetId, size and first strip | column
     static void fillHost(Phase2TrackerCluster1DCollectionNew const& clusters,
                          CpeTable const& cpeTable,
                          uint32_t nClusters,
@@ -132,13 +154,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       fillSpans(clusters, *cpeTable.hostIndex, nClusters, spans);
       view.nHits() = nClusters;
       int32_t* moduleColumn = view.metadata().addressOf_module();
+      uint32_t* detIdColumn = view.metadata().addressOf_detId();
       uint16_t* clustSizeColumn = view.metadata().addressOf_clustSize();
       uint32_t* stripColumn = view.metadata().addressOf_strip();
       const auto* stored = clusters.data().data();
       for (const auto& span : spans) {
         const int32_t gind = span.tableIndex + cpeTable.firstIndex;
+        const uint32_t detId = cpeTable.data()[span.tableIndex].detId;
         for (uint32_t k = span.first; k < span.first + span.size; ++k) {
           moduleColumn[k] = gind;
+          detIdColumn[k] = detId;
           clustSizeColumn[k] = stored[k].size();
           stripColumn[k] = stripWord(stored[k]);
         }
@@ -186,11 +211,77 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       layoutChecked_.store(true, std::memory_order_relaxed);
     }
 
+    // CA OT layers: per-event P-module ranges on the host (from the cluster detset sizes), rows on the device
+    void produceCA(device::Event& iEvent,
+                   std::vector<DetSetSpan> const& spans,
+                   CpeTable const& cpeTable,
+                   uint32_t nClusters,
+                   mkfitdev::OTRecHitDeviceCollection const& ot) const {
+      auto& queue = iEvent.queue();
+      const auto& bs = iEvent.get(beamSpotToken_);
+      const int nPixelHits = iEvent.get(pixelSoAToken_).view().trackingHits().metadata().size();
+      const uint32_t nP = cpeTable.hostIndex->nP;
+      if (nP == 0)
+        throw cms::Exception("MkFitAlpakaOTRecHits") << "no P module in the OT barrel";
+      // hitStart[0..nP] (exclusive prefix of the P-module hit counts), keyStart[0..nP)
+      auto hostStarts = cms::alpakatools::make_host_buffer<uint32_t[]>(queue, 2 * nP + 1);
+      uint32_t* hitStart = hostStarts.data();
+      uint32_t* keyStart = hostStarts.data() + nP + 1;
+      std::fill(hitStart, hitStart + 2 * nP + 1, 0u);
+      for (const auto& span : spans) {
+        const int32_t offset = cpeTable.hostIndex->pOffset[span.tableIndex];
+        if (offset < 0)
+          continue;
+        hitStart[offset + 1] = span.size;
+        keyStart[offset] = span.first;
+      }
+      for (uint32_t i = 0; i < nP; ++i)
+        hitStart[i + 1] += hitStart[i];
+      const uint32_t nPHits = hitStart[nP];
+      std::vector<uint32_t> hitModuleStart(nP + 1);
+      for (uint32_t i = 0; i <= nP; ++i)
+        hitModuleStart[i] = hitStart[i] + uint32_t(nPixelHits);
+      reco::TrackingRecHitsSoACollection ca(queue, nPHits, nP);
+      // moduleStart (nP + 1 entries) to the hitModules block
+      auto modulesView = ca.view().hitModules();
+      alpaka::memcpy(queue,
+                     cms::alpakatools::make_device_view(
+                         alpaka::getDev(queue), modulesView.metadata().addressOf_moduleStart(), nP + 1),
+                     cms::alpakatools::make_host_view(hitModuleStart.data(), nP + 1));
+      // hitStart / keyStart to the device (CPU backends: used in place)
+      const uint32_t* starts = hostStarts.data();
+      std::optional<cms::alpakatools::device_buffer<Device, uint32_t[]>> deviceStarts;
+      if constexpr (!mkfitdev::kCpuBackend) {
+        deviceStarts.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue, 2 * nP + 1));
+        alpaka::memcpy(queue, *deviceStarts, hostStarts);
+        starts = deviceStarts->data();
+      }
+      const mkfitdev::othits::CAHitsParams params{
+          bs.x0(), bs.y0(), bs.z0(), cpeTable.firstIndex, nClusters, cpeTable.hostIndex->modulesInPixel};
+      mkfitdev::othits::runOTCAHits(queue,
+                                    ot.const_view(),
+                                    alpaka::getPtrNative(cpeTable.pOffset),
+                                    starts,
+                                    starts + nP + 1,
+                                    params,
+                                    ca.view().trackingHits());
+      iEvent.emplace(caPutToken_, std::move(ca));
+      iEvent.emplace(hitModuleStartPutToken_, std::move(hitModuleStart));
+      // first OT cluster key of every P module (CA row hitModuleStart[i] - nPixelHits + j <-> key keyStart[i] + j)
+      iEvent.emplace(keyStartPutToken_, keyStart, keyStart + nP);
+    }
+
     const edm::EDGetTokenT<Phase2TrackerCluster1DCollectionNew> clustersToken_;
     const device::ESGetToken<CpeTable, TkPhase2OTCPERecord> cpeTableToken_;
     const device::EDPutToken<mkfitdev::OTRecHitDeviceCollection> putToken_;
     const edm::EDPutTokenT<unsigned long long> queueToken_;
     edm::EDGetTokenT<MkFitSeedWrapper> seedsToken_;
+    const bool caHits_;
+    edm::EDGetTokenT<::reco::BeamSpot> beamSpotToken_;
+    edm::EDGetTokenT<::reco::TrackingRecHitHost> pixelSoAToken_;
+    device::EDPutToken<reco::TrackingRecHitsSoACollection> caPutToken_;
+    edm::EDPutTokenT<std::vector<uint32_t>> hitModuleStartPutToken_;
+    edm::EDPutTokenT<std::vector<uint32_t>> keyStartPutToken_;
 
     mutable std::atomic<bool> layoutChecked_{false};
   };
