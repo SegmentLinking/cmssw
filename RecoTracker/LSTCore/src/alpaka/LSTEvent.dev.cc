@@ -302,7 +302,8 @@ void LSTEvent::createMiniDoublets() {
                       ptCut_,
                       clustSizeCut_,
                       originToleranceZ_,
-                      originToleranceR_);
+                      originToleranceR_,
+                      originTolerancePtMin_);
 
   auto const createMDArrayRangesGPU_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
 
@@ -377,7 +378,8 @@ void LSTEvent::createMiniDoublets() {
                       ptCut_,
                       clustSizeCut_,
                       originToleranceZ_,
-                      originToleranceR_);
+                      originToleranceR_,
+                      originTolerancePtMin_);
 
   // Pixel MDs (two per pLS) at the pixel-module slots reserved above.
   auto const addPixelMiniDoublets_workdiv =
@@ -452,7 +454,8 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
                       ptCut_,
-                      originToleranceZ_);
+                      originToleranceZ_,
+                      originTolerancePtMin_);
 
   auto const createSegmentArrayRanges_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
 
@@ -513,7 +516,8 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
                       ptCut_,
-                      originToleranceZ_);
+                      originToleranceZ_,
+                      originTolerancePtMin_);
 
   compactSegments(candidatesDC);
   if (objectsStatistics_)

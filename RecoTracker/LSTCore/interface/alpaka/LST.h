@@ -23,6 +23,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              const uint16_t clustSizeCut,
              const float originToleranceZ,
              const float originToleranceR,
+             const float originTolerancePtMin,
              LSTESData<Device> const* deviceESData,
              LSTInputDeviceCollection const* lstInputDC,
              bool no_pls_dupclean,

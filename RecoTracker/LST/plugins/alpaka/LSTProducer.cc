@@ -32,6 +32,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           clustSizeCut_(static_cast<uint16_t>(config.getParameter<uint32_t>("clustSizeCut"))),
           originToleranceZ_(config.getParameter<double>("originToleranceZ")),
           originToleranceR_(config.getParameter<double>("originToleranceR")),
+          originTolerancePtMin_(config.getParameter<double>("originTolerancePtMin")),
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
@@ -50,6 +51,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               clustSizeCut_,
               originToleranceZ_,
               originToleranceR_,
+              originTolerancePtMin_,
               &lstESDeviceData,
               &lstInputDC,
               nopLSDupClean_,
@@ -74,6 +76,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment(
               "Transverse distance (cm) from the beam spot up to which the barrel mini-doublet selection accepts "
               "track origins");
+      desc.add<double>("originTolerancePtMin", 0.)
+          ->setComment(
+              "Transverse momentum (GeV) above which the origin tolerance applies: mini-doublets and segments that "
+              "need it must pass the pT-dependent cuts at this value; 0 or below the ptCut keeps the tolerance for all "
+              "candidates above the ptCut");
       desc.add<bool>("nopLSDupClean", false);
       desc.add<bool>("tcpLSTriplets", false);
       descriptions.addWithDefaultLabel(desc);
@@ -86,6 +93,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const uint16_t clustSizeCut_;
     const double originToleranceZ_;
     const double originToleranceR_;
+    const double originTolerancePtMin_;
     const bool nopLSDupClean_;
     const bool tcpLSTriplets_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;

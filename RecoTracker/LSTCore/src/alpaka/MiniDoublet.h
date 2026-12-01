@@ -17,6 +17,9 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
+  // Transverse origin distance (cm) of the barrel mini-doublet selection without an origin tolerance
+  constexpr float kDefaultOriginToleranceR = 0.1f;
+
   // Pre-computed module-constant data for MiniDoublet kernels.
   // Populated once per module to avoid redundant SoA loads in the inner hit-pair loop.
   struct ModuleMDData {
@@ -682,6 +685,108 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   }
 
+  // Mini-doublet selection with the origin tolerance applied only above a pT threshold: a mini-doublet that needs the
+  // tolerance (it fails with modDef, the module data without tolerance at ptCut) must also pass the tolerant selection
+  // at originTolerancePtMin (modTol, the module data with tolerance at that pT). originTolerancePtMin = 0 selects at ptCut.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runMiniDoubletOriginPtAlgo(TAcc const& acc,
+                                                                 ModuleMDData const& mod,
+                                                                 ModuleMDData const& modDef,
+                                                                 ModuleMDData const& modTol,
+                                                                 const float originTolerancePtMin,
+                                                                 float& dz,
+                                                                 float& dPhi,
+                                                                 float& dPhiChange,
+                                                                 float& shiftedX,
+                                                                 float& shiftedY,
+                                                                 float& shiftedZ,
+                                                                 float& noShiftedDphi,
+                                                                 float& noShiftedDphiChange,
+                                                                 float xLower,
+                                                                 float yLower,
+                                                                 float zLower,
+                                                                 float rtLower,
+                                                                 float xUpper,
+                                                                 float yUpper,
+                                                                 float zUpper,
+                                                                 float rtUpper,
+                                                                 const float ptCut,
+                                                                 uint16_t clustSizeLower,
+                                                                 uint16_t clustSizeUpper,
+                                                                 const uint16_t clustSizeCut) {
+    if (!runMiniDoubletDefaultAlgo(acc,
+                                   mod,
+                                   dz,
+                                   dPhi,
+                                   dPhiChange,
+                                   shiftedX,
+                                   shiftedY,
+                                   shiftedZ,
+                                   noShiftedDphi,
+                                   noShiftedDphiChange,
+                                   xLower,
+                                   yLower,
+                                   zLower,
+                                   rtLower,
+                                   xUpper,
+                                   yUpper,
+                                   zUpper,
+                                   rtUpper,
+                                   ptCut,
+                                   clustSizeLower,
+                                   clustSizeUpper,
+                                   clustSizeCut))
+      return false;
+    if (originTolerancePtMin <= 0.f)
+      return true;
+    float d0, d1, d2, d3, d4, d5, d6, d7;
+    if (runMiniDoubletDefaultAlgo(acc,
+                                  modDef,
+                                  d0,
+                                  d1,
+                                  d2,
+                                  d3,
+                                  d4,
+                                  d5,
+                                  d6,
+                                  d7,
+                                  xLower,
+                                  yLower,
+                                  zLower,
+                                  rtLower,
+                                  xUpper,
+                                  yUpper,
+                                  zUpper,
+                                  rtUpper,
+                                  ptCut,
+                                  clustSizeLower,
+                                  clustSizeUpper,
+                                  clustSizeCut))
+      return true;
+    return runMiniDoubletDefaultAlgo(acc,
+                                     modTol,
+                                     d0,
+                                     d1,
+                                     d2,
+                                     d3,
+                                     d4,
+                                     d5,
+                                     d6,
+                                     d7,
+                                     xLower,
+                                     yLower,
+                                     zLower,
+                                     rtLower,
+                                     xUpper,
+                                     yUpper,
+                                     zUpper,
+                                     rtUpper,
+                                     originTolerancePtMin,
+                                     clustSizeLower,
+                                     clustSizeUpper,
+                                     clustSizeCut);
+  }
+
   // Hoist module-constant data once per module to avoid redundant SoA loads per hit pair.
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE ModuleMDData loadModuleMDData(TAcc const& acc,
@@ -747,7 +852,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   const float ptCut,
                                   const uint16_t clustSizeCut,
                                   const float originToleranceZ,
-                                  const float originToleranceR) const {
+                                  const float originToleranceR,
+                                  const float originTolerancePtMin) const {
       for (uint16_t lowerModuleIndex : cms::alpakatools::uniform_elements_y(acc, modules.nLowerModules())) {
         int nLowerHits = hitsRanges.hitRangesnLower()[lowerModuleIndex];
         int nUpperHits = hitsRanges.hitRangesnUpper()[lowerModuleIndex];
@@ -757,6 +863,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         unsigned int loHitArrayIndex = hitsRanges.hitRangesLower()[lowerModuleIndex];
 
         ModuleMDData mod = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut, originToleranceZ, originToleranceR);
+        // Module data for the origin tolerance above a pT threshold: without tolerance at ptCut, with it at the threshold
+        ModuleMDData modDef = mod;
+        ModuleMDData modTol = mod;
+        if (originTolerancePtMin > 0.f) {
+          modDef = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut, 0.f, kDefaultOriginToleranceR);
+          modTol = loadModuleMDData(
+              acc, modules, lowerModuleIndex, originTolerancePtMin, originToleranceZ, originToleranceR);
+        }
 
         for (int lowerHitIndex : cms::alpakatools::uniform_elements_x(acc, nLowerHits)) {
           unsigned int lowerHitArrayIndex = loHitArrayIndex + lowerHitIndex;
@@ -787,28 +901,31 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             uint16_t clustSizeUpper = hitsBase.clustsize()[upperHitArrayIndex];
 
             float dz, dphi, dphichange, shiftedX, shiftedY, shiftedZ, noShiftedDphi, noShiftedDphiChange;
-            bool success = runMiniDoubletDefaultAlgo(acc,
-                                                     mod,
-                                                     dz,
-                                                     dphi,
-                                                     dphichange,
-                                                     shiftedX,
-                                                     shiftedY,
-                                                     shiftedZ,
-                                                     noShiftedDphi,
-                                                     noShiftedDphiChange,
-                                                     xLower,
-                                                     yLower,
-                                                     zLower,
-                                                     rtLower,
-                                                     xUpper,
-                                                     yUpper,
-                                                     zUpper,
-                                                     rtUpper,
-                                                     ptCut,
-                                                     clustSizeLower,
-                                                     clustSizeUpper,
-                                                     clustSizeCut);
+            bool success = runMiniDoubletOriginPtAlgo(acc,
+                                                      mod,
+                                                      modDef,
+                                                      modTol,
+                                                      originTolerancePtMin,
+                                                      dz,
+                                                      dphi,
+                                                      dphichange,
+                                                      shiftedX,
+                                                      shiftedY,
+                                                      shiftedZ,
+                                                      noShiftedDphi,
+                                                      noShiftedDphiChange,
+                                                      xLower,
+                                                      yLower,
+                                                      zLower,
+                                                      rtLower,
+                                                      xUpper,
+                                                      yUpper,
+                                                      zUpper,
+                                                      rtUpper,
+                                                      ptCut,
+                                                      clustSizeLower,
+                                                      clustSizeUpper,
+                                                      clustSizeCut);
             if (!success)
               continue;
             int totOccupancyMDs = alpaka::atomicAdd(
@@ -858,7 +975,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   const float ptCut,
                                   const uint16_t clustSizeCut,
                                   const float originToleranceZ,
-                                  const float originToleranceR) const {
+                                  const float originToleranceR,
+                                  const float originTolerancePtMin) const {
       for (uint16_t lowerModuleIndex : cms::alpakatools::uniform_elements_y(acc, modules.nLowerModules())) {
         int nLowerHits = hitsRanges.hitRangesnLower()[lowerModuleIndex];
         int nUpperHits = hitsRanges.hitRangesnUpper()[lowerModuleIndex];
@@ -868,6 +986,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         unsigned int loHitArrayIndex = hitsRanges.hitRangesLower()[lowerModuleIndex];
 
         ModuleMDData mod = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut, originToleranceZ, originToleranceR);
+        // Module data for the origin tolerance above a pT threshold: without tolerance at ptCut, with it at the threshold
+        ModuleMDData modDef = mod;
+        ModuleMDData modTol = mod;
+        if (originTolerancePtMin > 0.f) {
+          modDef = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut, 0.f, kDefaultOriginToleranceR);
+          modTol = loadModuleMDData(
+              acc, modules, lowerModuleIndex, originTolerancePtMin, originToleranceZ, originToleranceR);
+        }
 
         for (int lowerHitIndex : cms::alpakatools::uniform_elements_x(acc, nLowerHits)) {
           unsigned int lowerHitArrayIndex = loHitArrayIndex + lowerHitIndex;
@@ -888,28 +1014,31 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             uint16_t clustSizeUpper = hitsBase.clustsize()[upperHitArrayIndex];
 
             float dz, dphi, dphichange, shiftedX, shiftedY, shiftedZ, noShiftedDphi, noShiftedDphiChange;
-            bool success = runMiniDoubletDefaultAlgo(acc,
-                                                     mod,
-                                                     dz,
-                                                     dphi,
-                                                     dphichange,
-                                                     shiftedX,
-                                                     shiftedY,
-                                                     shiftedZ,
-                                                     noShiftedDphi,
-                                                     noShiftedDphiChange,
-                                                     xLower,
-                                                     yLower,
-                                                     zLower,
-                                                     rtLower,
-                                                     xUpper,
-                                                     yUpper,
-                                                     zUpper,
-                                                     rtUpper,
-                                                     ptCut,
-                                                     clustSizeLower,
-                                                     clustSizeUpper,
-                                                     clustSizeCut);
+            bool success = runMiniDoubletOriginPtAlgo(acc,
+                                                      mod,
+                                                      modDef,
+                                                      modTol,
+                                                      originTolerancePtMin,
+                                                      dz,
+                                                      dphi,
+                                                      dphichange,
+                                                      shiftedX,
+                                                      shiftedY,
+                                                      shiftedZ,
+                                                      noShiftedDphi,
+                                                      noShiftedDphiChange,
+                                                      xLower,
+                                                      yLower,
+                                                      zLower,
+                                                      rtLower,
+                                                      xUpper,
+                                                      yUpper,
+                                                      zUpper,
+                                                      rtUpper,
+                                                      ptCut,
+                                                      clustSizeLower,
+                                                      clustSizeUpper,
+                                                      clustSizeCut);
             if (success) {
               ++nPass;
               if (upperHitIndex < kMDPassMaskBits)

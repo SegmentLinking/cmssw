@@ -46,6 +46,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // Origin tolerance (cm) of the MD and LS selections along the beam, and transverse of the barrel MD selection
     const float originToleranceZ_;
     const float originToleranceR_;
+    // pT (GeV) above which the origin tolerance applies to the MD and LS selections; 0 = from the pT cut of LST
+    const float originTolerancePtMin_;
     const alpaka_common::Vec3D maxGridBlockExtent_;  // grid limits of the device, read once per event (flat launches)
 
     std::array<unsigned int, 6> n_minidoublets_by_layer_barrel_{};
@@ -136,12 +138,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              Queue& q,
              const LSTESData<Device>* deviceESData,
              const float originToleranceZ = 0.f,
-             const float originToleranceR = 0.1f)
+             const float originToleranceR = 0.1f,
+             const float originTolerancePtMin = 0.f)
         : queue_(q),
           ptCut_(ptCut),
           clustSizeCut_(clustSizeCut),
           originToleranceZ_(originToleranceZ),
           originToleranceR_(originToleranceR),
+          originTolerancePtMin_(originTolerancePtMin > ptCut ? originTolerancePtMin : 0.f),
           maxGridBlockExtent_(alpaka::getAccDevProps<Acc3D>(alpaka::getDev(q)).m_gridBlockExtentMax),
           nModules_(deviceESData->nModules),
           nLowerModules_(deviceESData->nLowerModules),
