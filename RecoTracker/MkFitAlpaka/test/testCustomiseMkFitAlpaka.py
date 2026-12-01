@@ -7,8 +7,10 @@ import sys
 MENUS = ('HLT_75e33_cff', 'HLT_75e33_timing_cff', 'HLT_75e33_trackingOnly_cff')
 SCENARIOS = ['procModifier:' + menu for menu in MENUS] + ['customise', 'validation', 'alpakaAlone', 'otherFitConfig',
                                                           'stripQualityDB', 'noBuilding', 'v2p2Building',
-                                                          'cloneEngineBuilding', 'standardBuilding', 'hitStates',
-                                                          'trajectoryWithoutHitStates', 'validateHitStates',
+                                                          'cloneEngineBuilding', 'standardBuilding', 'otherCreator',
+                                                          'regionDirectionCreator', 'hitStates',
+                                                          'trajectoryWithDeviceSeeds', 'trajectoryWithoutHitStates',
+                                                          'validateHitStates',
                                                           'otherHostReader', 'unscheduledHostReader',
                                                           'hostReaderInInitialStep', 'muonSeedsSelector']
 
@@ -29,7 +31,13 @@ def runScenario(scenario):
                    mkFitAlpaka.FIT_DEVICE: 'MkFitAlpakaFitDeviceProducer@alpaka',
                    mkFitAlpaka.OT_HITS: 'MkFitAlpakaPhase2ClusterIndexToHit',
                    'hltInitialStepTracks': 'MkFitAlpakaOutputTrackConverter'}
-    replaced = (mkFitAlpaka.BUILD, mkFitAlpaka.FIT, mkFitAlpaka.PIX_HITS)
+    # the end-to-end part: device LST input, seed hand-off and beam-line PCA states
+    endToEnd = {mkFitAlpaka.LST_INPUT_DEVICE: 'MkFitAlpakaLstInputProducer@alpaka',
+                mkFitAlpaka.MKFIT_SEEDS: 'MkFitAlpakaSeedHandoff@alpaka',
+                mkFitAlpaka.OUTCONV_STATES: 'MkFitAlpakaOutConvStateProducer@alpaka'}
+    replaced = (mkFitAlpaka.BUILD, mkFitAlpaka.FIT, mkFitAlpaka.PIX_HITS, mkFitAlpaka.CA_OT)
+    # menu modules that leave the sequences (made on demand only for a remaining validation reader)
+    unscheduled = (mkFitAlpaka.LST_INPUT, mkFitAlpaka.PIXEL_SEEDS, mkFitAlpaka.LST_SEEDS, mkFitAlpaka.OT_RECHITS)
     failures = []
 
     def check(condition, what):
@@ -45,10 +53,36 @@ def runScenario(scenario):
         process.load('HLTrigger.Configuration.' + menu)
         return process
 
+    def inSequence(process, label):
+        # moduleNames() includes the associated tasks: the device task's modules run on demand only
+        holders = list(process.sequences_().values()) + list(process.paths_().values())
+        return label not in process.hltMkFitAlpakaTask.moduleNames() and any(
+            label in holder.moduleNames() for holder in holders)
+
     def checkDeviceChain(process, what):
         check(types(process, deviceChain) == deviceChain, '%s: device chain %s' % (what, types(process, deviceChain)))
+        check(types(process, endToEnd) == endToEnd, '%s: end-to-end modules %s' % (what, types(process, endToEnd)))
         left = [label for label in replaced if hasattr(process, label)]
         check(not left, '%s: menu modules removed (left: %s)' % (what, left))
+        scheduled = [label for label in unscheduled if inSequence(process, label)]
+        check(not scheduled, '%s: menu modules out of the sequences (left: %s)' % (what, scheduled))
+        build = getattr(process, mkFitAlpaka.BUILD_DEVICE)
+        check(build.deviceSeeds.getModuleLabel() == mkFitAlpaka.MKFIT_SEEDS and
+              [tag.getModuleLabel() for tag in build.statusInputs] == [mkFitAlpaka.LST_INPUT_DEVICE,
+                                                                        mkFitAlpaka.MKFIT_SEEDS],
+              '%s: device seeds, the status of the LST input and the hand-off in the build status' % what)
+        check(process.hltLST.lstInput.getModuleLabel() == mkFitAlpaka.LST_INPUT_DEVICE,
+              '%s: LST reads the device LST input' % what)
+
+    def creatorSettings(module):
+        return (module.seedCreatorMinOneOverPtError.value(), module.seedCreatorOriginTransverseErrorMultiplier.value(),
+                module.seedPropagatorMaxDPhi.value())
+
+    def menuCreator(process, label):
+        pset = getattr(process, label).SeedCreatorPSet
+        if hasattr(pset, 'refToPSet_'):
+            pset = getattr(process, pset.refToPSet_.value())
+        return pset
 
     def refused(build, reason, what):
         try:
@@ -114,6 +148,10 @@ def runScenario(scenario):
                   for label, moduleType in deviceChain.items() if label != mkFitAlpaka.OT_HITS}
         check(types(process, serial) == serial, MENUS[0] + ' with alpakaValidationHLT: SerialSync clones %s'
               % types(process, serial))
+        # the OT hit map is a size-only map: every converter makes its OT hits on demand
+        converters = ['hltInitialStepTracks', 'hltInitialStepTracks' + mkFitAlpaka.SERIAL]
+        check(all(getattr(process, label).otClustersOnDemand.getModuleLabel() == mkFitAlpaka.OT_CLUSTERS
+                  for label in converters), MENUS[0] + ' with alpakaValidationHLT: OT hits on demand in %s' % converters)
     elif scenario == 'alpakaAlone':
         refused(lambda: menuProcess(MENUS[0], trackingMkFitAlpaka), 'trackingMkFitFit', 'trackingMkFitAlpaka alone')
     elif scenario == 'otherFitConfig':
@@ -143,15 +181,33 @@ def runScenario(scenario):
         refused(lambda: customisedWith(lambda process: setattr(getattr(process, mkFitAlpaka.BUILD), 'buildingRoutine',
                                                                cms.string('standard'))),
                 'buildingRoutine', 'menu building with buildingRoutine standard')
+    elif scenario == 'otherCreator':
+        # the device seed fits take the settings of the host creators they emulate and of the creators' propagator
+        def modify(process):
+            menuCreator(process, mkFitAlpaka.LST_SEEDS).MinOneOverPtError = 0.5
+            menuCreator(process, mkFitAlpaka.PIXEL_SEEDS).OriginTransverseErrorMultiplier = 2.
+            process.MaterialPropagator.MaxDPhi = 1.2
+
+        process = customisedWith(modify)
+        for label, expected in ((mkFitAlpaka.BUILD_DEVICE, (0.5, 1., 1.2)), (mkFitAlpaka.LST_INPUT_DEVICE, (1., 2., 1.2))):
+            settings = creatorSettings(getattr(process, label))
+            check(settings == expected, 'other creator settings: %s %s' % (label, settings))
+    elif scenario == 'regionDirectionCreator':
+        refused(lambda: customisedWith(lambda process: setattr(menuCreator(process, mkFitAlpaka.LST_SEEDS),
+                                                               'forceKinematicWithRegionDirection', True)),
+                'seed creator', 'LST seed creator with forceKinematicWithRegionDirection')
     elif scenario == 'hitStates':
-        # mtd_at_hlt: the menu fit stores per-hit states and the conversion makes trajectories, on the device as well
-        process = menuProcess(MENUS[0], trackingMkFitFit, trackingMkFitAlpaka, mtd_at_hlt)
-        checkDeviceChain(process, MENUS[0] + ' with mtd_at_hlt')
+        # the menu fit stores per-hit states: the device fit stores them and the conversion fills the TrackExtras
+        process = customisedWith(lambda process: setattr(getattr(process, mkFitAlpaka.FIT), 'storeHitStates',
+                                                         cms.bool(True)))
+        checkDeviceChain(process, 'menu fit with storeHitStates')
         fit, conv = getattr(process, mkFitAlpaka.FIT_DEVICE), process.hltInitialStepTracks
-        check(fit.storeHitStates.value() and conv.trajectoryInEvent.value()
-              and conv.hitStates.getModuleLabel() == mkFitAlpaka.FIT_DEVICE,
-              'mtd_at_hlt: storeHitStates %s, trajectoryInEvent %s, hitStates %s'
-              % (fit.storeHitStates.value(), conv.trajectoryInEvent.value(), conv.hitStates.value()))
+        check(fit.storeHitStates.value() and conv.hitStates.getModuleLabel() == mkFitAlpaka.FIT_DEVICE,
+              'storeHitStates: device fit %s, hitStates %s' % (fit.storeHitStates.value(), conv.hitStates.value()))
+    elif scenario == 'trajectoryWithDeviceSeeds':
+        # mtd_at_hlt: the Trajectories need the TrajectorySeed collection, which the device seed hand-off does not make
+        refused(lambda: menuProcess(MENUS[0], trackingMkFitFit, trackingMkFitAlpaka, mtd_at_hlt), 'TrajectorySeed',
+                'mtd_at_hlt with the device seed hand-off')
     elif scenario == 'trajectoryWithoutHitStates':
         refused(lambda: customisedWith(lambda process: setattr(process.hltInitialStepTracks, 'trajectoryInEvent',
                                                                cms.bool(True))),
