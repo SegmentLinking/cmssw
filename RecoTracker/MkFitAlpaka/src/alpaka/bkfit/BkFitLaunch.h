@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_src_alpaka_bkfit_BkFitLaunch_h
 #define RecoTracker_MkFitAlpaka_src_alpaka_bkfit_BkFitLaunch_h
 
-// Host entry points of the backward fit (MkBuilder::backwardFit, usePropToPlane, no PCA), called between
-// compactifyHitStorageForBestCand and beginBkwSearch; in place on each seed's best candidate (see BkFitKernel.h).
+// Host entry points of the backward fit (MkBuilder::backwardFit, usePropToPlane, no PCA step), run between
+// compactifyHitStorageForBestCand and beginBkwSearch; kernels: BkFitKernel.h, instantiated in BkFit.dev.cc only.
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/CandEngineTypes.h"
@@ -16,31 +16,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
   // Flags: prop::makePropagationFlags of backward_fit_pflags and the device material (src/alpaka/PropagationFlagsAdapter.h).
 
-  // In place on the clone-engine SoAs, one candidate per seed in [0, nSeeds); keptRows (CPU backends): the engine's
-  // kept-row list, the order of the batches; unused on GPU backends.
-  void backwardFit(Queue& queue,
-                   ::mkfitdev::SeedCandsSoA::ConstView seeds,
-                   ::mkfitdev::CandSlotsSoA::View slots,
-                   ::mkfitdev::CandHotsSoA::View hots,
-                   ::mkfitdev::EngineHitInputs const& hits,
-                   ::mkfitdev::prop::PropagationFlags const& pflags,
-                   int nSeeds,
-                   const int32_t* keptRows,
-                   ::mkfitdev::bkfit::OutlierParams const& outliers);
-
-  // The clone engine's backward-fit hook (EngineBackwardFitFn, CandsEngine.h) calling backwardFit on its buffers.
-  // outliers: backward-fit outlier rejection (default = off).
-  inline EngineBackwardFitFn makeEngineBackwardFit(::mkfitdev::EngineHitInputs const& hits,
-                                                   ::mkfitdev::prop::PropagationFlags const& pflags,
-                                                   ::mkfitdev::bkfit::OutlierParams const& outliers = {}) {
-    return [hits, pflags, outliers](Queue& queue, EngineBuffers& b, int nSeeds) {
-      backwardFit(
-          queue, b.seeds.const_view(), b.slots.view(), b.hots.view(), hits, pflags, nSeeds, b.rowList, outliers);
-    };
-  }
-
-  // MkBuilder::fit_cands for candidates of findTracksStandardv2p2 (MkFinder::bkFitFitTracksV2p2: every hit of a
-  // physical layer in path order); same in-place contract as backwardFit.
+  // MkBuilder::fit_cands in place on the best cand of each seed in [0, nSeeds): chi2 = the backward-fit chi2 only, and
+  // only outliers change the hits. keptRows (CPU backends): EngineBuffers::rowList, the batch order; unused on GPU.
   void backwardFitV2p2(Queue& queue,
                        ::mkfitdev::SeedCandsSoA::ConstView seeds,
                        ::mkfitdev::CandSlotsSoA::View slots,

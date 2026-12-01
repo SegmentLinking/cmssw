@@ -9,11 +9,6 @@ namespace mkfitdev {
   using SeedCandsHostCollection = PortableHostCollection<SeedCandsSoA>;
   using CandSlotsHostCollection = PortableHostCollection<CandSlotsSoA>;
   using CandHotsHostCollection = PortableHostCollection<CandHotsSoA>;
-  using CandOptionsHostCollection = PortableHostCollection<CandOptionsSoA>;
-  using CandExtrasHostCollection = PortableHostCollection<CandExtrasSoA>;
-  using CandUpdatesHostCollection = PortableHostCollection<CandUpdatesSoA>;
-  using CandSelHitsHostCollection = PortableHostCollection<CandSelHitsSoA>;
-  using CandHitChi2HostCollection = PortableHostCollection<CandHitChi2SoA>;
 }  // namespace mkfitdev
 
 #endif

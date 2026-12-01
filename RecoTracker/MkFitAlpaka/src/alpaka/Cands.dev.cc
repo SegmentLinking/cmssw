@@ -1,68 +1,25 @@
-// TU of the clone-engine kernels and the chain both finders share (entry points: CandsEngine.h). A kernel class is
-// launched from one TU only (two TUs instantiating it fail the CUDA device link); device functions may be shared.
+// The one TU of the candidate-chain kernels (entry points: interface/cands/alpaka/CandsEngine.h). A kernel class is
+// launched from one TU only (two fail the CUDA device link); device functions may be shared.
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/cands/CandSeedOpsKernels.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/prefixScan.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/alpaka/CandsEngine.h"
+#include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/PropagationFlagsAdapter.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/engine/EngineKernels.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/engine/EngineSelectBridge.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/engine/EngineSelectBridgeKernels.h"
-
-// ===================================== clone engine =====================================
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
   namespace {
-    auto workDivFor(int nThreads) {
-      const uint32_t blocks = cms::alpakatools::divide_up_by(nThreads > 0 ? nThreads : 1, int(kEngineBlock));
-      return cms::alpakatools::make_workdiv<Acc1D>(blocks, kEngineBlock);
-    }
-
-    // Thread-per-seed kernels (K4 select, activate, merge, filter, compactify, stage export): one serial,
+    // Thread-per-seed kernels (filter, compactify, skipped regions): one serial,
     // latency-bound loop per thread; small blocks spread the few seed threads over more SMs (GPU backends only).
     constexpr uint32_t kEngineSeedBlock = (kNN == 1) ? 32 : kEngineBlock;
     auto workDivForSeeds(int nSeeds) {
       const uint32_t blocks = cms::alpakatools::divide_up_by(nSeeds > 0 ? nSeeds : 1, int(kEngineSeedBlock));
       return cms::alpakatools::make_workdiv<Acc1D>(blocks, kEngineSeedBlock);
     }
-
-    // K6 (the final sorting of findTracksCloneEngine) and the bookkeeping ops before the backward search.
-    class KernelEngineMerge {
-    public:
-      ALPAKA_FN_ACC void operator()(Acc1D const& acc,
-                                    SeedCandsSoA::View seeds,
-                                    CandSlotsSoA::View slots,
-                                    CandHotsSoA::View hots,
-                                    ::mkfitdev::EngineRegionPlans plans,
-                                    int maxCandsPerSeed,
-                                    bool fwdSearch,
-                                    int nSeeds,
-                                    const int32_t* nDev) const {
-        nSeeds = engineRows(nSeeds, nDev);
-        for (int32_t s : cms::alpakatools::uniform_elements(acc, nSeeds)) {
-          if (!plans.hasPlan[seeds.region(s)])
-            continue;
-          SeedCandsRef ref = makeSeedRef(seeds, slots, hots, s);
-          if (!fwdSearch)
-            addPreBkwSearchHoles(ref);
-          // final-pick scorer (forward) or search scorer (backward) of the region
-          float pt[kMaxCandsPerSeed];
-          for (int ic = 0; ic < *ref.nCands; ++ic) {
-            const float invPt = 1.f / ref.states[ic].par[3];  // TrackState::pT()
-            pt[ic] = invPt < 0.f ? -invPt : invPt;
-          }
-          float ptBest = 0.f;  // read by the merge only with a valid best-short candidate
-          if (*ref.bestShortValid) {
-            const float invPtBest = 1.f / ref.bestShortState->par[3];
-            ptBest = invPtBest < 0.f ? -invPtBest : invPtBest;
-          }
-          mergeCandsAndBestShortOne(ref, maxCandsPerSeed, plans.finalScorer[seeds.region(s)], true, true, pt, ptBest);
-        }
-      }
-    };
 
     // MkBuilder::skipBkwSearchRegion: the seeds of a region without a backward-search plan get their pre-search holes
     // back, which a searched region adds in its final sort.
@@ -126,19 +83,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     };
   }  // namespace
 
-  EngineStepScratch::EngineStepScratch(Queue& queue, int maxSeeds)
-      : opts(queue, maxSeeds * kMaxOptsPerSeed),
-        extras(queue, maxSeeds * kMaxExtrasPerSeed),
-        upds(queue, maxSeeds * kMaxCandsPerSeed),
-        sel(queue, maxSeeds * kMaxCandsPerSeed),
-        c2(queue, maxSeeds * kMaxCandsPerSeed * kMaxHitsPerCand) {}
-
-  EngineBuffers::EngineBuffers(Queue& queue, int maxSeeds_, ::mkfitdev::HotPoolLayout const& hotPool)
-      : EngineBuffers(queue, maxSeeds_, hotPool, NoStepScratch{}) {
-    step = std::make_unique<EngineStepScratch>(queue, maxSeeds_);
-  }
-
-  EngineBuffers::EngineBuffers(Queue& queue, int maxSeeds_, ::mkfitdev::HotPoolLayout const& hotPool_, NoStepScratch)
+  EngineBuffers::EngineBuffers(Queue& queue, int maxSeeds_, ::mkfitdev::HotPoolLayout const& hotPool_)
       : maxSeeds(maxSeeds_),
         hotPool(hotPool_),
         seeds(queue, maxSeeds_),
@@ -164,117 +109,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     }
   }
 
-  void engineActivate(Queue& queue,
-                      EngineBuffers& bufs,
-                      const int16_t* dStepLayer,
-                      const int16_t* dStepPrevLayer,
-                      bool fwdSearch,
-                      float minPtCut,
-                      int nSeeds) {
-    if (nSeeds <= 0)
-      return;
-    alpaka::exec<Acc1D>(queue,
-                        workDivForSeeds(nSeeds),
-                        KernelEngineActivate{},
-                        bufs.seeds.view(),
-                        bufs.slots.view(),
-                        bufs.hots.view(),
-                        bufs.step->sel.view(),
-                        dStepLayer,
-                        dStepPrevLayer,
-                        fwdSearch,
-                        minPtCut,
-                        nSeeds,
-                        bufs.nRowsDev);
-  }
-
-  void engineStep(Queue& queue,
-                  EngineBuffers& bufs,
-                  const ::mkfitdev::EngineHitInputs& in,
-                  const EnginePropConfig& pc,
-                  const ::mkfitdev::EngineIterParams& ip,
-                  int nSeeds) {
-    if (nSeeds <= 0)
-      return;
-    alpaka::exec<Acc1D>(queue,
-                        workDivFor(nSeeds * kMaxCandsPerSeed * kMaxHitsPerCand),
-                        KernelEngineChi2{},
-                        bufs.seeds.const_view(),
-                        bufs.slots.const_view(),
-                        bufs.step->sel.const_view(),
-                        bufs.step->c2.view(),
-                        in,
-                        ::mkfitdev::prop::makePropagationFlags(pc.intraLayer, pc.material),
-                        pc.propToHit,
-                        nSeeds,
-                        bufs.nRowsDev,
-                        bufs.rowList);
-    alpaka::exec<Acc1D>(queue,
-                        workDivFor(nSeeds * kMaxCandsPerSeed),
-                        KernelEngineOptions{},
-                        bufs.seeds.const_view(),
-                        bufs.slots.view(),
-                        bufs.hots.const_view(),
-                        bufs.step->sel.const_view(),
-                        bufs.step->c2.const_view(),
-                        bufs.step->opts.view(),
-                        bufs.step->extras.view(),
-                        in,
-                        ip,
-                        nSeeds,
-                        bufs.nRowsDev);
-    SeedSelParams sp;
-    sp.layer = -1;
-    sp.maxCandsPerSeed = ip.maxCandsPerSeed;
-    sp.pTCutOverlap = ip.pTCutOverlap;
-    alpaka::exec<Acc1D>(queue,
-                        workDivForSeeds(nSeeds),
-                        KernelEngineSelect{},
-                        bufs.seeds.view(),
-                        bufs.slots.view(),
-                        bufs.hots.view(),
-                        bufs.step->opts.const_view(),
-                        bufs.step->extras.view(),
-                        bufs.step->upds.view(),
-                        bufs.step->sel.const_view(),
-                        sp,
-                        nSeeds,
-                        bufs.nRowsDev);
-    alpaka::exec<Acc1D>(queue,
-                        workDivFor(nSeeds * kMaxCandsPerSeed),
-                        KernelEngineUpdate{},
-                        bufs.seeds.const_view(),
-                        bufs.slots.view(),
-                        bufs.step->upds.const_view(),
-                        in,
-                        ::mkfitdev::prop::makePropagationFlags(pc.interLayer, pc.material),
-                        pc.propToHit,
-                        nSeeds,
-                        bufs.nRowsDev,
-                        bufs.rowList);
-  }
-
-  void engineMerge(Queue& queue,
-                   EngineBuffers& bufs,
-                   const ::mkfitdev::EngineRegionPlans& plans,
-                   int maxCandsPerSeed,
-                   bool fwdSearch,
-                   int nSeeds) {
-    if (nSeeds <= 0)
-      return;
-    alpaka::exec<Acc1D>(queue,
-                        workDivForSeeds(nSeeds),
-                        KernelEngineMerge{},
-                        bufs.seeds.view(),
-                        bufs.slots.view(),
-                        bufs.hots.view(),
-                        plans,
-                        maxCandsPerSeed,
-                        fwdSearch,
-                        nSeeds,
-                        bufs.nRowsDev);
-  }
-
   void engineSkipBkwSearchRegions(
       Queue& queue, EngineBuffers& bufs, const ::mkfitdev::EngineRegionPlans& plans, int nRegions, int nSeeds) {
     bool allPlanned = true;
@@ -291,26 +125,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
                         plans,
                         nSeeds,
                         bufs.nRowsDev);
-  }
-
-  void engineSearch(Queue& queue,
-                    EngineBuffers& bufs,
-                    const EngineStepTablesDevice& tables,
-                    bool fwdSearch,
-                    const EngineSelectFn& select,
-                    const ::mkfitdev::EngineHitInputs& in,
-                    const EnginePropConfig& pc,
-                    const ::mkfitdev::EngineIterParams& ip,
-                    int nSeeds) {
-    if (!fwdSearch)
-      engineSkipBkwSearchRegions(queue, bufs, tables.plans, tables.nRegions, nSeeds);
-    for (int step = 0; step < tables.nSteps; ++step) {
-      engineActivate(queue, bufs, tables.layerAt(step), tables.prevLayerAt(step), fwdSearch, ip.minPtCut, nSeeds);
-      if (select)
-        select(queue, bufs, step, nSeeds);
-      engineStep(queue, bufs, in, pc, ip, nSeeds);
-    }
-    engineMerge(queue, bufs, tables.plans, ip.maxCandsPerSeed, fwdSearch, nSeeds);
   }
 
   void engineFilterAsync(Queue& queue,
@@ -372,36 +186,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
   void engineRunChainAsync(Queue& queue,
                            EngineBuffers& bufs,
-                           const EngineStepTablesDevice& fwdTables,
-                           const EngineStepTablesDevice& bkwTables,
-                           const EngineSelectFn& selectFwd,
-                           const EngineSelectFn& selectBkw,
-                           const EngineBackwardFitFn& backwardFit,
-                           const ::mkfitdev::EngineHitInputs& inFwd,
-                           const ::mkfitdev::EngineHitInputs& inBkw,
-                           const EnginePropConfig& pc,
-                           const ::mkfitdev::EngineIterParams& ipFwd,
-                           const ::mkfitdev::EngineIterParams& ipBkw,
-                           int minHitsQFPre,
-                           int minHitsQFPost,
-                           int capacity,
-                           const ::mkfitdev::BkwSearchGate& gate) {
-    // backward search: MkFitCore's CandCloner and merge take the forward params here too (m_job->params()); only
-    // MkFinder and the pT stop take backward_params
-    ::mkfitdev::EngineIterParams ipBkwSearch = ipBkw;
-    ipBkwSearch.maxCandsPerSeed = ipFwd.maxCandsPerSeed;
-    ipBkwSearch.pTCutOverlap = ipFwd.pTCutOverlap;
-    const EngineSearchFn searchFwd = [&](Queue& q, EngineBuffers& b, bool fwdSearch, int cap) {
-      engineSearch(q, b, fwdTables, fwdSearch, selectFwd, inFwd, pc, ipFwd, cap);
-    };
-    const EngineSearchFn searchBkw = [&](Queue& q, EngineBuffers& b, bool fwdSearch, int cap) {
-      engineSearch(q, b, bkwTables, fwdSearch, selectBkw, inBkw, pc, ipBkwSearch, cap);
-    };
-    engineRunChainAsync(queue, bufs, searchFwd, searchBkw, backwardFit, minHitsQFPre, minHitsQFPost, capacity, gate);
-  }
-
-  void engineRunChainAsync(Queue& queue,
-                           EngineBuffers& bufs,
                            const EngineSearchFn& searchFwd,
                            const EngineSearchFn& searchBkw,
                            const EngineBackwardFitFn& backwardFit,
@@ -425,15 +209,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     // post-filter (backward params) with the ONE repack and the backward-search gate, in place
     engineFilterAsync(queue, bufs, true, minHitsQFPost, capacity, gate);
     // endBkwSearch: host-side flag only
-  }
-
-  // ---- engine <-> select (K2) bridge (src/alpaka/engine/EngineSelectBridge.h) ----
-  void engineBuildSelectList(Queue& queue, EngineBuffers& bufs, ::mkfitdev::SelListSoA::View list, int nSeeds) {
-    if (nSeeds <= 0)
-      return;
-    // one block of 1024 threads (light kernel): the fill runs inside the single block (CPU: 1 thread)
-    const auto wdList = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
-    alpaka::exec<Acc1D>(queue, wdList, KernelEngineBuildList{}, bufs.seeds.const_view(), list, nSeeds, bufs.nRowsDev);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev

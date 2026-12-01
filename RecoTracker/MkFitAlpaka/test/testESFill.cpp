@@ -300,9 +300,7 @@ int main() {
           "'v2p2:llh' final-pick scorer accepted by the ES");
     check(violations.find("post_bkfit_track_scorer of region 1") != std::string::npos,
           "non-default post-backward-fit scorer refused");
-    // the final sort of either finder takes it, as in MkBuilder
-    check(buildConfigViolations(*esScorers, "cloneEngine").find("'v2p2:llh'") == std::string::npos,
-          "'v2p2:llh' final-pick scorer accepted with the clone engine");
+    // the final sort of the finder takes it, as in MkBuilder
     check(buildConfigViolations(*esScorers, "v2p2").find("'v2p2:llh'") == std::string::npos,
           "'v2p2:llh' final-pick scorer accepted with v2p2");
     check(violations.find("duplicate_cleaner_track_scorer") == std::string::npos,
@@ -317,14 +315,13 @@ int main() {
   }
 
   {
-    // building routines: the clone engine and MkFinderV2p2 are ported, the others are refused
-    check(buildConfigViolations(*es, "cloneEngine").find("buildingRoutine") == std::string::npos,
-          "buildingRoutine cloneEngine accepted");
+    // building routines: MkFinderV2p2 is ported, the others are refused
     check(buildConfigViolations(*es, "v2p2").find("buildingRoutine") == std::string::npos,
           "buildingRoutine v2p2 accepted");
-    check(
-        buildConfigViolations(*es, "standard").find("buildingRoutine must be cloneEngine or v2p2") != std::string::npos,
-        "buildingRoutine standard refused");
+    check(buildConfigViolations(*es, "cloneEngine").find("buildingRoutine must be v2p2") != std::string::npos,
+          "buildingRoutine cloneEngine refused");
+    check(buildConfigViolations(*es, "standard").find("buildingRoutine must be v2p2") != std::string::npos,
+          "buildingRoutine standard refused");
   }
   {
     // the v2p2 tunings (IterationConfig::m_v2p2), every member set away from its default

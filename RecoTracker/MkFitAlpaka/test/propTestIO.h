@@ -23,7 +23,7 @@ namespace mkfitdev::proptest {
     kUpdPlaneNoProp = 6,  // kalmanPropagateAndUpdatePlane     (finding flags, propToHit = false)
     kPropPlaneNoMat = 7,  // propagateHelixToPlaneMPlex        (backward_fit flags, no material on every track)
     kFitUpdFwd = 8,       // final_fit::propagate_update, forward pass (no sub-steps, no ms_ref_p)
-    // mini propagators (MiniPropagators.h) of selectHitIndicesV2: outPar = (x, y, z, px, py, pz), chi2 = dalpha
+    // mini propagators (MiniPropagators.h): outPar = (x, y, z, px, py, pz), chi2 = dalpha
     kMiniPlexR = 9,   // InitialStatePlex::propagate_to_r (the bin limits, barrel)
     kMiniPlexZ = 10,  // InitialStatePlex::propagate_to_z (the bin limits, endcap)
     kMiniR = 11,      // InitialState::propagate_to_r      (the per-hit preselection, barrel)

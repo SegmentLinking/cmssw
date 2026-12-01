@@ -1,8 +1,7 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_CandEngineTypes_h
 #define RecoTracker_MkFitAlpaka_interface_cands_CandEngineTypes_h
 
-// Clone-engine scratch and parameter types, rows per listed candidate. K2 stores the RAW WSR: the engine applies
-// find_tracks_handle_missed_layers itself (K3b, K4); CandHitChi2 holds the propPar elements isStripQCompatible reads.
+// Parameter and table types of the candidate chain and the v2p2 search plans.
 
 #include <cstdint>
 #include <vector>
@@ -12,46 +11,11 @@
 
 namespace mkfitdev {
 
-  // Layer-propagated state of a listed candidate (MkFinder m_Par[iP], m_Err[iP], m_Chg).
-  struct CandPropState {
-    float par[6];
-    float err[21];  // lower triangle, MatriplexSym / SMatrixSym66 order
-    int32_t charge;
-  };
-
-  // Selected hits of a listed candidate (m_XHitArr / m_XHitSize / m_XWsrResult).
-  struct CandSelHits {
-    int32_t hit[kMaxHitsPerCand];  // index within the layer's hit wrapper (= HoT index)
-    int8_t n;                      // m_XHitSize (<= 0: no hits)
-    int8_t wsr;                    // WithinSensitiveRegion (es/ESView.h), raw value from the hit selection
-    int8_t inGap;
-    int8_t pad;
-  };
-
-  struct CandHitChi2 {
-    float chi2;  // outChi2 (MkFitCore takes std::abs)
-    float px, py, pz;
-  };
-
-  GENERATE_SOA_LAYOUT(CandSelHitsSoALayout, SOA_COLUMN(CandPropState, prop), SOA_COLUMN(CandSelHits, sel))
-  GENERATE_SOA_LAYOUT(CandHitChi2SoALayout, SOA_COLUMN(CandHitChi2, c2))
-
-  using CandSelHitsSoA = CandSelHitsSoALayout<>;
-  using CandHitChi2SoA = CandHitChi2SoALayout<>;
-
-  ALPAKA_FN_HOST_ACC inline constexpr int selRow(int seed, int ic) { return seed * kMaxCandsPerSeed + ic; }
-  ALPAKA_FN_HOST_ACC inline constexpr int chi2Row(int seed, int ic, int ih) {
-    return (seed * kMaxCandsPerSeed + ic) * kMaxHitsPerCand + ih;
-  }
-
-  // Iteration parameters of the clone engine.
+  // Iteration parameters of the search.
   struct EngineIterParams {
     int maxCandsPerSeed;
     int maxHolesPerCand;
     int maxConsecHoles;
-    int maxClusterSize;
-    float chi2CutMin;
-    float pTCutOverlap;
     float minPtCut;
   };
 
@@ -88,11 +52,8 @@ namespace mkfitdev {
     const EngineLayerParams* layers;
   };
 
-  // TrackerInfo::EtaRegion: Reg_Barrel = 2
-  constexpr int kRegBarrel = 2;
-
-  // Backward-search gate (EventOfCombCandidates::passesBkwSearchGate, in the post-search filter), off if minPixelLayers
-  // <= 0: too few new pixel layers (one if |d0| < promptMaxD0) restores the pre-search candidate; bs = event beam spot.
+  // Backward-search gate of EventOfCombCandidates (post-filter), off if minPixelLayers <= 0; bsX/bsY = EventOfHits beam
+  // spot. Pixel layers required: 1 if |d0| < promptMaxD0, else minPixelLayers; a failing cand gets its pre-search one.
   struct BkwSearchGate {
     int minPixelLayers = 0;
     float promptMaxD0 = 0.f;
@@ -131,8 +92,8 @@ namespace mkfitdev {
     return plans;
   }
 
-  // Lock-step tables: layer[step * nRegions + region] = the region's plan layer step + 1 positions past its pickup
-  // (-1 past the plan end), prevLayer = the layer before it in the plan walk (prev_layer).
+  // layer[step * nRegions + region] = the region's plan layer step + 1 entries after its pickup in the walk direction,
+  // -1 past the plan end; prevLayer = the entry before it in the walk (prev_layer).
   struct EngineStepTablesHost {
     int nSteps = 0;
     int nRegions = 0;

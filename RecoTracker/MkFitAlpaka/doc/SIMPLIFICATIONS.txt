@@ -5,22 +5,16 @@ the other items are documented differences.
 Building
 - Hit masks (clustersToSkip) and the strip charge cut (passStripChargePCMfromTrack): the LST step has no mask and
   Phase-2 OT layers have no charge information.
-- Building routines other than cloneEngine and v2p2 (bestHit, standard), seed cleaning other than the LST step's,
+- Building routines other than v2p2 (cloneEngine, bestHit, standard), seed cleaning other than the LST step's,
   backwardFitInCMSSW.
 - Seed hit sorting, recheckOverlap and backward_drop_seed_hits (the removal of seed hits).
 - Hit selection V1 (useHitSelectionV2 false), a run without the backward search, backward_fit_to_pca, finding without
   propagation to the hit position, different minHitsQF for the two filters, maxCandsPerSeed above kMaxCandsPerSeed.
-- Filters, partitioners, scorers and duplicate cleaners other than the ones of the LST step's iteration config; the
-  final-pick scorer v2p2:llh is accepted with either building routine, as in MkBuilder.
+- Filters, partitioners, scorers and duplicate cleaners other than the ones of the LST step's iteration config.
 - Seed import order: MkFitCore ranks the seeds by their binnor key with a stable radix sort from 256 seeds on and with
   std::sort (not stable) below; the device order is (key, input row) always, so seeds with equal keys can be imported,
   and exported, in a different order in events with fewer than 256 seeds.
-- Debug instrumentation (dprintf, RNT dumps) and the values only it reads (the phi_c = PI - phi_c wrap and dphi of
-  selectHitIndicesV2).
-- Exact score ties among more than 16 options of one seed: the clone engine keeps equal scores in input order, which
-  is MkFitCore's std::sort order only up to 16 options (insertion sort); above that, introsort's order is not
-  reproduced. MkFitCore's input order is hit-slot major only within one Matriplex batch of candidates; when a seed's
-  candidates straddle a batch boundary, exact ties across the boundary can also be ordered differently.
+- Debug instrumentation (dprintf, RNT dumps) and the values only it reads.
 - v2p2 (MkFinderV2p2): paired plan entries (LayerControl::m_layer_sec, the two-layer MkRZLimits setup) are refused at
   ES fill; CMSSW's IterationConfig never sets them. The knobs sister_hole_drop (constexpr-off) and early_select (on;
   it only frees arena nodes sooner and changes no result), MKFIT_TRACE and the stop reason of a TrackCand (trace only)

@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_src_alpaka_select_MiniPropagators_h
 #define RecoTracker_MkFitAlpaka_src_alpaka_select_MiniPropagators_h
 
-// Portable transliteration of MkFitCore/src/MiniPropagators.{h,cc} for selectHitIndicesV2 and MkFinderV2p2: only the
-// algorithms the finders reach (to_r / to_z PA_Exact, to_plane PA_Line); the Plex flavour is per slot, so any N.
+// Portable transliteration of MkFitCore's MiniPropagators, only what MkFinderV2p2 reaches (to_r / to_z PA_Exact,
+// to_plane PA_Line); the Plex flavour is element-wise, so any N gives the same arithmetic per slot.
 
 #include <cmath>
 

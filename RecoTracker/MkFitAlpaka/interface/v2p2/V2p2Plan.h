@@ -1,8 +1,9 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_v2p2_V2p2Plan_h
 #define RecoTracker_MkFitAlpaka_interface_v2p2_V2p2Plan_h
 
-// The layer plans of findTracksStandardv2p2 with regions in lock step (host tables), as makeEngineStepTables with one
-// step more: prevLayer[s] is the entry whose end_layer() awakens seeds before step s; the last step only awakens.
+// findTracksStandardv2p2's plans, regions in lock step (pickup P, direction w): at s * nRegions + r, layer / planIndex
+// = plan[P + w * (s + 1)] / P + w * (s + 1), prevLayer = plan[P + w * s] (its end_layer() awakens), -1 past the end.
+// One step more than makeEngineStepTables: the last step of every region only awakens (end_layer of the last entry).
 
 #include <cstdint>
 #include <vector>

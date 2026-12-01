@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_alpaka_CandsEngine_h
 #define RecoTracker_MkFitAlpaka_interface_cands_alpaka_CandsEngine_h
 
-// Host entry points of the clone engine (kernels in src/alpaka/engine/EngineKernels.h, compiled in Cands.dev.cc);
-// engineRunChainAsync runs the whole iteration chain on one set of seed rows, with the engine's or supplied searches.
+// Host entry points of the candidate chain, the searches supplied by the caller (EngineSearchFn); kernels in
+// src/alpaka/engine/EngineKernels.h, all launched from src/alpaka/Cands.dev.cc. endBkwSearch is a host flag only.
 
 #include <functional>
 #include <memory>
@@ -12,7 +12,6 @@
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/CandEngineTypes.h"
-#include "RecoTracker/MkFitAlpaka/interface/cands/CandSelection.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/alpaka/CandsDeviceCollection.h"
 #include "RecoTracker/MkFitAlpaka/interface/es/ESConfig.h"
 #include "RecoTracker/MkFitAlpaka/interface/es/MaterialView.h"
@@ -20,33 +19,19 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
-  // Per-step scratch of the clone engine (K1 resets it at every step).
-  struct EngineStepScratch {
-    EngineStepScratch(Queue& queue, int maxSeeds);
-    CandOptionsDeviceCollection opts;
-    CandExtrasDeviceCollection extras;
-    CandUpdatesDeviceCollection upds;
-    CandSelHitsDeviceCollection sel;
-    CandHitChi2DeviceCollection c2;
-  };
-
-  // Device storage of the clone engine for up to maxSeeds seeds, with the HoT pool of hotPool (CandsSoA.h).
+  // Device candidate storage for up to maxSeeds seeds, with the HoT pool of hotPool (CandsSoA.h).
   struct EngineBuffers {
     EngineBuffers(Queue& queue, int maxSeeds, ::mkfitdev::HotPoolLayout const& hotPool);
-    // Candidate books only, without the clone engine's per-step scratch (step == nullptr): the v2p2 search.
-    struct NoStepScratch {};
-    EngineBuffers(Queue& queue, int maxSeeds, ::mkfitdev::HotPoolLayout const& hotPool, NoStepScratch);
     int maxSeeds;
     ::mkfitdev::HotPoolLayout hotPool;
     SeedCandsDeviceCollection seeds;
     CandSlotsDeviceCollection slots;
     CandHotsDeviceCollection hots;
-    std::unique_ptr<EngineStepScratch> step;
     // Device count of the seed rows in use: kernels launched with a capacity-sized grid
     // process rows [0, *nRowsDev). nullptr: the host count passed to each call.
     const int32_t* nRowsDev = nullptr;
     // CPU backends: the rows the pre-filter kept, then -1 (rowList; nullptr before it), read by the kernels that batch
-    // several seeds (K3a, K5, the backward fit), so that a batch holds the seeds MkFitCore batches.
+    // several seeds (the backward fit), so that a batch holds the seeds MkFitCore batches.
     std::optional<cms::alpakatools::device_buffer<Device, int32_t[]>> keptRows;
     const int32_t* rowList = nullptr;
   };
@@ -60,63 +45,21 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     const int16_t* prevLayerAt(int step) const { return prevLayer.data() + step * nRegions; }
   };
 
-  // Propagation flags of the search: PropagationConfig finding_inter/intra_layer_pflags as the ES carries them, the
-  // device material map and finding_requires_propagation_to_hit_pos (made into prop::PropagationFlags in Cands.dev.cc).
+  // Propagation flags of the search: PropagationConfig finding_inter/intra_layer_pflags as the ES carries them and the
+  // device material map.
   struct EnginePropConfig {
     ::mkfitdev::PropFlags interLayer;
     ::mkfitdev::PropFlags intraLayer;
     ::mkfitdev::MaterialView material;
-    bool propToHit;
   };
-
-  // K1 for one step.
-  void engineActivate(Queue& queue,
-                      EngineBuffers& bufs,
-                      const int16_t* dStepLayer,
-                      const int16_t* dStepPrevLayer,
-                      bool fwdSearch,
-                      float minPtCut,
-                      int nSeeds);
-
-  // K3a, K3b, K4, K5 for one step (after K2 filled bufs.step->sel).
-  void engineStep(Queue& queue,
-                  EngineBuffers& bufs,
-                  const ::mkfitdev::EngineHitInputs& in,
-                  const EnginePropConfig& pc,
-                  const ::mkfitdev::EngineIterParams& ip,
-                  int nSeeds);
-
-  // K6: the final sorting per seed of the regions the search runs on: addPreBkwSearchHoles (backward search only), then
-  // mergeCandsAndBestShortOne(update_score = true, sort = true).
-  void engineMerge(Queue& queue,
-                   EngineBuffers& bufs,
-                   const ::mkfitdev::EngineRegionPlans& plans,
-                   int maxCandsPerSeed,
-                   bool fwdSearch,
-                   int nSeeds);
 
   // MkBuilder::skipBkwSearchRegion for every region of the backward search without a plan (nothing to launch when every
   // region has one): addPreBkwSearchHoles for its seeds.
   void engineSkipBkwSearchRegions(
       Queue& queue, EngineBuffers& bufs, const ::mkfitdev::EngineRegionPlans& plans, int nRegions, int nSeeds);
 
-  // K2 callback: fills bufs.step->sel for the cands listed by K1 at the given step.
-  // nSeeds = seed rows of bufs in this search.
-  using EngineSelectFn = std::function<void(Queue&, EngineBuffers&, int step, int nSeeds)>;
-
-  // The plan loop (find_tracks_in_layers for all regions in lock step) + K6.
-  void engineSearch(Queue& queue,
-                    EngineBuffers& bufs,
-                    const EngineStepTablesDevice& tables,
-                    bool fwdSearch,
-                    const EngineSelectFn& select,
-                    const ::mkfitdev::EngineHitInputs& in,
-                    const EnginePropConfig& pc,
-                    const ::mkfitdev::EngineIterParams& ip,
-                    int nSeeds);
-
-  // filter_comb_cands (attempt_all_cands) in place, no host sync: a failing seed's row is left without candidates,
-  // which later kernels and the export skip (survivors keep their order); bkwRep's repack and gate run once per seed.
+  // filter_comb_cands (attempt_all_cands) in place, sync-free: a failing seed's row is left without candidates
+  // (Finished) and skipped downstream. With bkwRep, the repack and the gate run at most once per seed.
   void engineFilterAsync(Queue& queue,
                          EngineBuffers& bufs,
                          bool bkwRep,
@@ -136,31 +79,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
   // Backward-fit hook. Identity when empty.
   using EngineBackwardFitFn = std::function<void(Queue&, EngineBuffers&, int nSeeds)>;
 
-  // A whole search of run_OneIteration (FindTracks for one direction with its final sorting) on the seed rows
-  // [0, *bufs.nRowsDev): engineSearch for the clone engine, v2p2Search for MkFinderV2p2.
+  // A whole search of run_OneIteration (the builder's FindTracks for one direction, its final sorting included), on
+  // the seed rows [0, *bufs.nRowsDev) of bufs: v2p2Search (interface/v2p2/alpaka/V2p2Search.h).
   using EngineSearchFn = std::function<void(Queue&, EngineBuffers&, bool fwdSearch, int capacity)>;
 
-  // Sync-free chain, result in place in bufs (failed seeds left without candidates); nRowsDev = device seed-row count,
-  // capacity = rows of bufs, minHitsQFPre/Post from params / backward_params. The post-filter is the only repack.
-  void engineRunChainAsync(Queue& queue,
-                           EngineBuffers& bufs,
-                           const EngineStepTablesDevice& fwdTables,
-                           const EngineStepTablesDevice& bkwTables,
-                           const EngineSelectFn& selectFwd,
-                           const EngineSelectFn& selectBkw,
-                           const EngineBackwardFitFn& backwardFit,
-                           const ::mkfitdev::EngineHitInputs& inFwd,
-                           const ::mkfitdev::EngineHitInputs& inBkw,
-                           const EnginePropConfig& pc,
-                           const ::mkfitdev::EngineIterParams& ipFwd,
-                           const ::mkfitdev::EngineIterParams& ipBkw,
-                           int minHitsQFPre,
-                           int minHitsQFPost,
-                           int capacity,
-                           const ::mkfitdev::BkwSearchGate& gate = ::mkfitdev::BkwSearchGate{});
-
-  // The same chain with the searches supplied (searchFwd / searchBkw run the forward and the backward search, final
-  // sorting included); the clone-engine overload above is this one with engineSearch and its K2 selects.
+  // The whole chain without host synchronization, in place on the rows [0, *bufs.nRowsDev) (failed seeds left without
+  // candidates); minHitsQFPre / Post = params / backward_params minHitsQF. The post-filter is the only repack.
   void engineRunChainAsync(Queue& queue,
                            EngineBuffers& bufs,
                            const EngineSearchFn& searchFwd,

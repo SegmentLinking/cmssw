@@ -222,13 +222,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
         sc[p].pickupLayer() = nh > 0 ? seeds[i].hits().hot[nh - 1].layer : -1;  // seed.getLastHitLyr()
         sc[p].layer() = -1;
         sc[p].region() = reg;
-        sc[p].activeMask() = 0;
-        sc[p].nActive() = 0;
         sc[p].seedOriginIdx() = seeds[i].cleanIdx();
         sc[p].nHots() = 0;
         sc[p].hotExt() = -1;
-        sc[p].nExtras() = 0;
-        sc[p].nUpdates() = 0;
         CandBook bs{};
         bs.score = scoreWorstPossible();  // CombCandidate::reset: m_best_short_cand.setScore(worst)
         bs.lastHitIdx = -1;

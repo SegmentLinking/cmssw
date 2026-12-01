@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_cands_EngineFromES_h
 #define RecoTracker_MkFitAlpaka_interface_cands_EngineFromES_h
 
-// Host helpers that build the clone engine's tables from the ES product (layer plans, iteration parameters, per-layer
-// and module-plane tables; module row = layers[l].module_begin + the hit's detIDinLayer, as ESView).
+// Host builders of the search tables from the ES product; EngineModule row = layers[l].module_begin + the hit's
+// detIDinLayer, as in ESView.
 
 #include <vector>
 
@@ -35,9 +35,6 @@ namespace mkfitdev {
     params.maxCandsPerSeed = ip.maxCandsPerSeed;
     params.maxHolesPerCand = ip.maxHolesPerCand;
     params.maxConsecHoles = ip.maxConsecHoles;
-    params.maxClusterSize = int(ip.maxClusterSize);
-    params.chi2CutMin = ip.chi2Cut_min;
-    params.pTCutOverlap = ip.pTCutOverlap;
     params.minPtCut = ip.minPtCut;
     return params;
   }
