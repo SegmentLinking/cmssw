@@ -1,5 +1,5 @@
-# Phase-2 HLT: the mkFit chain of the LST initial step on the device (procModifiers trackingMkFitFit,trackingMkFitAlpaka
-# or this customisation on top of trackingMkFitFit); the menu's module labels are kept, so downstream InputTags resolve.
+# Phase-2 HLT: the LST initial step's mkFit chain on the device with Alpaka, menu labels kept. On with --procModifiers
+# trackingMkFitFit,trackingMkFitAlpaka, or as this --customise with trackingMkFitFit.
 import FWCore.ParameterSet.Config as cms
 from HeterogeneousCore.AlpakaCore.functions import makeSerialClone
 
@@ -18,6 +18,14 @@ OT_HITS = 'hltMkFitSiPhase2Hits'
 OT_DEVICE = 'hltMkFitAlpakaOTRecHits'
 OT_CLUSTERS = 'hltSiPhase2Clusters'
 OT_RECHITS = 'hltSiPhase2RecHits'
+CA_OT = 'hltPhase2OtRecHitsSoA'
+PIXEL_TRACKS_CA = 'hltPhase2PixelTracksSoA'
+PIXEL_SEEDS = 'hltInitialStepSeeds'
+LST_INPUT = 'hltInputLST'
+LST_INPUT_DEVICE = 'hltInputLSTDevice'
+LST_SEEDS = 'hltInitialStepTrajectorySeedsLST'
+MKFIT_SEEDS = 'hltInitialStepMkFitSeeds'
+OUTCONV_STATES = 'hltInitialStepOutConvStates'
 SERIAL = 'SerialSync'
 
 # PixelCPEGeneric settings the device CPE implements (interface/fit/CpeGeneric.h; the phase-2 values of
@@ -45,9 +53,15 @@ _BUILDING_ROUTINES = ('cloneEngine', 'v2p2')
 # plugins that read the hit labels only as MkFitClusterIndexToHit
 _INDEX_ONLY_READERS = ('MkFitOutputConverter', 'MkFitOutputTrackConverter', 'MkFitAlpakaBuildProducer@alpaka',
                        'MkFitAlpakaFitDeviceProducer@alpaka')
+# readers of the OT hit map that use only its size, never the hits
+_HIT_MAP_SIZE_READERS = ('MkFitAlpakaBuildProducer@alpaka', 'MkFitAlpakaFitDeviceProducer@alpaka')
 # device products deleted early (RecoTracker/Configuration customiseEarlyDeleteForMkFit): label -> the readers allowed
-_EARLY_DELETE_READERS = {EOH: (BUILD_DEVICE, FIT_DEVICE), OT_DEVICE: (EOH,),
+_EARLY_DELETE_READERS = {EOH: (BUILD_DEVICE, FIT_DEVICE, LST_INPUT_DEVICE, MKFIT_SEEDS),
+                         OT_DEVICE: (EOH, LST_INPUT_DEVICE),
                          BUILD_DEVICE: (FIT_DEVICE, BUILD + 'StatusCheck')}
+# parameters that read the CA OT hits and their hitModuleStart (Phase2OTRecHitsSoAConverter, then the device OT rechit
+# producer's instance 'ca')
+_CA_OT_READER_PARAMETERS = ('trackerRecHitsSoA', 'outerTrackerRecHitSoAConverterSrc')
 
 
 def _modules(process):
@@ -370,17 +384,22 @@ def _pixelIndexFromEventOfHits(process):
 
 def _earlyDelete(process):
     """The device EventOfHits, OT rechit SoA and building TrackSoA are deleted early (customiseEarlyDeleteForMkFit).
-    Their last readers (the fit, the EventOfHits) make the allocation queue (the producer's 'queue' product) wait for
-    their reads."""
+    Their last readers (the fit, the EventOfHits, the LST input) make the allocation queue (the producer's 'queue'
+    product) wait for their reads."""
     getattr(process, FIT_DEVICE).eventOfHitsQueue = cms.InputTag(EOH, 'queue')
     getattr(process, FIT_DEVICE).tracksQueue = cms.InputTag(BUILD_DEVICE, 'queue')
     getattr(process, EOH).otSoAQueue = cms.InputTag(OT_DEVICE, 'queue')
     # made on demand once the seeds exist (unscheduled), as is the OT SoA it reads: both then live only while mkFit runs
+    # (the SerialSync clones; the device chain reads both before LST, _lstInputDevice)
     eoh = getattr(process, EOH)
     eoh.seeds = getattr(process, BUILD_DEVICE).seeds
     getattr(process, OT_DEVICE).seeds = eoh.seeds
     _removeFromDirectSequences(process, eoh)
     process.hltMkFitAlpakaTask.add(eoh)
+
+
+def _checkEarlyDeleteReaders(process):
+    """The early-deleted device products have no readers beyond the ones that order their release."""
     for label, readers in _EARLY_DELETE_READERS.items():
         tags = {}
         for reader, module in _modules(process):
@@ -433,6 +452,216 @@ def _serialSyncClones(process):
             topDirName='HLT/HeterogeneousComparisons/initialStepTracks')
         process.HLTDQMTrackReconstruction += process.hltInitialStepTracksTrackToTrackSerialSync
 
+def _onDemand(process, module):
+    """A menu module the device chain replaces: out of the sequences, in the device task, so that it runs only if a
+    remaining reader (validation) asks for it."""
+    _removeFromDirectSequences(process, module)
+    process.hltMkFitAlpakaTask.add(module)
+
+
+def _otRecHitsForCAAndLST(process):
+    """The device OT rechits also feed the CA OT layers (in place of Phase2OTRecHitsSoAConverter) and the LST input;
+    the legacy OT rechit producer leaves the menu and its readers make their few OT hits on demand from the clusters."""
+    ca = getattr(process, CA_OT)
+    if not ca.type_().startswith('Phase2OTRecHitsSoAConverter'):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: %s is %s, expected Phase2OTRecHitsSoAConverter'
+                           % (CA_OT, ca.type_()))
+    ot = getattr(process, OT_DEVICE)
+    ot.produceCAHits = cms.bool(True)
+    ot.beamSpot = ca.beamSpot
+    ot.pixelRecHitSoASource = ca.pixelRecHitSoASource
+    # read before LST (the LST input): no scheduling on the mkFit seeds
+    ot.seeds = cms.InputTag('')
+    for label, module in process.producers_().items():
+        for name in _CA_OT_READER_PARAMETERS:
+            if hasattr(module, name) and getattr(module, name).getModuleLabel() == CA_OT:
+                setattr(module, name, cms.InputTag(OT_DEVICE, 'ca'))
+    for seq in process.sequences_().values():
+        seq.remove(ca)
+    for task in process.tasks_().values():
+        task.remove(ca)
+    delattr(process, CA_OT)
+    cpe = getattr(process, OT_RECHITS).Phase2StripCPE
+    setattr(process, OT_HITS, cms.EDProducer('MkFitAlpakaPhase2ClusterIndexToHit',
+                                             sizeFromClusters=cms.InputTag(OT_CLUSTERS)))
+    # the OT hit map is now a size-only map: every reader that dereferences it makes its OT hits on demand (the
+    # SerialSync clones included)
+    for where in _consumers(process, OT_HITS, skip=(OT_HITS,)):
+        module = getattr(process, where.split('.')[0])
+        if module.type_() == 'MkFitAlpakaOutputTrackConverter':
+            module.otClustersOnDemand = cms.InputTag(OT_CLUSTERS)
+            module.Phase2StripCPE = cpe
+        elif module.type_() not in _HIT_MAP_SIZE_READERS and _inSequenceOrTask(process, where.split('.')[0]):
+            raise RuntimeError('customizeHLTforMkFitAlpaka: %s reads the OT hits of %s and cannot make them on demand'
+                               % (where, OT_HITS))
+    for label, module in process.producers_().items():
+        if module.type_() == 'PixelTrackProducerFromSoAAlpaka' and module.useOTExtension.value() \
+                and module.outerTrackerRecHitSrc.getModuleLabel() == OT_RECHITS:
+            module.otClustersOnDemand = cms.InputTag(OT_CLUSTERS)
+            module.Phase2StripCPE = cpe
+            module.outerTrackerRecHitSrc = cms.InputTag('')
+
+
+def _creatorSettings(process, pset, what):
+    """The settings of a host seed creator that the device creator fit takes: its SeedCreatorPSet's MinOneOverPtError and
+    OriginTransverseErrorMultiplier, and the MaxDPhi of its propagator."""
+    if hasattr(pset, 'refToPSet_'):
+        pset = getattr(process, pset.refToPSet_.value())
+    if (pset.ComponentName.value() != 'SeedFromConsecutiveHitsCreator' or pset.forceKinematicWithRegionDirection.value()
+            or pset.magneticField.value() != ''):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: seed creator of %s not supported' % what)
+    props = [es for es in process.es_producers_().values() if es.type_() == 'PropagatorWithMaterialESProducer'
+             and es.ComponentName.value() == pset.propagator.value()]
+    if len(props) != 1:
+        raise RuntimeError('customizeHLTforMkFitAlpaka: propagator %s of %s not found' % (pset.propagator.value(), what))
+    # the device fit propagates along the momentum with mkFit's helix, field and material (doc/DEVIATIONS.txt)
+    prop = props[0]
+    if (prop.useRungeKutta.value() or prop.PropagationDirection.value() != 'alongMomentum'
+            or prop.SimpleMagneticField.value() != '' or prop.ptMin.value() > 0):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: propagator %s of %s not supported'
+                           % (prop.ComponentName.value(), what))
+    return dict(seedCreatorMinOneOverPtError=cms.double(pset.MinOneOverPtError.value()),
+                seedCreatorOriginTransverseErrorMultiplier=cms.double(pset.OriginTransverseErrorMultiplier.value()),
+                seedPropagatorMaxDPhi=cms.double(props[0].MaxDPhi.value()))
+
+
+def _pixelSeedsUseAllHits(process):
+    """Whether the host pixel seeds are made from all the hits of a pixel track, as the device LST input fits them:
+    removeOTRechits keeps the pixel hits and the P-sensor hits of the TOB PS modules, i.e. all the hits of tracks that
+    do not expand vector hits (includeFourthHit is then ignored); without it includeFourthHit decides."""
+    seeds = getattr(process, PIXEL_SEEDS)
+    expandVectorHits = getattr(process.hltPhase2PixelTracks, 'expandVectorHits', cms.bool(False)).value()
+    if seeds.removeOTRechits.value():
+        return not expandVectorHits
+    return seeds.includeFourthHit.value()
+
+
+def _lstInputDevice(process):
+    """hltInputLSTDevice replaces hltInputLST and the host pixel seeds: the pLS parameters from the device fit of the
+    pixel-track hits (the host seed creator's structure, then the beam-line PCA), the OT rows from the device OT
+    rechits; the build module takes the pixel seed states from the device."""
+    seeds = getattr(process, PIXEL_SEEDS)
+    allHits = _pixelSeedsUseAllHits(process)
+    tracks = process.hltPhase2PixelTracks
+    menuInput = getattr(process, LST_INPUT)
+    pixelSeeds = [tag.value() if isinstance(tag, cms.InputTag) else str(tag) for tag in menuInput.pixelSeeds]
+    if (not tracks.useOTExtension.value() or tracks.minQuality.value() != 'tight'
+            or pixelSeeds != [PIXEL_SEEDS]):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: hltPhase2PixelTracks (useOTExtension, minQuality tight) or %s '
+                           '(pixelSeeds = %s) not supported' % (LST_INPUT, PIXEL_SEEDS))
+    if (seeds.type_() != 'SeedGeneratorFromProtoTracksEDProducer' or seeds.useProtoTrackKinematics.value()
+            or not allHits or seeds.produceComplement.value() or seeds.usePV.value()
+            or seeds.InputVertexCollection.value() not in ('', '""') or not seeds.useEventsWithNoVertex.value()
+            or seeds.InputCollection.value() != 'hltPhase2PixelTracks'):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: %s configuration not supported' % PIXEL_SEEDS)
+    ca = getattr(process, PIXEL_TRACKS_CA)
+    if not ca.type_().startswith('CAHitNtupletAlpaka'):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: %s is not the pixel-track CA' % PIXEL_TRACKS_CA)
+    eoh = getattr(process, EOH)
+    dev = cms.EDProducer('MkFitAlpakaLstInputProducer@alpaka',
+                         ptCut=menuInput.ptCut,
+                         otSoA=cms.InputTag(OT_DEVICE),
+                         otSoAQueue=cms.InputTag(OT_DEVICE, 'queue'),
+                         otClusters=cms.InputTag(OT_CLUSTERS),
+                         pixelRecHits=tracks.pixelRecHitLegacySrc,
+                         otRecHitsSoA=cms.InputTag(OT_DEVICE, 'ca'),
+                         pixelTracks=cms.InputTag('hltPhase2PixelTracks'),
+                         pixelTracksSoA=process.hltPhase2PixelTracks.trackSrc,
+                         beamSpot=menuInput.beamSpot,
+                         eventOfHits=cms.InputTag(EOH),
+                         pixelSrcRows=cms.InputTag(EOH, 'pixelSrcRows'),
+                         esData=cms.ESInputTag('', ES_LABEL),
+                         otCAKeyStart=cms.InputTag(OT_DEVICE, 'caKeyStart'),
+                         **_creatorSettings(process, seeds.SeedCreatorPSet, PIXEL_SEEDS))
+    setattr(process, LST_INPUT_DEVICE, dev)
+    eoh.producePixelSrcRows = cms.bool(True)
+    # read before LST: no scheduling on the mkFit seeds
+    eoh.seeds = cms.InputTag('')
+    seq = process.HLTInitialStepSequence
+    seq.insert(seq.index(menuInput), dev)
+    _onDemand(process, menuInput)
+    _onDemand(process, seeds)
+    process.hltLST.lstInput = LST_INPUT_DEVICE
+    getattr(process, BUILD_DEVICE).pixelSeedStates = cms.InputTag(LST_INPUT_DEVICE, 'pixelSeedStates')
+
+
+def _seedHandoff(process):
+    """The mkFit seeds are made on the device from the LST track candidates and the pixel seed hit lists (they replace
+    LSTOutputConverter + MkFitSeedConverter, no host copy of the candidates); the TrajectorySeed collection leaves the
+    sequences (on demand only, not valid with the device LST input: doc/DEVIATIONS.txt)."""
+    lstSeeds = getattr(process, LST_SEEDS)
+    mkSeeds = getattr(process, MKFIT_SEEDS)
+    if lstSeeds.type_() != 'LSTOutputConverter' or mkSeeds.type_() != 'MkFitSeedConverter':
+        raise RuntimeError('customizeHLTforMkFitAlpaka: expected LSTOutputConverter / MkFitSeedConverter, found %s / %s'
+                           % (lstSeeds.type_(), mkSeeds.type_()))
+    if mkSeeds.seeds.getModuleLabel() != LST_SEEDS:
+        raise RuntimeError('customizeHLTforMkFitAlpaka: %s reads %s' % (MKFIT_SEEDS, mkSeeds.seeds.getModuleLabel()))
+    if lstSeeds.produceTrackCandidates.value():
+        raise RuntimeError('customizeHLTforMkFitAlpaka: %s produces track candidates' % LST_SEEDS)
+    # the hand-off makes the seeds of every candidate type, as these settings do
+    if not (lstSeeds.includeT5s.value() and lstSeeds.includeNonpLSTSs.value() and lstSeeds.produceSeeds.value()):
+        raise RuntimeError('customizeHLTforMkFitAlpaka: %s needs includeT5s, includeNonpLSTSs and produceSeeds'
+                           % LST_SEEDS)
+    build = getattr(process, BUILD_DEVICE)
+    handoff = cms.EDProducer('MkFitAlpakaSeedHandoff@alpaka',
+                             lstOutput=lstSeeds.lstOutput,
+                             pixelSeedStates=build.pixelSeedStates,
+                             eventOfHits=build.eventOfHits,
+                             pixelTracks=cms.InputTag('hltPhase2PixelTracks'),
+                             otClusters=cms.InputTag(OT_CLUSTERS),
+                             Phase2StripCPE=getattr(process, OT_RECHITS).Phase2StripCPE,
+                             includeFourthHit=cms.bool(_pixelSeedsUseAllHits(process)),
+                             dropOTHitsPurePLS=lstSeeds.dropOTHitsPurePLS,
+                             maxITHitsToDropOTHitsPurePLS=lstSeeds.maxITHitsToDropOTHitsPurePLS,
+                             SeedCreatorPSet=lstSeeds.SeedCreatorPSet.clone())
+    setattr(process, MKFIT_SEEDS, handoff)
+    for name, value in _creatorSettings(process, lstSeeds.SeedCreatorPSet, LST_SEEDS).items():
+        setattr(build, name, value)
+    build.deviceSeeds = cms.InputTag(MKFIT_SEEDS)
+    build.pixelTrackOfSeed = cms.InputTag(MKFIT_SEEDS, 'pixelTrackOfSeed')
+    # the status counters of the LST input and the hand-off reach the build module's status check
+    build.statusInputs = cms.VInputTag(cms.InputTag(LST_INPUT_DEVICE, 'status'), cms.InputTag(MKFIT_SEEDS, 'status'))
+    conv = process.hltInitialStepTracks
+    conv.seeds = cms.InputTag('')
+    conv.seedCount = cms.InputTag(MKFIT_SEEDS, 'pixelTrackOfSeed')
+    # the TrajectorySeed collection leaves the menu; validation readers of it make it on demand
+    _onDemand(process, lstSeeds)
+
+
+def _pcaDevice(process):
+    """The converter's state at the beam-line PCA from the device (closed-form field volume); rows the device cannot
+    do fall back to TSCBLBuilderNoMaterial on the host."""
+    conv = process.hltInitialStepTracks
+    setattr(process, OUTCONV_STATES, cms.EDProducer('MkFitAlpakaOutConvStateProducer@alpaka',
+                                                    tracks=cms.InputTag(FIT_DEVICE), beamSpot=conv.beamSpot))
+    process.hltMkFitAlpakaTask.add(getattr(process, OUTCONV_STATES))
+    conv.pcaStates = cms.InputTag(OUTCONV_STATES)
+
+
+def _legacyOTRecHitsOnDemand(process):
+    """The legacy OT rechit producer leaves the sequences; no scheduled reader may remain except the SerialSync
+    (validation) ones, for which it runs on demand."""
+    legacy = getattr(process, OT_RECHITS)
+    readers = sorted(set(where.split('.')[0] for where in _consumers(process, OT_RECHITS, skip=(OT_RECHITS,))))
+    holders = list(process.sequences_().values()) + list(process.paths_().values()) + list(process.endpaths_().values())
+    # moduleNames() includes the associated tasks: the modules in the device task run on demand only
+    onDemand = process.hltMkFitAlpakaTask.moduleNames()
+    production = [label for label in readers if not label.endswith(SERIAL) and label not in onDemand
+                  and any(label in holder.moduleNames() for holder in holders)]
+    if production:
+        raise RuntimeError('customizeHLTforMkFitAlpaka: readers of %s left: %s' % (OT_RECHITS, production))
+    _onDemand(process, legacy)
+
+
+def _endToEnd(process):
+    """From the LST output to the fitted tracks on the device: OT rechits for the CA and LST, the device LST input,
+    the seed hand-off with the device seed fit, the beam-line PCA on the device."""
+    _otRecHitsForCAAndLST(process)
+    _lstInputDevice(process)
+    _seedHandoff(process)
+    _pcaDevice(process)
+    _legacyOTRecHitsOnDemand(process)
+
 
 def customizeHLTforMkFitAlpaka(process):
     """The mkFit chain of the LST initial step on the device (needs --procModifiers trackingMkFitFit)."""
@@ -447,5 +676,7 @@ def customizeHLTforMkFitAlpaka(process):
     _pixelIndexFromEventOfHits(process)
     _earlyDelete(process)
     _serialSyncClones(process)
+    _endToEnd(process)
+    _checkEarlyDeleteReaders(process)
     return process
 
