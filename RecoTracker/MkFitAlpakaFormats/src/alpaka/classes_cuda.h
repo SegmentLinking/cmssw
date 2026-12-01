@@ -4,6 +4,7 @@
 #include "DataFormats/Common/interface/DeviceProduct.h"
 #include "DataFormats/Common/interface/Wrapper.h"
 #include "RecoTracker/MkFitAlpaka/interface/alpaka/EventOfHitsProduct.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/OutConvProduct.h"
 #include "RecoTracker/MkFitAlpaka/interface/alpaka/StatusProduct.h"
 #include "RecoTracker/MkFitAlpaka/interface/alpaka/TrackProduct.h"
 #include "RecoTracker/MkFitAlpaka/interface/othits/alpaka/OTRecHitDeviceCollection.h"

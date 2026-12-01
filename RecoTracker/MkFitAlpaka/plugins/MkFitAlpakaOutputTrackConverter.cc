@@ -8,6 +8,9 @@
 //   - the on-track rec hits are referenced while the track is built and cloned once, into the output collection;
 //   - the hits are put in the order of the final fit (R^2 + (z - z0)^2 of the hit positions, then the HitOnTrack
 //     position), with the keys computed once per hit.
+// Options of the end-to-end device chain: the state at the beam line from the device (pcaStates, the host
+// TSCBLBuilderNoMaterial for the rows the device does not compute), the OT hits made on demand from their clusters
+// (otClustersOnDemand), and no TrajectorySeed collection (seeds empty: seedRef null, SeedStopInfo sized by seedCount).
 // Supported: Phase-2 geometry, no per-hit states (trajectoryInEvent is refused).
 
 #include <algorithm>
@@ -16,6 +19,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "DataFormats/BeamSpot/interface/BeamSpot.h"
@@ -40,16 +44,21 @@
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
 #include "FWCore/Utilities/interface/isFinite.h"
 #include "Geometry/CommonTopologies/interface/GeomDet.h"
+#include "Geometry/Records/interface/TrackerDigiGeometryRecord.h"
 #include "Geometry/Records/interface/TrackerTopologyRcd.h"
 #include "MagneticField/Engine/interface/MagneticField.h"
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
+#include "RecoLocalTracker/Phase2TrackerRecHits/interface/Phase2TrackerRecHitOnDemand.h"
+#include "RecoLocalTracker/Records/interface/TkPhase2OTCPERecord.h"
 #include "RecoTracker/MeasurementDet/interface/MeasurementTrackerEvent.h"
 #include "RecoTracker/MkFit/interface/MkFitClusterIndexToHit.h"
 #include "RecoTracker/MkFit/interface/MkFitGeometry.h"
 #include "RecoTracker/MkFitCore/interface/Track.h"
+#include "RecoTracker/MkFitAlpaka/interface/OutConvProduct.h"
 #include "RecoTracker/MkFitAlpaka/interface/StatusProduct.h"
 #include "RecoTracker/MkFitAlpaka/interface/StatusReport.h"
 #include "RecoTracker/MkFitAlpaka/interface/TrackProduct.h"
+#include "RecoTracker/MkFitAlpaka/interface/math/PcaToBeamLine.h"
 #include "RecoTracker/MkFitCore/interface/TrackerInfo.h"
 #include "RecoTracker/Record/interface/NavigationSchoolRecord.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
@@ -107,7 +116,13 @@ private:
   std::string statusLabel_;
   const edm::EDGetTokenT<MkFitClusterIndexToHit> pixelClusterIndexToHitToken_;
   const edm::EDGetTokenT<MkFitClusterIndexToHit> stripClusterIndexToHitToken_;
-  const edm::EDGetTokenT<edm::View<TrajectorySeed>> seedToken_;
+  edm::EDGetTokenT<edm::View<TrajectorySeed>> seedToken_;
+  edm::EDGetTokenT<std::vector<int>> seedCountToken_;  // seeds empty: one entry per seed (pixelTrackOfSeed)
+  edm::EDGetTokenT<::mkfitdev::OutConvHostCollection> pcaToken_;
+  // otClustersOnDemand set = OT hits made on demand (mkFitStripHits may then be a size-only map)
+  edm::EDGetTokenT<Phase2TrackerCluster1DCollectionNew> otClustersToken_;
+  edm::ESGetToken<TrackerGeometry, TrackerDigiGeometryRecord> otGeomToken_;
+  edm::ESGetToken<ClusterParameterEstimator<Phase2TrackerCluster1D>, TkPhase2OTCPERecord> otCpeToken_;
   const edm::EDGetTokenT<MeasurementTrackerEvent> measurementTrackerEventToken_;
   const edm::EDGetTokenT<reco::BeamSpot> bsToken_;
   const edm::ESGetToken<Propagator, TrackingComponentsRecord> propagatorAlongToken_;
@@ -134,7 +149,6 @@ MkFitAlpakaOutputTrackConverter::MkFitAlpakaOutputTrackConverter(edm::ParameterS
     : tracksToken_{consumes(iConfig.getParameter<edm::InputTag>("tracks"))},
       pixelClusterIndexToHitToken_{consumes(iConfig.getParameter<edm::InputTag>("mkFitPixelHits"))},
       stripClusterIndexToHitToken_{consumes(iConfig.getParameter<edm::InputTag>("mkFitStripHits"))},
-      seedToken_{consumes(iConfig.getParameter<edm::InputTag>("seeds"))},
       measurementTrackerEventToken_{consumes(iConfig.getParameter<edm::InputTag>("measurementTrackerEvent"))},
       bsToken_{consumes(iConfig.getParameter<edm::InputTag>("beamSpot"))},
       propagatorAlongToken_{esConsumes(iConfig.getParameter<edm::ESInputTag>("propagatorAlong"))},
@@ -157,6 +171,19 @@ MkFitAlpakaOutputTrackConverter::MkFitAlpakaOutputTrackConverter(edm::ParameterS
           iConfig.getParameter<std::string>("algorithmName").empty()
               ? std::string(TString(iConfig.getParameter<edm::InputTag>("seeds").label()).ReplaceAll("Seeds", "").Data())
               : iConfig.getParameter<std::string>("algorithmName"))} {
+  if (auto const& seeds = iConfig.getParameter<edm::InputTag>("seeds"); !seeds.label().empty())
+    seedToken_ = consumes(seeds);
+  else if (auto const& seedCount = iConfig.getParameter<edm::InputTag>("seedCount"); !seedCount.label().empty())
+    seedCountToken_ = consumes(seedCount);
+  else
+    throw cms::Exception("Configuration") << "MkFitAlpakaOutputTrackConverter: seeds and seedCount both empty";
+  if (auto const& pca = iConfig.getParameter<edm::InputTag>("pcaStates"); !pca.label().empty())
+    pcaToken_ = consumes(pca);
+  if (auto const& ot = iConfig.getParameter<edm::InputTag>("otClustersOnDemand"); !ot.label().empty()) {
+    otClustersToken_ = consumes(ot);
+    otGeomToken_ = esConsumes();
+    otCpeToken_ = esConsumes(iConfig.getParameter<edm::ESInputTag>("Phase2StripCPE"));
+  }
   const auto status = iConfig.getParameter<edm::InputTag>("status");
   if (!status.label().empty()) {
     statusToken_ = consumes(status);
@@ -174,7 +201,15 @@ void MkFitAlpakaOutputTrackConverter::fillDescriptions(edm::ConfigurationDescrip
   desc.add("status", edm::InputTag())->setComment("MkFitStatusHostObject; empty = the TrackSoA overflow counters");
   desc.add("mkFitPixelHits", edm::InputTag{"mkFitSiPixelHits"});
   desc.add("mkFitStripHits", edm::InputTag{"mkFitSiStripHits"});
-  desc.add("seeds", edm::InputTag{"initialStepSeeds"});
+  desc.add<edm::InputTag>("otClustersOnDemand", edm::InputTag(""))
+      ->setComment(
+          "Phase-2 OT hits of the output tracks made on demand from these clusters with Phase2StripCPE (= the legacy "
+          "rechits); empty = read them through mkFitStripHits");
+  desc.add<edm::ESInputTag>("Phase2StripCPE", edm::ESInputTag("phase2StripCPEESProducer", "Phase2StripCPE"));
+  desc.add("seeds", edm::InputTag{"initialStepSeeds"})
+      ->setComment("empty (device seed hand-off): TrackExtra seedRef null, SeedStopInfo sized by seedCount");
+  desc.add<edm::InputTag>("seedCount", edm::InputTag(""))
+      ->setComment("with seeds empty: a per-seed vector (pixelTrackOfSeed) giving the seed count");
   desc.add<std::string>("algorithmName", "")->setComment("track algorithm; if empty, the seeds label without 'Seeds'");
   desc.add("beamSpot", edm::InputTag{"offlineBeamSpot"})->setComment("beam line of the PCA");
   desc.add("propagatorAlong", edm::ESInputTag{"", "PropagatorWithMaterial"});
@@ -187,6 +222,10 @@ void MkFitAlpakaOutputTrackConverter::fillDescriptions(edm::ConfigurationDescrip
   desc.add<bool>("qualitySignPt", true)->setComment("check sign of 1/pt for converted tracks");
   desc.add<edm::ESInputTag>("NavigationSchool", edm::ESInputTag{"", "SimpleNavigationSchool"});
   desc.add<edm::InputTag>("measurementTrackerEvent", edm::InputTag("MeasurementTrackerEvent"));
+  desc.add("pcaStates", edm::InputTag())
+      ->setComment(
+          "the device PCA (MkFitAlpakaOutConvStateProducer, OutConvHostCollection) used instead of "
+          "TSCBLBuilderNoMaterial; empty = the host TSCBL");
   desc.add<bool>("trajectoryInEvent", false)->setComment("must be False (no per-hit states from the device fit)");
   descriptions.addWithDefaultLabel(desc);
 }
@@ -204,15 +243,27 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
   // a skipped or seedless event carries a zero-capacity TrackSoA; its scalars are not read
   const int nCand = tracks.metadata().size() == 0 ? 0 : tracks.nTracks();
 
-  const auto hseeds = iEvent.getHandle(seedToken_);
+  const ::mkfitdev::OutConvHostCollection* pcaStates = pcaToken_.isUninitialized() ? nullptr : &iEvent.get(pcaToken_);
+  if (pcaStates && pcaStates->const_view().metadata().size() < nCand)
+    throw cms::Exception("LogicError") << "MkFitAlpakaOutputTrackConverter: PCA rows "
+                                       << pcaStates->const_view().metadata().size() << " < tracks " << nCand;
+
+  edm::Handle<edm::View<TrajectorySeed>> hseeds;
+  if (!seedToken_.isUninitialized())
+    hseeds = iEvent.getHandle(seedToken_);
   // The TrackSoA has one row per mkFit seed and MkFitSeedConverter makes one mkFit seed per TrajectorySeed (or none):
-  // the track labels index the seed collection.
-  if (tracks.metadata().size() != 0 && static_cast<std::size_t>(tracks.metadata().size()) != hseeds->size())
+  // the track labels index the seed collection (or the seed hand-off's per-seed vector).
+  const std::size_t nSeeds = hseeds.isValid() ? hseeds->size() : iEvent.get(seedCountToken_).size();
+  if (tracks.metadata().size() != 0 && static_cast<std::size_t>(tracks.metadata().size()) != nSeeds)
     throw cms::Exception("Configuration")
-        << "MkFitAlpakaOutputTrackConverter: the TrackSoA has " << tracks.metadata().size() << " rows but seeds has "
-        << hseeds->size() << " seeds; seeds must be the TrajectorySeed collection the mkFit seeds were made from";
+        << "MkFitAlpakaOutputTrackConverter: the TrackSoA has " << tracks.metadata().size() << " rows but there are "
+        << nSeeds << " seeds; seeds must be the TrajectorySeed collection the mkFit seeds were made from";
   const auto& pixelHits = iEvent.get(pixelClusterIndexToHitToken_).hits();
   const auto& stripHits = iEvent.get(stripClusterIndexToHitToken_).hits();
+  // a size-only OT hit map (MkFitAlpakaPhase2ClusterIndexToHit sizeFromClusters) needs the OT hits made on demand
+  if (otClustersToken_.isUninitialized() && !stripHits.empty() && stripHits.front() == nullptr)
+    throw cms::Exception("Configuration")
+        << "MkFitAlpakaOutputTrackConverter: mkFitStripHits holds no OT hits; set otClustersOnDemand";
   const auto& measTk = iEvent.get(measurementTrackerEventToken_);
   const auto& bs = iEvent.get(bsToken_);
   const auto& mf = iSetup.getData(mfToken_);
@@ -234,6 +285,12 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
   const reco::TrackExtraRefProd refExtras = iEvent.getRefBeforePut<reco::TrackExtraCollection>();
   const TrackingRecHitRefProd refHits = iEvent.getRefBeforePut<TrackingRecHitCollection>();
 
+  // on-demand OT hits (per-candidate store, reserved: stable addresses)
+  std::optional<Phase2TrackerRecHitOnDemand> otOnDemand;
+  if (!otClustersToken_.isUninitialized())
+    otOnDemand.emplace(iEvent.getHandle(otClustersToken_), iSetup.getData(otGeomToken_), iSetup.getData(otCpeToken_));
+  std::vector<Phase2TrackerRecHit1D> otStore;
+  otStore.reserve(::mkfitdev::kMaxTrkHits);
   // per-candidate scratch (fixed capacity = the TrackSoA hit-list capacity)
   std::array<const BaseTrackerRecHit*, ::mkfitdev::kMaxTrkHits> hitPtr;
   std::array<HitKey, ::mkfitdev::kMaxTrkHits> keys;
@@ -280,6 +337,7 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
     // on-track hits: referenced, keyed once
     const int nTot = row.nTotalHits();
     int nHits = 0;
+    otStore.clear();
     for (int i = 0; i < nTot; ++i) {
       const auto hot = row.hits().hot[i];
       if (hot.index < 0) {
@@ -288,7 +346,11 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
         continue;
       }
       const bool isPixel = trackerInfo.layer(hot.layer).is_pixel();
-      const auto& thit = static_cast<BaseTrackerRecHit const&>(*(isPixel ? pixelHits : stripHits)[hot.index]);
+      if (!isPixel && otOnDemand)
+        otStore.push_back(otOnDemand->make(hot.index));
+      const auto& thit = (!isPixel && otOnDemand)
+                             ? static_cast<BaseTrackerRecHit const&>(otStore.back())
+                             : static_cast<BaseTrackerRecHit const&>(*(isPixel ? pixelHits : stripHits)[hot.index]);
       if (!isPixel && !thit.firstClusterRef().isPhase2())
         throw cms::Exception("LogicError") << "MkFitAlpakaOutputTrackConverter: non-Phase-2 outer-tracker hit";
       hitPtr[nHits] = &thit;
@@ -334,12 +396,30 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
     const TrajectoryStateOnSurface tsosState(fts, detH0->surface());
     if (!tsosState.isValid())
       continue;
-    const TrajectoryStateClosestToBeamLine tsAtPCA = tscblBuilder(*tsosState.freeState(), bs);
-    if (!tsAtPCA.isValid())
-      continue;
-    const auto& stateAtPCA = tsAtPCA.trackStateAtPCA();
-    const GlobalPoint v0 = stateAtPCA.position();
-    const GlobalVector mom = stateAtPCA.momentum();
+    // the PCA: the device state (pcaStates, status ok) or TSCBLBuilderNoMaterial on the host (no pcaStates, or the
+    // device's host-fallback / failure rows: the host decides validity there, as MkFitOutputTrackConverter)
+    const bool useDevicePca =
+        pcaStates != nullptr && pcaStates->const_view()[icand].pcaStatus() == ::mkfitdev::pca::kPcaOk;
+    GlobalPoint v0;
+    GlobalVector mom;
+    AlgebraicSymMatrix55 pcaCov;
+    if (useDevicePca) {
+      const ::mkfitdev::PcaState devState = pcaStates->const_view()[icand].pcaState();
+      const ::mkfitdev::PcaCov devCov = pcaStates->const_view()[icand].pcaCov();
+      v0 = GlobalPoint(devState.v[0], devState.v[1], devState.v[2]);
+      mom = GlobalVector(devState.v[3], devState.v[4], devState.v[5]);
+      for (int i = 0, k = 0; i < 5; ++i)
+        for (int j = 0; j <= i; ++j)
+          pcaCov(i, j) = devCov.v[k++];  // float, as reco::TrackBase stores it
+    } else {
+      const TrajectoryStateClosestToBeamLine tsAtPCA = tscblBuilder(*tsosState.freeState(), bs);
+      if (!tsAtPCA.isValid())
+        continue;
+      const auto& stateAtPCA = tsAtPCA.trackStateAtPCA();
+      v0 = stateAtPCA.position();
+      mom = stateAtPCA.momentum();
+      pcaCov = stateAtPCA.curvilinearError().matrix();
+    }
     int ndof = -5;
     for (int k = 0; k < nHits; ++k)
       ndof += hitPtr[order[k]]->dimension();
@@ -348,7 +428,7 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
                     math::XYZPoint(v0.x(), v0.y(), v0.z()),
                     math::XYZVector(mom.x(), mom.y(), mom.z()),
                     fts.charge(),  // = TrajectoryStateClosestToBeamLine::trackStateAtPCA().charge()
-                    stateAtPCA.curvilinearError().matrix(),
+                    pcaCov,
                     static_cast<reco::TrackBase::TrackAlgorithm>(algo_));
 
     for (int k = 0; k < nHits; ++k)
@@ -379,7 +459,9 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
         continue;
       const int hitIdx = ::mkfitdev::hitIdxOfFitOutlier(idx);
       const bool isPixel = trackerInfo.layer(row.hits().hot[pos].layer).is_pixel();
-      const GeomDet* lostDet = isPixel ? pixelHits[hitIdx]->det() : stripHits[hitIdx]->det();
+      const GeomDet* lostDet = isPixel      ? pixelHits[hitIdx]->det()
+                               : otOnDemand ? otOnDemand->detOfKey(hitIdx)
+                                            : stripHits[hitIdx]->det();
       const InvalidTrackingRecHit lostHit(*lostDet, TrackingRecHit::missing);
       trk.appendHitPattern(lostHit, tTopo);
     }
@@ -421,7 +503,8 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
     }
     reco::TrackExtra extra;
     extra.setHits(refHits, hidx, trk.numberOfValidHits());
-    extra.setSeedRef(edm::RefToBase<TrajectorySeed>(hseeds, row.label()));
+    if (hseeds.isValid())
+      extra.setSeedRef(edm::RefToBase<TrajectorySeed>(hseeds, row.label()));
     const AlgebraicVector5 zero(0, 0, 0, 0, 0);
     extra.setTrajParams(reco::TrackExtra::TrajParams(trk.numberOfValidHits(), LocalTrajectoryParameters(zero, 1.)),
                         reco::TrackExtra::Chi2sFive(trk.numberOfValidHits(), 0));
@@ -430,7 +513,6 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
     trks.push_back(std::move(trk));
   }
 
-  const auto nSeeds = hseeds->size();
   iEvent.emplace(putTrackToken_, std::move(trks));
   iEvent.emplace(putExtraToken_, std::move(extras));
   iEvent.emplace(putHitsToken_, std::move(outHits));
