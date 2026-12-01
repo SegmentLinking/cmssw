@@ -1,6 +1,7 @@
 <!-- host plugins: the OT hit index map, the output conversion, the status check -->
 <library file="*.cc" name="RecoTrackerMkFitAlpakaPlugins">
   <use name="DataFormats/BeamSpot"/>
+  <use name="DataFormats/Phase2TrackerCluster"/>
   <use name="DataFormats/TrackReco"/>
   <use name="DataFormats/TrackerCommon"/>
   <use name="DataFormats/TrackerRecHit2D"/>
@@ -13,8 +14,11 @@
   <use name="FWCore/Utilities"/>
   <use name="Geometry/CommonTopologies"/>
   <use name="Geometry/Records"/>
+  <use name="Geometry/TrackerGeometryBuilder"/>
   <use name="MagneticField/Engine"/>
   <use name="MagneticField/Records"/>
+  <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
+  <use name="RecoLocalTracker/Records"/>
   <use name="RecoTracker/MeasurementDet"/>
   <use name="RecoTracker/MkFit"/>
   <use name="RecoTracker/MkFitAlpaka"/>
