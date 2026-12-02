@@ -4,11 +4,13 @@
 <use name="FWCore/Utilities"/>
 <use name="FWCore/MessageLogger"/>
 <use name="DataFormats/Common"/>
+<use name="DataFormats/Math"/>
 <use name="DataFormats/Portable"/>
 <use name="DataFormats/SiPixelClusterSoA"/>
 <use name="DataFormats/SiPixelDigiSoA"/>
 <use name="DataFormats/SoATemplate"/>
 <use name="HeterogeneousCore/AlpakaInterface"/>
+<use name="RecoTracker/LSTGeometry"/>
 <use name="RecoTracker/MkFitCore"/>
 <!-- CPU backends: MkFitCore's ofast-flag through USE_ALPAKA_<BACKEND> (the CUDA/ROCm device code stays strict), with
      associative math, finite-math-only and unsigned zeros switched back off; the trailing tab separates the tool
