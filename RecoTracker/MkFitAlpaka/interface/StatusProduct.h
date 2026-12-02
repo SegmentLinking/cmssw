@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_StatusProduct_h
 #define RecoTracker_MkFitAlpaka_interface_StatusProduct_h
 
-// Per-event status of the device chain: every overflow, truncation and skip counter; non-zero = the output differs from
-// MkFitCore for a known reason. New counter: an enum entry before kNumStatusCounters + its name in statusCounterName.
+// Per-event overflow, truncation and skip counters of the device chain: non-zero = output differs from the reference.
+// New counter: an enum entry before kNumStatusCounters and its name in statusCounterName (fixed array, no dictionary).
 
 #include <cstdint>
 
