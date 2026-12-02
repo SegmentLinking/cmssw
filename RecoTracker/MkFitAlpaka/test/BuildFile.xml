@@ -159,5 +159,35 @@
   <flags NO_TESTRUN="1"/>
 </bin>
 <test name="testMkFitAlpakaEarlyDelete" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testEarlyDeleteMkFitAlpaka.sh"/>
+<!-- the device field (TkBfield.h) and beam-line PCA (PcaToBeamLine.h) against the host parametrised field and
+     TSCBLBuilderNoMaterial, on every backend -->
+<library file="plugins/alpaka/MkFitAlpakaFieldPcaTest.cc,plugins/alpaka/MkFitFieldPcaTestKernels.dev.cc" name="testRecoTrackerMkFitAlpakaFieldPcaTest">
+  <use name="alpaka"/>
+  <use name="DataFormats/BeamSpot"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaCore"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <use name="TrackingTools/PatternTools"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+  <flags ALPAKA_BACKENDS="1"/>
+  <flags EDM_PLUGIN="1"/>
+</library>
+<test name="testMkFitAlpakaFieldPca" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testFieldPca.sh"/>
+<!-- the device pLS superbin against the host bins of the LST input (RecoTracker/LSTGeometry), on every backend -->
+<bin file="alpaka/testLstSuperbin.dev.cc" name="testMkFitAlpakaLstSuperbin">
+  <use name="alpaka"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/LSTGeometry"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
 <!-- the menu customise on the HLT_75e33 menus (configuration only), including the configurations it refuses -->
 <test name="testMkFitAlpakaCustomise" command="python3 ${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testCustomiseMkFitAlpaka.py"/>

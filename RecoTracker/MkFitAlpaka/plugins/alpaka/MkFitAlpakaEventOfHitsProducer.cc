@@ -100,9 +100,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           productToken_{produces()},
           queueToken_{produces("queue")},
           usePixelQualityDB_{iConfig.getParameter<bool>("usePixelQualityDB")},
-          produceIndexToHit_{iConfig.getParameter<bool>("producePixelIndexToHit")} {
+          produceIndexToHit_{iConfig.getParameter<bool>("producePixelIndexToHit")},
+          produceSrcRows_{iConfig.getParameter<bool>("producePixelSrcRows")} {
       if (produceIndexToHit_)
         indexToHitToken_ = produces("pixelIndexToHit");
+      if (produceSrcRows_)
+        srcRowsToken_ = produces("pixelSrcRows");
       pixelSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelSoA"));
       pixelRecHitsToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelRecHits"));
       // OT rows from the device OT rechit SoA (no legacy OT rechits read)
@@ -148,6 +151,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment(
               "also put the pixel MkFitClusterIndexToHit ('pixelIndexToHit'), filled in the "
               "same pass over the legacy rechits as convertHits");
+      desc.add("producePixelSrcRows", false)
+          ->setComment(
+              "also put the pixel cluster key -> pixel rechit SoA row map ('pixelSrcRows', host vector; empty when a "
+              "row was found by position), read by the device LST input");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -219,6 +226,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         checkGuard(iEvent.id().event(), guard);
         if (indexToHit)
           iEvent.emplace(indexToHitToken_, std::move(*indexToHit));
+        if (produceSrcRows_) {  // fillRaw's srcRow (moduleStart[det] + originalId); empty if a row was found by position
+          std::vector<uint32_t> rows;
+          if (guard.keyMismatch == 0 && guard.positionSearch == 0) {
+            const uint32_t* srcRow = rawP->view().metadata().addressOf_srcRow();
+            rows.assign(srcRow, srcRow + nPix);
+          }
+          iEvent.emplace(srcRowsToken_, std::move(rows));
+        }
         rawRef = rawP;
       }
       const auto axes = layerAxisInputsES(iSetup.getData(esHostToken_));
@@ -503,6 +518,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     // configuration
     const bool usePixelQualityDB_;
     const bool produceIndexToHit_;
+    const bool produceSrcRows_;
+    edm::EDPutTokenT<std::vector<uint32_t>> srcRowsToken_;
     // scratch sets (raw rows, product memory) on CPU backends; GPU backends use the caching allocator
     mutable edm::ReusableObjectHolder<EohScratch> scratch_;
     // pixel rows found by position (data-quality counters, see fillRaw)

@@ -294,6 +294,70 @@ namespace mkfitdev {
       return res;
     }
 
+    // sincos.h (double part): AnalyticalCurvilinearJacobianEXT calls vdt::fast_sincos(double)
+    namespace dsincos {
+      ALPAKA_FN_HOST_ACC inline double getSinPx(const double x) {
+        double px = 1.58962301576546568060E-10;
+        px *= x;
+        px += -2.50507477628578072866E-8;
+        px *= x;
+        px += 2.75573136213857245213E-6;
+        px *= x;
+        px += -1.98412698295895385996E-4;
+        px *= x;
+        px += 8.33333333332211858878E-3;
+        px *= x;
+        px += -1.66666666666666307295E-1;
+        return px;
+      }
+      ALPAKA_FN_HOST_ACC inline double getCosPx(const double x) {
+        double px = -1.13585365213876817300E-11;
+        px *= x;
+        px += 2.08757008419747316778E-9;
+        px *= x;
+        px += -2.75573141792967388112E-7;
+        px *= x;
+        px += 2.48015872888517045348E-5;
+        px *= x;
+        px += -1.38888888888730564116E-3;
+        px *= x;
+        px += 4.16666666666665929218E-2;
+        return px;
+      }
+      ALPAKA_FN_HOST_ACC inline double reduce2quadrant(double x, int32_t& quad) {
+        constexpr double DP1 = 7.853981554508209228515625E-1;
+        constexpr double DP2 = 7.94662735614792836714E-9;
+        constexpr double DP3 = 3.06161699786838294307E-17;
+        constexpr double ONEOPIO4 = 4. / M_PI;
+        x = std::fabs(x);
+        quad = int(ONEOPIO4 * x);
+        quad = (quad + 1) & (~1);
+        const double y = double(quad);
+        return ((x - y * DP1) - y * DP2) - y * DP3;
+      }
+    }  // namespace dsincos
+    ALPAKA_FN_HOST_ACC inline void fast_sincos(const double xx, double& s, double& c) {
+      int j;
+      const double x = dsincos::reduce2quadrant(xx, j);
+      const double signS = (j & 4);
+      j -= 2;
+      const double signC = (j & 4);
+      const double poly = j & 2;
+      const double zz = x * x;
+      s = x + x * zz * dsincos::getSinPx(zz);
+      c = 1.0 - zz * .5 + zz * zz * dsincos::getCosPx(zz);
+      if (poly == 0) {
+        const double tmp = c;
+        c = s;
+        s = tmp;
+      }
+      if (signC == 0.)
+        c = -c;
+      if (signS != 0.)
+        s = -s;
+      if (xx < 0.)
+        s = -s;
+    }
   }  // namespace vdt
 }  // namespace mkfitdev
 
