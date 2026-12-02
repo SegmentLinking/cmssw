@@ -1,16 +1,21 @@
 <!-- Portable (Alpaka) mkFit: core library (src/*.cc host, src/alpaka/*.dev.cc per backend) -->
 <use name="alpaka"/>
 <use name="vdt_headers"/>
+<use name="eigen"/>
 <use name="FWCore/Utilities"/>
 <use name="FWCore/MessageLogger"/>
 <use name="DataFormats/Common"/>
+<use name="DataFormats/Math"/>
 <use name="DataFormats/Portable"/>
 <use name="DataFormats/SiPixelClusterSoA"/>
 <use name="DataFormats/SiPixelDigiSoA"/>
 <use name="DataFormats/SoATemplate"/>
+<use name="DataFormats/TrackSoA"/>
 <use name="DataFormats/TrackingRecHitSoA"/>
 <use name="HeterogeneousCore/AlpakaInterface"/>
 <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
+<use name="RecoTracker/LSTCore" source_only="1"/>
+<use name="RecoTracker/LSTGeometry"/>
 <use name="RecoTracker/MkFitCore"/>
 <!-- CPU backends: MkFitCore's ofast-flag through USE_ALPAKA_<BACKEND> (the CUDA/ROCm device code stays strict), with
      associative math, finite-math-only and unsigned zeros switched back off; the trailing tab separates the tool

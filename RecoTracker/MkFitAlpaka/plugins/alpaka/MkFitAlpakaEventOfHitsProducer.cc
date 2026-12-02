@@ -76,9 +76,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           productToken_{produces()},
           queueToken_{produces("queue")},
           usePixelQualityDB_{iConfig.getParameter<bool>("usePixelQualityDB")},
-          produceIndexToHit_{iConfig.getParameter<bool>("producePixelIndexToHit")} {
+          produceIndexToHit_{iConfig.getParameter<bool>("producePixelIndexToHit")},
+          produceSrcRows_{iConfig.getParameter<bool>("producePixelSrcRows")} {
       if (produceIndexToHit_)
         indexToHitToken_ = produces("pixelIndexToHit");
+      if (produceSrcRows_)
+        srcRowsToken_ = produces("pixelSrcRows");
       if (auto const& pixelSoATag = iConfig.getParameter<edm::InputTag>("pixelSoA"); !pixelSoATag.label().empty()) {
         pixelSoAToken_ = consumes(pixelSoATag);
         pixelSoADeviceToken_ = consumes(pixelSoATag);
@@ -129,6 +132,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment(
               "also put the pixel MkFitClusterIndexToHit ('pixelIndexToHit'), filled in the "
               "same pass over the legacy rechits as convertHits");
+      desc.add("producePixelSrcRows", false)
+          ->setComment(
+              "also put the pixel cluster key -> pixel rechit SoA row map ('pixelSrcRows', host vector), read by the "
+              "device LST input");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -177,6 +184,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                 indexToHit ? &indexToHit->hits() : nullptr);
         if (indexToHit)
           iEvent.emplace(indexToHitToken_, std::move(*indexToHit));
+        if (produceSrcRows_) {
+          const uint32_t* srcRow = raw->const_view().metadata().addressOf_srcRow();
+          iEvent.emplace(srcRowsToken_, std::vector<uint32_t>(srcRow, srcRow + nPix));
+        }
       }
       const auto axes = layerAxisInputsES(iSetup.getData(esHostToken_));
       const uint32_t nHits = nPix + nStr, nLayers = axes.size(), nBins = ::mkfitdev::totalBins(axes);
@@ -396,6 +407,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     // configuration
     const bool usePixelQualityDB_;
     const bool produceIndexToHit_;
+    const bool produceSrcRows_;
+    edm::EDPutTokenT<std::vector<uint32_t>> srcRowsToken_;
     // the collections of the CPU backends between events
     mutable edm::ReusableObjectHolder<mkfitdev::EventOfHitsDeviceCollection::Collection> blocks_;
   };

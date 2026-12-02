@@ -28,6 +28,12 @@ namespace mkfitdev {
     kV2p2NanScore,         // v2p2: end-of-layer selections that ranked a NaN score (V2p2Counters nNanScore)
     kSeedsBadHits,         // seeds rejected for a hit that is not in the EventOfHits (SeedSoA nBadHits)
     kSeedsBadErrors,       // seeds rejected for invalid errors, as in MkFitCore (SeedSoA nBadErrors)
+    kPixSeedTooManyHits,   // hltInputLSTDevice: pixel tracks with > kMaxPixSeedHits hits (no pLS for them)
+    kPixSeedNoRow,         // hltInputLSTDevice: pixel-track hits without a device EventOfHits row (no pLS)
+    kPixSeedNoLayer,       // hltInputLSTDevice: pixel-track hits on a row without an mkFit layer (no pLS)
+    kPixTrackBadHitCount,  // hltInputLSTDevice: tight pixel tracks with too many or too few hits (no pLS)
+    kPixTrackNoLegacyKey,  // hltInputLSTDevice: pixel-track hits without a legacy cluster key
+    kPixTrackNotFinite,    // hltInputLSTDevice: pixel tracks with a non-finite state (no pLS)
     kNumStatusCounters
   };
 
@@ -71,6 +77,18 @@ namespace mkfitdev {
         return "seedsBadHits";
       case kSeedsBadErrors:
         return "seedsBadErrors";
+      case kPixSeedTooManyHits:
+        return "pixSeedTooManyHits";
+      case kPixSeedNoRow:
+        return "pixSeedNoRow";
+      case kPixSeedNoLayer:
+        return "pixSeedNoLayer";
+      case kPixTrackBadHitCount:
+        return "pixTrackBadHitCount";
+      case kPixTrackNoLegacyKey:
+        return "pixTrackNoLegacyKey";
+      case kPixTrackNotFinite:
+        return "pixTrackNotFinite";
       default:
         return "unused";
     }
