@@ -10,7 +10,7 @@ MENUS = ('HLT_75e33_cff', 'HLT_75e33_timing_cff', 'HLT_75e33_trackingOnly_cff')
 SCENARIOS = ['procModifier:' + menu for menu in MENUS] + ['customise', 'validation', 'alpakaAlone', 'otherFitConfig',
                                                           'stripQualityDB', 'noBuilding', 'v2p2Building',
                                                           'cloneEngineBuilding', 'standardBuilding', 'otherCreator',
-                                                          'regionDirectionCreator']
+                                                          'regionDirectionCreator', 'deviceSeedRows']
 
 
 def runScenario(scenario):
@@ -161,6 +161,33 @@ def runScenario(scenario):
         refused(lambda: customisedWith(lambda process: setattr(menuCreator(process, mkFitAlpaka.LST_SEEDS),
                                                                'forceKinematicWithRegionDirection', True)),
                 'seed creator', 'LST seed creator with forceKinematicWithRegionDirection')
+    elif scenario == 'deviceSeedRows':
+        # pixel seeds other than the CA's with a producer of their generic device rows: the device LST input from the
+        # rows (with the state at the last pixel hit as in hltInputLST), the hand-off with all their hits
+        def modify(process):
+            process.hltInputLST.pixelSeeds = ['otherPixelSeeds']
+            process.hltInputLST.stateAtLastPixelHit = cms.bool(True)
+            process.hltInputLST.stateAtLastPixelHitMaxPt = cms.double(2.)
+            mkFitAlpaka._removeFromDirectSequences(process, getattr(process, mkFitAlpaka.PIXEL_SEEDS))
+            setattr(process, mkFitAlpaka.DEVICE_PIXEL_SEEDS,
+                    cms.EDProducer('OtherDevicePixelSeedsProducer@alpaka', stateAtLastPixelHit=cms.bool(True),
+                                   stateAtLastPixelHitMaxPt=cms.double(2.)))
+            process.HLTInitialStepSequence.insert(0, getattr(process, mkFitAlpaka.DEVICE_PIXEL_SEEDS))
+
+        process = customisedWith(modify)
+        checkDeviceChain(process, 'device seed rows')
+        lstInput = getattr(process, mkFitAlpaka.LST_INPUT_DEVICE)
+        check(lstInput.pixelSeeds.getModuleLabel() == mkFitAlpaka.DEVICE_PIXEL_SEEDS
+              and lstInput.pixelSeedsPLSStates.value() == mkFitAlpaka.DEVICE_PIXEL_SEEDS + ':plsStates'
+              and not hasattr(lstInput, 'pixelTracksSoA'), 'device seed rows: LST input from the rows')
+        handoff = getattr(process, mkFitAlpaka.MKFIT_SEEDS)
+        build = getattr(process, mkFitAlpaka.BUILD_DEVICE)
+        check(handoff.includeFourthHit.value() and not build.seedCleaning.value()
+              and build.pixelSeedStates.getModuleLabel() == mkFitAlpaka.LST_INPUT_DEVICE,
+              'device seed rows: hand-off with all the seed hits, no seed cleaner')
+        refused(lambda: customisedWith(lambda process: (modify(process), setattr(
+            getattr(process, mkFitAlpaka.DEVICE_PIXEL_SEEDS), 'stateAtLastPixelHit', cms.bool(False)))),
+                'stateAtLastPixelHit', 'device seed rows without the LST input\'s stateAtLastPixelHit')
     else:
         check(False, 'unknown scenario ' + scenario)
     return len(failures)
