@@ -18,7 +18,7 @@ namespace mkfitdev::handoff {
   // what the hand-off reads of a module (LSTOutputConverter's hitLess key, its T5 / T4 selections), by (mkFit layer,
   // short id in layer) = layerBase[layer] + detIDinLayer
   struct DetInfo {
-    float sortKey;      // barrel rSpan().first, endcap |zSpan().first|
+    float sortKey;      // |surface().localZ(origin)|: the distance of the sensor plane from the origin
     int32_t topoLayer;  // TrackerTopology::layer
     int16_t sub;        // GeomDetEnumerators::SubDetector
     int8_t isOT;        // GeomDetEnumerators::isOuterTracker
@@ -26,6 +26,7 @@ namespace mkfitdev::handoff {
     int8_t barrel;      // GeomDetEnumerators::isBarrel
     int8_t slot;        // OT: the LST logical layer of the module (barrel layer 1-6, endcap 6 + disk); 0 otherwise
     int16_t pad;
+    uint32_t stack;  // OT: TrackerTopology::stack (the module of the sensor); 0 otherwise
   };
   constexpr int kOTSlots = 12;  // LST logical layers (index 0 unused)
   // hits per logical layer in the per-thread lists (pixel-track OT hits + LST hits; more: error row)
