@@ -54,6 +54,10 @@ Fixed capacities (overflows are counted in the per-event status product, never s
   event beyond the EventOfHits limits is skipped and counted. When an event runs out of extension slots, which seeds
   fail follows the order of the slot requests, which on the GPU is not reproducible from run to run; the failed seeds
   are counted and the event is flagged.
+- End-to-end seeds: the hits of a pixel track fitted by the device pixel-seed creator (kMaxPixSeedHits; more: no
+  pLS, pixSeedTooManyHits), the rows of the seed hand-off whose state is made on the host per event (module parameter
+  maxHostRequests; more: no seed, handoffRequestOverflow), the hits per LST logical layer and per seed list in the
+  hand-off (kSlotCapacity, kListCap; more: no seed, handoffErrorRows).
 
 Build dependence
 - Bit identity of the clone engine with MkFitCore and of the hit converters with the host ones holds for the default

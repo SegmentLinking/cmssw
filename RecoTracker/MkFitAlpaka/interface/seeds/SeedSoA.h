@@ -30,6 +30,8 @@ namespace mkfitdev {
   constexpr int kMaxSeedHits = 32;
   // IterationConfig of the LST step: m_n_regions = 5 (TrackerInfo::EtaRegion).
   constexpr int kNSeedRegions = 5;
+  // MkBuilder::begin_event's start value of m_seedMinLastLayer (no seed in the region)
+  constexpr int kNoMinLastLayer = 9999;
 
   struct SeedHits {
     HitOnTrack hot[kMaxSeedHits];

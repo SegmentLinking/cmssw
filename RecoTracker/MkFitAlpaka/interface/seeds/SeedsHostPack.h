@@ -76,7 +76,7 @@ namespace mkfitdev {
     seeds.nKept() = 0;
     for (int region = 0; region < kNSeedRegions; ++region) {
       seeds.regionEnd().v[region] = 0;
-      seeds.minLastLayer().v[region] = 9999;  // MkBuilder::begin_event initial values
+      seeds.minLastLayer().v[region] = kNoMinLastLayer;  // MkBuilder::begin_event initial values
       seeds.maxLastLayer().v[region] = 0;
     }
     seeds.nOverflowHits() = nOverflow + (int(in.size()) - nSeeds);
