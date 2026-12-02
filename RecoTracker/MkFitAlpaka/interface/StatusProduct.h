@@ -31,6 +31,9 @@ namespace mkfitdev {
     kPixTrackBadHitCount,  // hltInputLSTDevice: tight pixel tracks with too many or too few hits (no pLS)
     kPixTrackNoLegacyKey,  // hltInputLSTDevice: pixel-track hits without a legacy cluster key
     kPixTrackNotFinite,    // hltInputLSTDevice: pixel tracks with a non-finite state (no pLS)
+    kHandoffRequestOverflow,  // seed hand-off: host requests beyond maxHostRequests (no seed for them)
+    kHandoffErrorRows,  // seed hand-off: no pixel seed list, a hit without an mkFit row or a list overflow (no seed)
+    kHandoffHostDrops,  // seed hand-off: host requests whose state could not be made (no seed)
     kNumStatusCounters
   };
 
@@ -79,6 +82,12 @@ namespace mkfitdev {
         return "pixTrackNoLegacyKey";
       case kPixTrackNotFinite:
         return "pixTrackNotFinite";
+      case kHandoffRequestOverflow:
+        return "handoffRequestOverflow";
+      case kHandoffErrorRows:
+        return "handoffErrorRows";
+      case kHandoffHostDrops:
+        return "handoffHostDrops";
       default:
         return "unused";
     }
