@@ -35,8 +35,8 @@
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/alpaka/V2p2Search.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/Packers.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/cands/CandSeedOpsKernels.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/v2p2/MkFinderV2p2.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/v2p2/MkFinderV2p2Structures.h"
 

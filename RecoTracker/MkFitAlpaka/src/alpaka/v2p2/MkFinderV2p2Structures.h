@@ -4,7 +4,7 @@
 // Portable copy of RecoTracker/MkFitCore/src/MkFinderV2p2Structures.h / .cc. The per-candidate and per-node storage
 // (CandIncoming, PassedHitMatch, CandNode, CCandRep) is the SoA of interface/v2p2/V2p2SoA.h; this file has what
 // operates on it: the bounded pqueue of CandIncoming, the TrackCand accessors the finder reads, and the Kalman batch
-// of the in-layer search (BaseArgs + KalmanOpArgs, do_kalman_stuff). Templated on N items like src/alpaka/prop
+// of the in-layer search (BaseArgs + KalmanOpArgs, do_kalman_stuff). Templated on N items like interface/alpaka/prop
 // (N = 1 per thread on GPU backends, kNN rows per thread on CPU backends).
 
 #include <cmath>
@@ -20,8 +20,8 @@
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2Config.h"
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2SoA.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/Packers.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PlaneSteps.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PlaneSteps.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/select/MiniPropagators.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {

@@ -1,5 +1,5 @@
-#ifndef RecoTracker_MkFitAlpaka_src_alpaka_prop_PropagationMPlex_h
-#define RecoTracker_MkFitAlpaka_src_alpaka_prop_PropagationMPlex_h
+#ifndef RecoTracker_MkFitAlpaka_interface_alpaka_prop_PropagationMPlex_h
+#define RecoTracker_MkFitAlpaka_interface_alpaka_prop_PropagationMPlex_h
 
 // Portable (Alpaka host+device) transliteration of MkFitCore propagation:
 //   src/PropagationMPlex.h, PropagationMPlexCommon.cc, PropagationMPlex.cc (helix to R),
@@ -19,7 +19,7 @@
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "RecoTracker/MkFitAlpaka/interface/math/MathUtils.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 
 // GCC host builds (serial backend) compile the R and Z propagators out of line and without IPA, as MkFitCore
 // compiles them (exported functions of PropagationMPlex.cc / PropagationMPlexEndcap.cc). GCC's FMA contraction

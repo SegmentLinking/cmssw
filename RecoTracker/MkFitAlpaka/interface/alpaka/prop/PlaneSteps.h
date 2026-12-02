@@ -1,10 +1,10 @@
-#ifndef RecoTracker_MkFitAlpaka_src_alpaka_prop_PlaneSteps_h
-#define RecoTracker_MkFitAlpaka_src_alpaka_prop_PlaneSteps_h
+#ifndef RecoTracker_MkFitAlpaka_interface_alpaka_prop_PlaneSteps_h
+#define RecoTracker_MkFitAlpaka_interface_alpaka_prop_PlaneSteps_h
 
 // Portable copy of RecoTracker/MkFitCore/src/PlaneSteps.h: propagation to a plane and the Kalman operation on it as
-// a sequence of steps (namespace plane), templated on N like the rest of src/alpaka/prop. The step bodies are those
-// of PropagationMPlexPlane.cc (field_at_start .. finish) and KalmanUtilsMPlex.cc (namespace plane), same operations
-// in the same order; they share the per-slot helpers of PropagationMPlex.h and KalmanUtilsMPlex.h.
+// a sequence of steps (namespace plane), templated on N like the rest of interface/alpaka/prop. The step bodies are
+// those of PropagationMPlexPlane.cc (field_at_start .. finish) and KalmanUtilsMPlex.cc (namespace plane), same
+// operations in the same order; they share the per-slot helpers of PropagationMPlex.h and KalmanUtilsMPlex.h.
 // Device deviations: the material comes from PropagationFlags::material (MaterialView) instead of TrackerInfo, and
 // the field constants from it too (local_field takes the flags for them). Not ported: material_given and
 // measurement_cpe, which the v2p2 finder does not call.
@@ -14,9 +14,9 @@
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/KalmanUtilsMPlex.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/KalmanUtilsMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::plane {
 
