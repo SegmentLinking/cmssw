@@ -447,7 +447,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                   ESView es,
                                   HitSoAConstView hits,
-                                  uint32_t nPixel,
                                   SeedSoAView seeds,
                                   int32_t n,
                                   LstSeedFitConfig cfg,
@@ -462,12 +461,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
               hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
             return hasOT && nh >= 2 ? nh : -1;
           },
-          [&acc, &es, &hits, nPixel, &seeds, &cfg, &pix](const int (&batch)[kNN], int nBatch, int nh) {
+          [&acc, &es, &hits, &seeds, &cfg, &pix](const int (&batch)[kNN], int nBatch, int nh) {
             SeedFitInput seedsIn[kNN];
             for (int i = 0; i < nBatch; ++i)
               seedsIn[i] = {seeds[batch[i]].hits().hot, 0., 0., cfg.hlPtMin};
             SeedFitState states[kNN];
-            fitSeedBatch(acc, es, hits, nPixel, seedsIn, nBatch, nh, cfg, states);
+            fitSeedBatch(acc, es, hits, hits.nPixel(), seedsIn, nBatch, nh, cfg, states);
             for (int i = 0; i < nBatch; ++i)
               lstSeedStore(seeds, batch[i], pix, states[i]);
           });

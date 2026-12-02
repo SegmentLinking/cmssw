@@ -20,7 +20,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
   void fitLstSeeds(Queue& queue,
                    ::mkfitdev::ESView const& es,
                    ::mkfitdev::HitSoAConstView hits,
-                   uint32_t nPixel,
                    ::mkfitdev::SeedSoAView seeds,
                    int32_t n,
                    LstSeedFitConfig const& cfg,
@@ -28,7 +27,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
     if (n <= 0)
       return;
     constexpr uint32_t kThreads = 64;  // small blocks, as the final fit
-    alpaka::exec<Acc1D>(queue, rowBatchWorkDiv(n, kThreads), KernelLstSeedFit{}, es, hits, nPixel, seeds, n, cfg, pix);
+    alpaka::exec<Acc1D>(queue, rowBatchWorkDiv(n, kThreads), KernelLstSeedFit{}, es, hits, seeds, n, cfg, pix);
   }
 
   void fitPixelSeeds(Queue& queue,

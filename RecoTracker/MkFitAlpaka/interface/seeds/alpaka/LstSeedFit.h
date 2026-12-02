@@ -101,12 +101,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
 
   using ::mkfitdev::lstseeds::LstSeedFitConfig;
 
-  // the device creator fit of every seed row s < n with an outer-tracker hit (strip rows from nPixel in `hits`); a failed
+  // the device creator fit of every seed row s < n with an outer-tracker hit (strip rows from hits.nPixel()); a failed
   // seed takes its pixel seed from `pix` if it has one, else it is removed (NaN error, seed_post_cleaning)
   void fitLstSeeds(Queue& queue,
                    ::mkfitdev::ESView const& es,
                    ::mkfitdev::HitSoAConstView hits,
-                   uint32_t nPixel,
                    ::mkfitdev::SeedSoAView seeds,
                    int32_t n,
                    LstSeedFitConfig const& cfg,

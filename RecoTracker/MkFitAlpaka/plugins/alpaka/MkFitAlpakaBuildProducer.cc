@@ -1,8 +1,11 @@
 // Device track building of one mkFit iteration in place of MkFitProducer, buildingRoutine 'v2p2' (MkFinderV2p2); the
 // event path has no host synchronization (device seed count, in-place filters, grids sized from the seed capacity).
+// The seeds come from the host (MkFitSeedWrapper) or, with deviceSeeds, from the device rows of MkFitAlpakaSeedHandoff,
+// whose states are made here: a device fit of the hits of the LST seeds, pixelSeedStates for the pixel seeds.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -66,8 +69,10 @@
 #include "RecoTracker/MkFitAlpaka/interface/cands/alpaka/CandsEngine.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/EngineFromES.h"
 #include "RecoTracker/MkFitAlpaka/interface/es/ESData.h"
+#include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/LstSeedFit.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/SeedsAlgo.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/SeedsDeviceCollection.h"
+#include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/SeedHandoffKernels.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/SeedsPackDevice.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/SeedsHostPack.h"
 #include "RecoTracker/MkFitAlpaka/interface/SupportedConfig.h"
@@ -212,12 +217,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
   public:
     explicit MkFitAlpakaBuildProducer(edm::ParameterSet const& iConfig)
         : EDProducer<>(iConfig),
-          seedsToken_{consumes(iConfig.getParameter<edm::InputTag>("seeds"))},
-          trajectorySeedsToken_{consumes(iConfig.getParameter<edm::InputTag>("trajectorySeeds"))},
           eohToken_{consumes(iConfig.getParameter<edm::InputTag>("eventOfHits"))},
           beamSpotToken_{consumes(iConfig.getParameter<edm::InputTag>("beamSpot"))},
           mfToken_{esConsumes()},
-          trackerGeomToken_{esConsumes()},
           esToken_{esConsumes(iConfig.getParameter<edm::ESInputTag>("esData"))},
           esHostToken_{esConsumes(iConfig.getParameter<edm::ESInputTag>("esData"))},
           tracksToken_{produces()},
@@ -227,13 +229,37 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           removeDuplicates_{iConfig.getParameter<bool>("removeDuplicates")},
           v2p2NodesPerSeed_{iConfig.getParameter<int>("v2p2NodesPerSeed")},
           statusToken_{produces()},
-          queueToken_{produces("queue")} {
+          queueToken_{produces("queue")},
+          creatorMinOneOverPtError_{iConfig.getParameter<double>("seedCreatorMinOneOverPtError")},
+          creatorOriginTransverseErrorMultiplier_{
+              iConfig.getParameter<double>("seedCreatorOriginTransverseErrorMultiplier")},
+          propagatorMaxDPhi_{iConfig.getParameter<double>("seedPropagatorMaxDPhi")} {
+      if (auto const& tag = iConfig.getParameter<edm::InputTag>("deviceSeeds"); !tag.label().empty()) {
+        deviceSeedsToken_ = consumes(tag);  // the seed rows of MkFitAlpakaSeedHandoff (device)
+        deviceSeeds_ = true;
+      } else {
+        seedsToken_ = consumes(iConfig.getParameter<edm::InputTag>("seeds"));
+        trajectorySeedsToken_ = consumes(iConfig.getParameter<edm::InputTag>("trajectorySeeds"));
+        trackerGeomToken_ = esConsumes();
+        if (auto const& tag = iConfig.getParameter<edm::ESInputTag>("iterationConfig"); !tag.data().empty()) {
+          iterConfigToken_ = esConsumes(tag);
+          moduleCfg_.hostSeedPreparation = true;
+        }
+      }
+      if (deviceSeeds_) {
+        // seeds with a pixel track get the device creator's state of it (pT3 / pT5: also its hits when their fit fails)
+        auto const& states = iConfig.getParameter<edm::InputTag>("pixelSeedStates");
+        auto const& pixelOfSeed = iConfig.getParameter<edm::InputTag>("pixelTrackOfSeed");
+        if (states.label().empty() || pixelOfSeed.label().empty())
+          throw cms::Exception("Configuration")
+              << "MkFitAlpakaBuildProducer: deviceSeeds needs pixelSeedStates and pixelTrackOfSeed (the seed count)";
+        pixelStatesToken_ = consumes(states);
+        pixelOfSeedToken_ = consumes(pixelOfSeed);
+      }
+      for (auto const& tag : iConfig.getParameter<std::vector<edm::InputTag>>("statusInputs"))
+        statusInputTokens_.push_back(consumes(tag));
       moduleCfg_.seedCleaning = iConfig.getParameter<bool>("seedCleaning");
       moduleCfg_.removeDuplicates = removeDuplicates_;
-      if (auto const& tag = iConfig.getParameter<edm::ESInputTag>("iterationConfig"); !tag.data().empty()) {
-        iterConfigToken_ = esConsumes(tag);
-        moduleCfg_.hostSeedPreparation = true;
-      }
       // the int16_t bookkeeping columns of SeedCandsSoA (lastHitIdxBeforeBkw, ...) index the pool
       if (hotPool_.perSeed < 1 || hotPool_.perSeed > std::numeric_limits<int16_t>::max())
         throw cms::Exception("Configuration")
@@ -257,6 +283,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment(
               "the mkfit::IterationConfig of esData (ComponentName of its ESProducer): its seed cleaner (with "
               "seedCleaning) and seed-hit sorting run on the host before the upload; empty: neither");
+      desc.add("deviceSeeds", edm::InputTag{""})
+          ->setComment(
+              "the device seed rows of MkFitAlpakaSeedHandoff instead of 'seeds' (the seed count = the size of "
+              "pixelTrackOfSeed, which must then come from the same module)");
+      desc.add("pixelSeedStates", edm::InputTag{""})
+          ->setComment("hltInputLSTDevice:pixelSeedStates (device pixel seed hits and states per pixel track)");
+      desc.add("pixelTrackOfSeed", edm::InputTag{""})->setComment("pixel track index per seed, -1 = none");
+      desc.add("seedCreatorMinOneOverPtError", 1.0)
+          ->setComment("deviceSeeds: MinOneOverPtError of the host seed creator the device seed fit emulates");
+      desc.add("seedCreatorOriginTransverseErrorMultiplier", 1.0)
+          ->setComment("deviceSeeds: OriginTransverseErrorMultiplier of that creator");
+      desc.add("seedPropagatorMaxDPhi", 1.6)->setComment("deviceSeeds: MaxDPhi of that creator's propagator");
+      desc.add("statusInputs", std::vector<edm::InputTag>{})
+          ->setComment("device status products of the modules upstream, added to this module's status product");
       desc.add("eventOfHits", edm::InputTag{"hltMkFitAlpakaEventOfHits"})->setComment("device EventOfHits product");
       desc.add("beamSpot", edm::InputTag{"hltOnlineBeamSpot"})
           ->setComment(
@@ -287,7 +327,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       auto& queue = iEvent.queue();
       // the TrackSoA is deleted early: its reader orders this queue after its reads
       iEvent.emplace(queueToken_, mkfitdev::queueHandle(queue));
-      const auto& seedsRaw = iEvent.get(seedsToken_).seeds();
+      static const mkfit::TrackVec kNoSeeds;
+      const auto& seedsRaw = deviceSeeds_ ? kNoSeeds : iEvent.get(seedsToken_).seeds();
       mkfit::TrackVec seedsPrepared;  // iterationConfig set: the cleaned and sorted copy
       bool seedsPresorted = false;
       if (iterConfigToken_.isInitialized() && !seedsRaw.empty())
@@ -295,11 +336,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       const auto& seedsIn = seedsPresorted || !seedsPrepared.empty() ? seedsPrepared : seedsRaw;
       const auto& esD = iSetup.getData(esToken_);
       const auto& esH = iSetup.getData(esHostToken_);
-      const int nSeeds = int(seedsIn.size());
+      const int nSeeds = deviceSeeds_ ? int(iEvent.get(pixelOfSeedToken_).size()) : int(seedsIn.size());
+      if (deviceSeeds_ && iEvent.get(deviceSeedsToken_).const_view().metadata().size() < nSeeds)
+        throw cms::Exception("LogicError") << "MkFitAlpakaBuildProducer: fewer device seed rows than pixelTrackOfSeed";
       ::mkfitdev::checkSupportedBuildConfig(esH.hostConfigValue(), moduleCfg_);  // no allocation when it passes
       // per-event status product, zeroed here, counters collected after the tail
       mkfitdev::MkFitStatusDeviceObject statusProduct(queue);
       statusProduct.zeroInitialise(queue);
+      for (auto const& token : statusInputTokens_) {
+        auto const* input = iEvent.get(token).const_data();
+        mkfitdev::StatusSources src;
+        for (int i = 0; i < ::mkfitdev::kNumStatusCounters; ++i)
+          src.addMember<uint32_t>(input, offsetof(::mkfitdev::MkFitStatus, counter) + i * sizeof(uint32_t), i);
+        mkfitdev::collectStatus(queue, statusProduct, src);
+      }
       // an EventOfHits beyond the device build limits arrives empty (nLayers == 0; host-readable metadata)
       const bool eohSkipped = eohD.const_view().layers().metadata().size() == 0;
       if (eohSkipped)
@@ -315,12 +365,45 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       const BuildConfig buildConfig(esH, esD);
 
       // 1. seed import into the engine buffers; the kept-seed count stays on the device
-      mkfitdev::SeedsDeviceCollection seedsD = mkfitdev::seeds::packSeedsToDevice(
-          queue,
-          seedsIn,
-          seedStates(
-              seedsIn, iEvent.get(trajectorySeedsToken_), iSetup.getData(trackerGeomToken_), iSetup.getData(mfToken_)));
+      mkfitdev::SeedsDeviceCollection seedsD =
+          deviceSeeds_ ? mkfitdev::SeedsDeviceCollection(queue, nSeeds)
+                       : mkfitdev::seeds::packSeedsToDevice(queue,
+                                                            seedsIn,
+                                                            seedStates(seedsIn,
+                                                                       iEvent.get(trajectorySeedsToken_),
+                                                                       iSetup.getData(trackerGeomToken_),
+                                                                       iSetup.getData(mfToken_)));
+      if (deviceSeeds_)  // the device seed rows -> the seed table (as packSeeds; the status is mkfit::Track's default)
+        mkfitdev::handoff::launchSeedsFromHandoff(
+            queue, iEvent.get(deviceSeedsToken_).const_view(), nSeeds, defaultSeedStatus_, seedsD.view());
       const auto ev = eohD.const_view();
+      ::mkfitdev::lstseeds::PixelSeedRows pixelRows;  // the pixel seed of each seed row (pLS, pT3, pT5)
+      std::optional<cms::alpakatools::device_buffer<Device, int32_t[]>> pixelOfSeedD;
+      if (deviceSeeds_) {
+        // before the LST seed fit (pixel+OT seeds are refitted there, pixel-only rows keep this state)
+        auto const& pixelOfSeed = iEvent.get(pixelOfSeedToken_);
+        if (int(pixelOfSeed.size()) != nSeeds)
+          throw cms::Exception("LogicError")
+              << "pixelTrackOfSeed size " << pixelOfSeed.size() << " != seeds " << nSeeds;
+        auto const& states = iEvent.get(pixelStatesToken_);
+        auto pixelOfSeedH = cms::alpakatools::make_host_buffer<int32_t[]>(queue, nSeeds);
+        std::copy(pixelOfSeed.begin(), pixelOfSeed.end(), pixelOfSeedH.data());
+        pixelOfSeedD.emplace(cms::alpakatools::make_device_buffer<int32_t[]>(queue, nSeeds));
+        alpaka::memcpy(queue, *pixelOfSeedD, pixelOfSeedH);
+        pixelRows = {pixelOfSeedD->data(), states.const_view(), states.const_view().metadata().size()};
+        mkfitdev::lstseeds::applyPixelSeedStates(
+            queue, seedsD.view(), nSeeds, pixelRows.pixIdx, pixelRows.states, pixelRows.nStates);
+        // the device seed state of the LST seeds with OT hits
+        const auto lstSeedCfg = ::mkfitdev::lstseeds::creatorConfig(creatorMinOneOverPtError_,
+                                                                    creatorOriginTransverseErrorMultiplier_,
+                                                                    propagatorMaxDPhi_,
+                                                                    iSetup.getData(mfToken_).nominalValue(),
+                                                                    ::mkfitdev::lstseeds::kLstRegionPtMin,
+                                                                    ::mkfitdev::lstseeds::kLstRegionOriginRadius,
+                                                                    ::mkfitdev::lstseeds::kLstRegionOriginHalfLength);
+        mkfitdev::lstseeds::fitLstSeeds(
+            queue, esD.view(), ev.hits(), seedsD.view(), nSeeds, lstSeedCfg, pixelRows);
+      }
       const auto memory =
           mkfitdev::kCpuBackend ? memory_.makeOrGet([] { return new BuildMemory(); }) : std::make_shared<BuildMemory>();
       memory->prepare(queue, nSeeds, hotPool_, buildConfig.v2cfg.vp.max_presel_hits, v2p2NodesPerSeed_);
@@ -449,13 +532,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       return clean;
     }
 
-    const edm::EDGetTokenT<MkFitSeedWrapper> seedsToken_;
-    const edm::EDGetTokenT<edm::View<TrajectorySeed>> trajectorySeedsToken_;
+    edm::EDGetTokenT<MkFitSeedWrapper> seedsToken_;
+    edm::EDGetTokenT<edm::View<TrajectorySeed>> trajectorySeedsToken_;
+    edm::ESGetToken<TrackerGeometry, TrackerDigiGeometryRecord> trackerGeomToken_;
+    device::EDGetToken<mkfitdev::TrackSoADeviceCollection> deviceSeedsToken_;
+    bool deviceSeeds_ = false;
+    // mkfit::Track's default status word, the status of the device seed rows (as MkFitSeedConverter's seeds)
+    const uint32_t defaultSeedStatus_ = [] {
+      const mkfit::Track track;
+      const auto status = track.getStatus();
+      uint32_t bits;
+      std::memcpy(&bits, &status, sizeof(bits));
+      return bits;
+    }();
     const device::EDGetToken<mkfitdev::EventOfHitsDeviceCollection> eohToken_;
     const edm::EDGetTokenT<reco::BeamSpot> beamSpotToken_;  // EOH beam spot: backward-search gate, duplicate cleaner
     edm::ESGetToken<mkfit::IterationConfig, TrackerRecoGeometryRecord> iterConfigToken_;  // host seed preparation
     const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> mfToken_;
-    const edm::ESGetToken<TrackerGeometry, TrackerDigiGeometryRecord> trackerGeomToken_;
     const device::ESGetToken<::mkfitdev::ESData<Device>, TrackerRecoGeometryRecord> esToken_;
     const edm::ESGetToken<::mkfitdev::ESDataHost, TrackerRecoGeometryRecord> esHostToken_;
     const device::EDPutToken<mkfitdev::TrackSoADeviceCollection> tracksToken_;
@@ -464,6 +557,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const int v2p2NodesPerSeed_;
     const device::EDPutToken<mkfitdev::MkFitStatusDeviceObject> statusToken_;
     const edm::EDPutTokenT<unsigned long long> queueToken_;
+    const double creatorMinOneOverPtError_;
+    const double creatorOriginTransverseErrorMultiplier_;
+    const double propagatorMaxDPhi_;
+    device::EDGetToken<mkfitdev::TrackSoADeviceCollection> pixelStatesToken_;
+    edm::EDGetTokenT<std::vector<int>> pixelOfSeedToken_;
+    std::vector<device::EDGetToken<mkfitdev::MkFitStatusDeviceObject>> statusInputTokens_;
     ::mkfitdev::BuildModuleConfig moduleCfg_;
     mutable edm::ReusableObjectHolder<BuildMemory> memory_;
   };
