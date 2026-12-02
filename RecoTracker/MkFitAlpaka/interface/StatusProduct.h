@@ -25,6 +25,12 @@ namespace mkfitdev {
     kCpeClusterRefErrors,  // device fit CPE clusters: mkFit pixel rows whose (module, originalId) names no SoA cluster
     kV2p2NodeOverflow,     // v2p2: in-layer nodes lost because the node pool was full (V2p2Counters nNodeOverflow)
     kV2p2NanScore,         // v2p2: end-of-layer selections that ranked a NaN score (V2p2Counters nNanScore)
+    kPixSeedTooManyHits,   // hltInputLSTDevice: pixel tracks with > kMaxPixSeedHits hits (no pLS for them)
+    kPixSeedNoRow,         // hltInputLSTDevice: pixel-track hits without a device EventOfHits row (no pLS)
+    kPixSeedNoLayer,       // hltInputLSTDevice: pixel-track hits on a row without an mkFit layer (no pLS)
+    kPixTrackBadHitCount,  // hltInputLSTDevice: tight pixel tracks with too many or too few hits (no pLS)
+    kPixTrackNoLegacyKey,  // hltInputLSTDevice: pixel-track hits without a legacy cluster key
+    kPixTrackNotFinite,    // hltInputLSTDevice: pixel tracks with a non-finite state (no pLS)
     kNumStatusCounters
   };
 
@@ -61,6 +67,18 @@ namespace mkfitdev {
         return "v2p2NodeOverflow";
       case kV2p2NanScore:
         return "v2p2NanScore";
+      case kPixSeedTooManyHits:
+        return "pixSeedTooManyHits";
+      case kPixSeedNoRow:
+        return "pixSeedNoRow";
+      case kPixSeedNoLayer:
+        return "pixSeedNoLayer";
+      case kPixTrackBadHitCount:
+        return "pixTrackBadHitCount";
+      case kPixTrackNoLegacyKey:
+        return "pixTrackNoLegacyKey";
+      case kPixTrackNotFinite:
+        return "pixTrackNotFinite";
       default:
         return "unused";
     }

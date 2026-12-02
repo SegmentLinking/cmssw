@@ -39,6 +39,7 @@
   <use name="CondFormats/SiPixelObjects"/>
   <use name="CondFormats/SiPixelTransient"/>
   <use name="DataFormats/BeamSpot"/>
+  <use name="DataFormats/Math"/>
   <use name="DataFormats/Phase2TrackerCluster"/>
   <use name="DataFormats/Portable"/>
   <use name="DataFormats/SiPixelCluster"/>
@@ -48,6 +49,7 @@
   <use name="DataFormats/SiStripDetId"/>
   <use name="DataFormats/SoATemplate"/>
   <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/TrackSoA"/>
   <use name="DataFormats/TrackerCommon"/>
   <use name="DataFormats/TrackerRecHit2D"/>
   <use name="DataFormats/TrackingRecHit"/>
@@ -71,9 +73,11 @@
   <use name="RecoTracker/MkFit"/>
   <use name="RecoTracker/MkFitAlpaka"/>
   <use name="RecoTracker/MkFitCore"/>
+  <use name="RecoTracker/LSTGeometry"/>
   <use name="RecoTracker/Record"/>
   <use name="TrackingTools/DetLayers"/>
   <use name="TrackingTools/TrajectoryState"/>
+  <use name="eigen"/>
   <flags ALPAKA_BACKENDS="1"/>
   <flags EDM_PLUGIN="1"/>
 </library>
