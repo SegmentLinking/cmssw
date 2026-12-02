@@ -23,6 +23,8 @@ namespace mkfitdev {
   constexpr int kMaxSeedHits = 32;
   // IterationConfig of the LST step: m_n_regions = 5 (TrackerInfo::EtaRegion).
   constexpr int kNSeedRegions = 5;
+  // MkBuilder::begin_event's start value of m_seedMinLastLayer (no seed in the region)
+  constexpr int kNoMinLastLayer = 9999;
 
   // Why the import rejects a seed: invalid errors, as MkFitCore's seed_post_cleaning, or a hit that is not a registered
   // hit of its layer, which MkFitCore does not check.
