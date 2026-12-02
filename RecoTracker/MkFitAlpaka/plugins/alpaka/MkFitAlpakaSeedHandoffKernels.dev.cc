@@ -156,7 +156,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
             continue;
           }
           // T5 / T4 / pT3 / pT5 in LSTOutputConverter's hit order: the pixel seed's IT hits (barrel, then endcap), then
-          // the OT hits per LST logical layer, ranked within a layer by (subdetector, span key)
+          // the OT hits per LST logical layer, ranked within a layer by (subdetector, sensor-plane distance)
           ListHit slotHits[kOTSlots][kSlotCapacity];
           int slotN[kOTSlots];
           for (int b = 0; b < kOTSlots; ++b)
@@ -211,8 +211,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
               err = true;
               break;
             }
-            // rank of each hit of the slot on (subdetector, span key), equal keys in arrival order as the host's sort
-            // of short lists
+            // rank of each hit of the slot on (subdetector, sensor-plane distance), equal keys in arrival order as the
+            // host's sort of short lists
             for (int k = 0; k < slotN[b]; ++k) {
               DetInfo const& dk = dets[slotHits[b][k].det];
               int rank = 0;
@@ -231,16 +231,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
           }
           // LSTOutputConverter's selections, in place (the selected hits keep their order)
           int ns = 0;
-          int32_t firstLayer = -1;
+          uint32_t firstStack = 0;
           for (int k = 0; k < n; ++k) {
             DetInfo const& di = dets[list[k].det];
-            if (type == ::lst::LSTObjType::T5 && ns < 2 && di.type != 1)
-              continue;  // the first two should be P
-            if (type == ::lst::LSTObjType::T4) {
-              if (ns == 0)
-                firstLayer = di.topoLayer;
-              else if (di.topoLayer == firstLayer && di.type == 2)
+            if (isT5orT4 && ns < 2) {
+              // the helix starts from two hits on different modules and not on a PS strip sensor (T5 and T4 alike)
+              if (di.type == 2 || (ns == 1 && di.stack == firstStack))
                 continue;
+              if (ns == 0)
+                firstStack = di.stack;
             }
             list[ns++] = list[k];
           }
