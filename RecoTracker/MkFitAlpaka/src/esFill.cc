@@ -22,7 +22,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/hits/HitSoA.h"
 #include "RecoTracker/MkFitAlpaka/interface/math/HitConstants.h"
 #include "RecoTracker/MkFitAlpaka/interface/math/Config.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 
 namespace mkfitdev {
 

@@ -19,7 +19,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/SupportedConfig.h"
 #include "RecoTracker/MkFitAlpaka/interface/es/ESData.h"
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2Config.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 
 namespace {
   // the device copies of the MkFinderV2p2 knobs (interface/v2p2/V2p2Config.h), checked at compile time

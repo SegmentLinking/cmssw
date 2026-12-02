@@ -2,7 +2,8 @@
 #define RecoTracker_MkFitAlpaka_src_alpaka_v2p2_MkFinderV2p2Structures_h
 
 // Portable copy of RecoTracker/MkFitCore/src/MkFinderV2p2Structures.h / .cc: the operations on the V2p2SoA.h storage
-// (CandIncoming's bounded pqueue, TrackCand accessors, the in-layer Kalman batch), templated on N like src/alpaka/prop.
+// (CandIncoming's bounded pqueue, TrackCand accessors, the in-layer Kalman batch), templated on N like
+// interface/alpaka/prop.
 
 #include <cmath>
 #include <cstdint>
@@ -17,8 +18,8 @@
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2Config.h"
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2SoA.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/Packers.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PlaneSteps.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PlaneSteps.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/select/MiniPropagators.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {

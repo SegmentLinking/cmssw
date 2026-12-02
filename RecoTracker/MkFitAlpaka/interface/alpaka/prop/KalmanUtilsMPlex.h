@@ -1,5 +1,5 @@
-#ifndef RecoTracker_MkFitAlpaka_src_alpaka_prop_KalmanUtilsMPlex_h
-#define RecoTracker_MkFitAlpaka_src_alpaka_prop_KalmanUtilsMPlex_h
+#ifndef RecoTracker_MkFitAlpaka_interface_alpaka_prop_KalmanUtilsMPlex_h
+#define RecoTracker_MkFitAlpaka_interface_alpaka_prop_KalmanUtilsMPlex_h
 
 // Portable transliteration of the plane-local MkFitCore Kalman operations of the Phase-2 LST step (KalmanUtilsMPlex,
 // PlaneSteps.h, FinalFit.cc's update): same names and argument order, templated on N; the CPE hook is a functor.
@@ -7,7 +7,7 @@
 #include <cmath>
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
