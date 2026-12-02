@@ -137,6 +137,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                      LstSeedFitConfig const& cfg,
                      ::mkfitdev::lstseeds::PixSeedBeam const& beam);
 
+  // the beam-line part of fitPixelSeeds alone: for every row r < n of `out` with status kPixOk (par, err, charge = the
+  // state on the last hit) the state at the beam-line PCA, pcaStatus, ptErr and etaErr. Asynchronous in `queue`.
+  void pcaPixelSeeds(Queue& queue,
+                     ::mkfitdev::lstseeds::PixSeedOut* out,
+                     int32_t n,
+                     ::mkfitdev::lstseeds::PixSeedBeam const& beam);
+
   // seed rows with a pixel track (pixIdx[s] >= 0) take its state from `states` (as LSTOutputConverter's seed =
   // *pixelSeed), except the rows the creator fit makes (kCreatorFitCharge) and pixel tracks without a state (charge 0)
   void applyPixelSeedStates(Queue& queue,
