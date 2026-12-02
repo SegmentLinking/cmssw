@@ -8,6 +8,7 @@
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 
+#include "RecoTracker/MkFitAlpaka/interface/math/PcaToBeamLine.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/LstSuperbin.h"
 
 #include "MkFitAlpakaLstInputKernels.h"
@@ -21,6 +22,130 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
   using ::mkfitdev::lstin::kScanChunk;
 
   namespace {
+    // hit i of nh of a pLS: the stored slots (the first kPLSHits - 1 hits and the last one) and hitDetBits (bit i for
+    // the first hits, the last bit is the last hit)
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE void storeHit(uint32_t i,
+                                                 uint32_t nh,
+                                                 uint32_t nToBits,
+                                                 uint32_t k,
+                                                 bool ot,
+                                                 uint32_t (&key)[kPLSHits],
+                                                 bool (&isOT)[kPLSHits],
+                                                 uint8_t& bits) {
+      const int slot = i + 1 < kPLSHits ? int(i) : (i + 1 == nh ? kPLSHits - 1 : -1);
+      if (slot >= 0) {
+        key[slot] = k;
+        isOT[slot] = ot;
+      }
+      if (i + 1 < nToBits)
+        bits |= uint8_t(ot) << i;
+      if (i + 1 == nh)
+        bits |= uint8_t(ot) << (nToBits - 1);
+    }
+
+    // the pLS of one pixel seed from its device creator state `fit` (status kPixOk): the LSTInputProducer quantities of
+    // the host seed and its pseudo-hits. nh: the seed's hits; key / isOT: the stored hits (the first three and the last
+    // one, kNoKey: none); bits: hitDetBits. Below the pT cut pls is left as it is (pass 0).
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE void plsFromKF(Acc1D const& acc,
+                                                  ::mkfitdev::lstseeds::PixSeedOut const& fit,
+                                                  Params const& p,
+                                                  uint32_t nh,
+                                                  uint8_t bits,
+                                                  uint32_t const (&key)[kPLSHits],
+                                                  bool const (&isOT)[kPLSHits],
+                                                  uint32_t const* otDetId,
+                                                  uint16_t const* otClust,
+                                                  int32_t seedIdx,
+                                                  PLS& pls) {
+      // the LSTInputProducer quantities of the host seed from the device creator: the state on the last hit
+      // (r3LH, p3LH, charge) and its state at the beam-line PCA (p3PCA, dxy, dz, ptErr, etaErr)
+      int q = fit.charge;
+      const float lx = fit.par[0], ly = fit.par[1], lz = fit.par[2];
+      const float iptL = fit.par[3], phL = fit.par[4], thL = fit.par[5];
+      const float pxL = std::cos(phL) / iptL;
+      const float pyL = std::sin(phL) / iptL;
+      const float pzL = std::cos(thL) / std::sin(thL) / iptL;
+      float px0 = 0.f, py0 = 0.f, pz0 = 0.f, dxy = 0.f, dz = 0.f;
+      const bool pcaOk = fit.pcaStatus == 0;
+      if (pcaOk) {
+        px0 = fit.pcaPx;
+        py0 = fit.pcaPy;
+        pz0 = fit.pcaPz;
+        const float ptP = std::sqrt(px0 * px0 + py0 * py0);
+        dxy = (-(fit.pcaX - p.bsx) * py0 + (fit.pcaY - p.bsy) * px0) / ptP;
+        dz = (fit.pcaZ - p.bsz) - ((fit.pcaX - p.bsx) * px0 + (fit.pcaY - p.bsy) * py0) / ptP * (pz0 / ptP);
+      } else {  // the host: an invalid PCA state gives zero PCA fields and errors, charge 0 (kept)
+        q = 0;
+      }
+      const float ptIn = std::sqrt(pxL * pxL + pyL * pyL);
+      const float ptErr = pcaOk ? fit.ptErr : 0.f;
+      const float etaErr = pcaOk ? fit.etaErr : 0.f;
+
+      if (!(ptIn > p.ptCut - 2 * ptErr))
+        return;
+      const float phiL = std::atan2(pyL, pxL);
+      // ROOT::Math::VectorUtil::DeltaPhi(p3LH, r3LH)
+      const float dPhi = reco::deltaPhi(std::atan2(ly, lx), phiL);
+      int8_t pixtype;
+      if (ptIn >= 2.0f)
+        pixtype = ::lst::PixelType::kHighPt;
+      else if (ptIn >= (p.ptCut - 2 * ptErr) and ptIn < 2.0f)
+        pixtype = dPhi >= 0 ? ::lst::PixelType::kLowPtPosCurv : ::lst::PixelType::kLowPtNegCurv;
+      else
+        return;
+
+      // ::lst::calculateR3FromPCA
+      const float ptP = std::sqrt(px0 * px0 + py0 * py0);
+      const float pP = std::sqrt(px0 * px0 + py0 * py0 + pz0 * pz0);
+      const float vz = dz * ptP * ptP / pP / pP;
+      const float vx = -dxy * py0 / ptP - px0 / pP * pz0 / pP * dz;
+      const float vy = dxy * px0 / ptP - py0 / pP * pz0 / pP * dz;
+      const float etaP = ptP > 0.f ? alpaka::math::asinh(acc, pz0 / ptP) : 0.f;  // ROOT's eta of a null vector
+      const float phiP = std::atan2(py0, px0);
+
+      pls.pass = 1;
+      pls.seedIdx = seedIdx;
+      pls.charge = q;
+      pls.nHits = nh;
+      pls.nToSoA = nh < uint32_t(kPLSHits) ? nh : kPLSHits;
+      pls.hitDetBits = bits;
+      pls.isQuad = nh > 3;
+      pls.pixelType = pixtype;
+      pls.ptIn = ptIn;
+      pls.ptErr = ptErr;
+      pls.px = pxL;
+      pls.py = pyL;
+      pls.pz = pzL;
+      pls.etaErr = etaErr;
+      pls.eta = alpaka::math::asinh(acc, pzL / ptIn);
+      pls.phi = phiL;
+      pls.deltaPhi = dPhi;
+      // pseudo-hits as ::lst::prepareInput
+      pls.x[0] = vx;
+      pls.y[0] = vy;
+      pls.z[0] = vz;
+      pls.x[1] = ptP;
+      pls.y[1] = etaP;
+      pls.z[1] = phiP;
+      pls.x[2] = lx;
+      pls.y[2] = ly;
+      pls.z[2] = lz;
+      for (int s = 3; s < kPLSHits; ++s) {
+        pls.x[s] = lx;
+        pls.y[s] = dxy;
+        pls.z[s] = dz;
+      }
+      // detid / cluster size of the stored hits (the last stored slot holds the last hit)
+      for (int s = 0; s < kPLSHits; ++s) {
+        const uint32_t k = key[s];
+        const bool ot = isOT[s];
+        pls.detid[s] = ot ? (k != kNoKey ? otDetId[k] : 0u) : ::lst::kPixelModuleId;
+        pls.clust[s] = ot ? (k != kNoKey ? otClust[k] : uint16_t(0)) : uint16_t(1);
+        pls.idx[s] = key[s];
+      }
+      pls.superbin = ::mkfitdev::lstin::lstSuperbin(etaP, phiP, dz);
+    }
+
     struct KernelPLSCompute {
       ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                     ::reco::TrackBlocksConstView tracks,
@@ -86,105 +211,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
               k = (id - p.nPixelSoA) < p.nOTSoA ? otKey[id - p.nPixelSoA] : kNoKey;
             if (k == kNoKey)
               alpaka::atomicAdd(acc, &counts[::mkfitdev::lstin::kCountNoLegacyKey], 1u, alpaka::hierarchy::Blocks{});
-            const int slot = i + 1 < kPLSHits ? int(i) : (i + 1 == nh ? kPLSHits - 1 : -1);
-            if (slot >= 0) {
-              key[slot] = k;
-              isOT[slot] = ot;
-            }
-            // hitDetBits: bit i for the first hits, the last bit is the last hit
-            if (i + 1 < nToBits)
-              bits |= uint8_t(ot) << i;
-            if (i + 1 == nh)
-              bits |= uint8_t(ot) << (nToBits - 1);
+            storeHit(i, nh, nToBits, k, ot, key, isOT, bits);
           }
 
-          // the LSTInputProducer quantities of the host seed from the device creator: the state on the last hit
-          // (r3LH, p3LH, charge) and its state at the beam-line PCA (p3PCA, dxy, dz, ptErr, etaErr)
-          int q = fit.charge;
-          const float lx = fit.par[0], ly = fit.par[1], lz = fit.par[2];
-          const float iptL = fit.par[3], phL = fit.par[4], thL = fit.par[5];
-          const float pxL = std::cos(phL) / iptL;
-          const float pyL = std::sin(phL) / iptL;
-          const float pzL = std::cos(thL) / std::sin(thL) / iptL;
-          float px0 = 0.f, py0 = 0.f, pz0 = 0.f, dxy = 0.f, dz = 0.f;
-          const bool pcaOk = fit.pcaStatus == 0;
-          if (pcaOk) {
-            px0 = fit.pcaPx;
-            py0 = fit.pcaPy;
-            pz0 = fit.pcaPz;
-            const float ptP = std::sqrt(px0 * px0 + py0 * py0);
-            dxy = (-(fit.pcaX - p.bsx) * py0 + (fit.pcaY - p.bsy) * px0) / ptP;
-            dz = (fit.pcaZ - p.bsz) - ((fit.pcaX - p.bsx) * px0 + (fit.pcaY - p.bsy) * py0) / ptP * (pz0 / ptP);
-          } else {  // the host: an invalid PCA state gives zero PCA fields and errors, charge 0 (kept)
-            q = 0;
-          }
-          const float ptIn = std::sqrt(pxL * pxL + pyL * pyL);
-          const float ptErr = pcaOk ? fit.ptErr : 0.f;
-          const float etaErr = pcaOk ? fit.etaErr : 0.f;
-
-          if (!(ptIn > p.ptCut - 2 * ptErr))
-            continue;
-          const float phiL = std::atan2(pyL, pxL);
-          // ROOT::Math::VectorUtil::DeltaPhi(p3LH, r3LH)
-          const float dPhi = reco::deltaPhi(std::atan2(ly, lx), phiL);
-          int8_t pixtype;
-          if (ptIn >= 2.0f)
-            pixtype = ::lst::PixelType::kHighPt;
-          else if (ptIn >= (p.ptCut - 2 * ptErr) and ptIn < 2.0f)
-            pixtype = dPhi >= 0 ? ::lst::PixelType::kLowPtPosCurv : ::lst::PixelType::kLowPtNegCurv;
-          else
-            continue;
-
-          // ::lst::calculateR3FromPCA
-          const float ptP = std::sqrt(px0 * px0 + py0 * py0);
-          const float pP = std::sqrt(px0 * px0 + py0 * py0 + pz0 * pz0);
-          const float vz = dz * ptP * ptP / pP / pP;
-          const float vx = -dxy * py0 / ptP - px0 / pP * pz0 / pP * dz;
-          const float vy = dxy * px0 / ptP - py0 / pP * pz0 / pP * dz;
-          const float etaP = ptP > 0.f ? alpaka::math::asinh(acc, pz0 / ptP) : 0.f;  // ROOT's eta of a null vector
-          const float phiP = std::atan2(py0, px0);
-
-          pls.pass = 1;
-          pls.seedIdx = seedIdx;
-          pls.charge = q;
-          pls.nHits = nh;
-          pls.nToSoA = nh < uint32_t(kPLSHits) ? nh : kPLSHits;
-          pls.hitDetBits = bits;
-          pls.isQuad = nh > 3;
-          pls.pixelType = pixtype;
-          pls.ptIn = ptIn;
-          pls.ptErr = ptErr;
-          pls.px = pxL;
-          pls.py = pyL;
-          pls.pz = pzL;
-          pls.etaErr = etaErr;
-          pls.eta = alpaka::math::asinh(acc, pzL / ptIn);
-          pls.phi = phiL;
-          pls.deltaPhi = dPhi;
-          // pseudo-hits as ::lst::prepareInput
-          pls.x[0] = vx;
-          pls.y[0] = vy;
-          pls.z[0] = vz;
-          pls.x[1] = ptP;
-          pls.y[1] = etaP;
-          pls.z[1] = phiP;
-          pls.x[2] = lx;
-          pls.y[2] = ly;
-          pls.z[2] = lz;
-          for (int s = 3; s < kPLSHits; ++s) {
-            pls.x[s] = lx;
-            pls.y[s] = dxy;
-            pls.z[s] = dz;
-          }
-          // detid / cluster size of the stored hits (the last stored slot holds the last hit)
-          for (int s = 0; s < kPLSHits; ++s) {
-            const uint32_t k = key[s];
-            const bool ot = isOT[s];
-            pls.detid[s] = ot ? (k != kNoKey ? otDetId[k] : 0u) : ::lst::kPixelModuleId;
-            pls.clust[s] = ot ? (k != kNoKey ? otClust[k] : uint16_t(0)) : uint16_t(1);
-            pls.idx[s] = key[s];
-          }
-          pls.superbin = ::mkfitdev::lstin::lstSuperbin(etaP, phiP, dz);
+          plsFromKF(acc, fit, p, nh, bits, key, isOT, otDetId, otClust, seedIdx, pls);
         }
       }
     };
@@ -293,6 +323,87 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
           for (int k = 0; k < 21; ++k)
             states[e].errors().v[k] = kf[t].err[k];
           states[e].charge() = static_cast<int16_t>(kf[t].charge);
+        }
+      }
+    };
+
+    // generic pixel seeds (seed rows: TrackSoA, row = seed index): the state on the last hit as the creator's output
+    // (charge 0 or a non-finite state: no seed; pcaPixelSeeds adds the beam-line PCA); with plsStates (nPls rows) the
+    // state of row e there instead where its charge is not 0 (the state the pLS starts from, e.g. at the last pixel hit)
+    struct KernelSeedRowsToKF {
+      ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                    ::mkfitdev::TrackSoAConstView seeds,
+                                    uint32_t n,
+                                    ::mkfitdev::TrackSoAConstView plsStates,
+                                    uint32_t nPls,
+                                    ::mkfitdev::lstseeds::PixSeedOut* out) const {
+        for (uint32_t e : uniform_elements(acc, n)) {
+          ::mkfitdev::lstseeds::PixSeedOut& o = out[e];
+          o.pcaStatus = ::mkfitdev::pca::kPcaFailed;
+          bool ok = seeds[e].charge() != 0;
+          const bool own = !(ok && e < nPls && plsStates[e].charge() != 0);
+          auto const st = own ? seeds[e] : plsStates[e];
+          for (int k = 0; k < 6; ++k) {
+            o.par[k] = st.params().v[k];
+            ok = ok && std::isfinite(o.par[k]);
+          }
+          for (int k = 0; k < 21; ++k) {
+            o.err[k] = st.errors().v[k];
+            ok = ok && std::isfinite(o.err[k]);
+          }
+          o.charge = st.charge();
+          o.status = ok ? ::mkfitdev::lstseeds::kPixOk : ::mkfitdev::lstseeds::kPixNotFitted;
+        }
+      }
+    };
+
+    // generic pixel seeds: the pLS of every seed row (the counterpart of KernelPLSCompute); a hit is an outer-tracker hit
+    // when its mkFit layer is not a pixel layer, its index is the cluster key (the LST hit index); seedIdx = the row
+    struct KernelPLSFromSeedRows {
+      ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                    ::mkfitdev::TrackSoAConstView seeds,
+                                    ::mkfitdev::LayerInfoSoA::ConstView layers,
+                                    uint32_t n,
+                                    ::mkfitdev::lstseeds::PixSeedOut const* kf,
+                                    uint32_t const* otDetId,
+                                    uint16_t const* otClust,
+                                    Params p,
+                                    PLS* scratch,
+                                    uint32_t* counts) const {
+        for (uint32_t e : uniform_elements(acc, n)) {
+          PLS& pls = scratch[e];
+          pls.pass = 0;
+          pls.nToSoA = 0;
+          const int nTot = seeds[e].nTotalHits();
+          if (seeds[e].charge() == 0 && nTot == 0)
+            continue;  // not a seed
+          uint32_t nh = 0;
+          for (int h = 0; h < nTot; ++h)
+            nh += seeds[e].hits().hot[h].index >= 0;
+          if (nh > uint32_t(kMaxTrackHits) || nh < 3) {
+            alpaka::atomicAdd(acc, &counts[::mkfitdev::lstin::kCountBadHitCount], 1u, alpaka::hierarchy::Blocks{});
+            continue;
+          }
+          if (kf[e].status != ::mkfitdev::lstseeds::kPixOk) {
+            alpaka::atomicAdd(acc, &counts[::mkfitdev::lstin::kCountNotFinite], 1u, alpaka::hierarchy::Blocks{});
+            continue;
+          }
+          uint32_t key[kPLSHits];
+          bool isOT[kPLSHits];
+          for (int s = 0; s < kPLSHits; ++s) {
+            key[s] = kNoKey;
+            isOT[s] = false;
+          }
+          uint8_t bits = 0;
+          const uint32_t nToBits = nh < ::lst::kMaxPLSHitBitsInHitsSoA ? nh : ::lst::kMaxPLSHitBitsInHitsSoA;
+          uint32_t i = 0;
+          for (int h = 0; h < nTot; ++h) {
+            const auto hot = seeds[e].hits().hot[h];
+            if (hot.index < 0)
+              continue;
+            storeHit(i++, nh, nToBits, uint32_t(hot.index), !layers[hot.layer].is_pixel(), key, isOT, bits);
+          }
+          plsFromKF(acc, kf[e], p, nh, bits, key, isOT, otDetId, otClust, int32_t(e), pls);
         }
       }
     };
@@ -430,6 +541,36 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
     };
   }  // namespace
 
+  namespace {
+    // pLS index and pseudo-hit offset per scratch row: per chunk of kScanChunk rows the pLS and pseudo-hit counts, a
+    // serial scan over the chunks, then the per-row offsets
+    void scanPLS(Queue& queue, uint32_t maxTracks, PLS* scratch, uint32_t* pIdx, uint32_t* hOff, uint32_t* counts) {
+      const uint32_t nChunks = divide_up_by(maxTracks, kScanChunk);
+      // chunk sums: counts[kNCounts .. kNCounts + 2 nChunks) (the producer sizes the counts buffer)
+      uint32_t* chunkP = counts + ::mkfitdev::lstin::kNCounts;
+      uint32_t* chunkH = chunkP + nChunks;
+      alpaka::exec<Acc1D>(queue,
+                          make_workdiv<Acc1D>(divide_up_by(nChunks, 64u), 64u),
+                          KernelChunkCount{},
+                          scratch,
+                          maxTracks,
+                          nChunks,
+                          chunkP,
+                          chunkH);
+      alpaka::exec<Acc1D>(queue, make_workdiv<Acc1D>(1, 1), KernelChunkScan{}, nChunks, chunkP, chunkH, counts);
+      alpaka::exec<Acc1D>(queue,
+                          make_workdiv<Acc1D>(divide_up_by(nChunks, 64u), 64u),
+                          KernelChunkOffsets{},
+                          scratch,
+                          maxTracks,
+                          nChunks,
+                          chunkP,
+                          chunkH,
+                          pIdx,
+                          hOff);
+    }
+  }  // namespace
+
   void launchPLS(Queue& queue,
                  ::reco::TrackBlocksConstView tracks,
                  uint32_t maxTracks,
@@ -461,29 +602,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
                         scratch,
                         counts,
                         kf);
-    const uint32_t nChunks = divide_up_by(maxTracks, kScanChunk);
-    // chunk sums: counts[kNCounts .. kNCounts + 2 nChunks) (the producer sizes the counts buffer)
-    uint32_t* chunkP = counts + ::mkfitdev::lstin::kNCounts;
-    uint32_t* chunkH = chunkP + nChunks;
-    alpaka::exec<Acc1D>(queue,
-                        make_workdiv<Acc1D>(divide_up_by(nChunks, 64u), 64u),
-                        KernelChunkCount{},
-                        scratch,
-                        maxTracks,
-                        nChunks,
-                        chunkP,
-                        chunkH);
-    alpaka::exec<Acc1D>(queue, make_workdiv<Acc1D>(1, 1), KernelChunkScan{}, nChunks, chunkP, chunkH, counts);
-    alpaka::exec<Acc1D>(queue,
-                        make_workdiv<Acc1D>(divide_up_by(nChunks, 64u), 64u),
-                        KernelChunkOffsets{},
-                        scratch,
-                        maxTracks,
-                        nChunks,
-                        chunkP,
-                        chunkH,
-                        pIdx,
-                        hOff);
+    scanPLS(queue, maxTracks, scratch, pIdx, hOff, counts);
   }
 
   void launchPixSeedStates(Queue& queue,
@@ -558,6 +677,48 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
                           scratch,
                           pIdx,
                           hOff);
+  }
+
+  void launchPLSFromSeedRows(Queue& queue,
+                             ::mkfitdev::TrackSoAConstView seeds,
+                             ::mkfitdev::TrackSoAConstView plsStates,
+                             uint32_t nPls,
+                             ::mkfitdev::LayerInfoSoA::ConstView layers,
+                             uint32_t n,
+                             uint32_t const* otDetId,
+                             uint16_t const* otClust,
+                             Params p,
+                             ::mkfitdev::lstseeds::PixSeedBeam const& beam,
+                             ::mkfitdev::lstseeds::PixSeedOut* kf,
+                             PLS* scratch,
+                             uint32_t* pIdx,
+                             uint32_t* hOff,
+                             uint32_t* counts) {
+    if (n == 0)
+      return;
+    constexpr uint32_t kBlock = 128;
+    alpaka::exec<Acc1D>(queue,
+                        make_workdiv<Acc1D>(divide_up_by(n, kBlock), kBlock),
+                        KernelSeedRowsToKF{},
+                        seeds,
+                        n,
+                        plsStates,
+                        nPls,
+                        kf);
+    ::ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds::pcaPixelSeeds(queue, kf, int32_t(n), beam);
+    alpaka::exec<Acc1D>(queue,
+                        make_workdiv<Acc1D>(divide_up_by(n, kBlock), kBlock),
+                        KernelPLSFromSeedRows{},
+                        seeds,
+                        layers,
+                        n,
+                        kf,
+                        otDetId,
+                        otClust,
+                        p,
+                        scratch,
+                        counts);
+    scanPLS(queue, n, scratch, pIdx, hOff, counts);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin
