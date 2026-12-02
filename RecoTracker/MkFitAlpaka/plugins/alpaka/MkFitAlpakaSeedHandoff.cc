@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "DataFormats/GeometryVector/interface/GlobalPoint.h"
 #include "DataFormats/SiPixelDetId/interface/PixelSubdetector.h"
 #include "DataFormats/TrackReco/interface/Track.h"
 #include "DataFormats/TrackReco/interface/TrackExtra.h"
@@ -81,7 +82,7 @@ namespace mkfitdev::handoff {
       t->base.assign(nL + 1, 0);
       for (int l = 0; l < nL; ++l)
         t->base[l + 1] = t->base[l] + ti[l].n_modules();
-      t->dets.assign(std::max(t->base[nL], 1), DetInfo{0.f, -1, -1, 0, 0, 0, 0, 0});
+      t->dets.assign(std::max(t->base[nL], 1), DetInfo{0.f, -1, -1, 0, 0, 0, 0, 0, 0u});
       t->isPixel.assign(std::max(nL, 1), 0);
       std::unordered_map<uint32_t, GeomDet const*> detById;
       for (auto const* d : geom.dets())
@@ -112,11 +113,15 @@ namespace mkfitdev::handoff {
           e.sub = int16_t(sub);
           e.isOT = GeomDetEnumerators::isOuterTracker(sub);
           auto const& sf = d->surface();
-          e.sortKey = GeomDetEnumerators::isBarrel(sub) ? sf.rSpan().first : std::abs(sf.zSpan().first);
+          // LSTOutputConverter's order within a layer: the sensor plane nearer the origin first (localZ along the plane
+          // normal: the radius of a flat barrel plane, |z| in the endcap, the matching distance for a tilted module)
+          e.sortKey = std::abs(sf.localZ(GlobalPoint(0, 0, 0)));
           e.topoLayer = int32_t(topo.layer(id));
           e.barrel = GeomDetEnumerators::isBarrel(sub);
-          if (e.isOT)  // the LST logical layer: barrel layers 1-6, endcap disks 7-11
+          if (e.isOT) {  // the LST logical layer: barrel layers 1-6, endcap disks 7-11
             e.slot = int8_t(e.barrel ? e.topoLayer : 6 + e.topoLayer);
+            e.stack = topo.stack(id);
+          }
           if (auto const ti2 = typeById.find(id.rawId()); ti2 != typeById.end()) {
             e.type = ti2->second;
           } else if (d->isLeaf()) {  // a sensor that is not a GeometricDet leaf: TrackerGeometry's scan
