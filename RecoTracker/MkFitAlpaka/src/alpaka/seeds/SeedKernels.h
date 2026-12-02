@@ -138,7 +138,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
         for (int r = 0; r < kNSeedRegions; ++r) {
           seeds.regionEnd().v[r] = binStart[(r + 1) * kSeedBinsPerRegion];
           // MkBuilder::import_seeds: "Fix min/max layers"
-          if (seeds.minLastLayer().v[r] == 9999)
+          if (seeds.minLastLayer().v[r] == ::mkfitdev::kNoMinLastLayer)
             seeds.minLastLayer().v[r] = -1;
           if (seeds.maxLastLayer().v[r] == 0)
             seeds.maxLastLayer().v[r] = -1;
