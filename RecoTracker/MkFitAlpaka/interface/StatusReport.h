@@ -33,8 +33,8 @@ namespace mkfitdev {
   inline bool warnIfNotClean(MkFitStatus const& status, std::string const& label) {
     if (isClean(status))
       return true;
-    edm::LogWarning("MkFitAlpakaStatus") << label << ": device chain status not clean (output differs from MkFitCore "
-                                         << "for a known reason): " << describeStatus(status);
+    edm::LogWarning("MkFitAlpakaStatus") << label << ": device chain status not clean (output differs from the "
+                                         << "reference for a known reason): " << describeStatus(status);
     return false;
   }
 
