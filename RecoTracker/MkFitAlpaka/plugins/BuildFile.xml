@@ -78,6 +78,8 @@
   <use name="RecoLocalTracker/SiPixelRecHits"/>
   <use name="RecoTracker/MkFit"/>
   <use name="RecoTracker/MkFitAlpaka"/>
+  <!-- the type lookups of the ES product (mkfitdev::ESData) -->
+  <use name="RecoTracker/MkFitAlpakaFormats"/>
   <use name="RecoTracker/MkFitCMS"/>
   <use name="RecoTracker/MkFitCore"/>
   <use name="RecoTracker/LSTGeometry"/>
