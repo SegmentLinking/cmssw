@@ -14,7 +14,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                    ::mkfitdev::SeedSoAView seeds,
                    int32_t n,
                    LstSeedFitConfig const& cfg,
-                   ::mkfitdev::lstseeds::PixelSeedRows const& pix) {
+                   ::mkfitdev::lstseeds::PixelSeedRows const& pix,
+                   ::mkfitdev::lstseeds::SeedFitCpe const& cpe) {
     if (n <= 0)
       return;
 #if !(defined(ALPAKA_ACC_GPU_CUDA_ENABLED) || defined(ALPAKA_ACC_GPU_HIP_ENABLED))
@@ -31,7 +32,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                           seeds,
                           n,
                           cfg,
-                          pix);
+                          pix,
+                          cpe);
       return;
     }
 #endif
@@ -47,7 +49,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                         seeds,
                         n,
                         cfg,
-                        pix);
+                        pix,
+                        cpe);
   }
 
   void fitPixelSeeds(Queue& queue,

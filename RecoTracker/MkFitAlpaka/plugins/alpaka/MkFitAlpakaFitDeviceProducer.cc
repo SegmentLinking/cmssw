@@ -45,94 +45,8 @@
 #include "RecoTracker/MkFitAlpaka/src/alpaka/engine/FitHandoff.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/fit/FitTracks.h"
 
+#include "MkFitAlpakaClusterCpe.h"
 #include "MkFitAlpakaReleaseOrder.h"
-
-namespace mkfitdev::cpe {
-
-  // PixelCPEGenericBase::collect_edge_charges without truncation (menu TruncatePixelCharge = False) + charge.
-  inline ClusterCpe clusterCpe(SiPixelCluster const& cl, int module) {
-    ClusterCpe cpe{};
-    cpe.module = module;
-    cpe.edges.minRow = cl.minPixelRow();
-    cpe.edges.maxRow = cl.maxPixelRow();
-    cpe.edges.minCol = cl.minPixelCol();
-    cpe.edges.maxCol = cl.maxPixelCol();
-    for (int k = 0; k < cl.size(); ++k) {
-      const auto px = cl.pixel(k);
-      const int row = px.x, col = px.y, adc = px.adc;
-      if (row == cpe.edges.minRow)
-        cpe.edges.qfX += adc;
-      if (row == cpe.edges.maxRow)
-        cpe.edges.qlX += adc;
-      if (col == cpe.edges.minCol)
-        cpe.edges.qfY += adc;
-      if (col == cpe.edges.maxCol)
-        cpe.edges.qlY += adc;
-    }
-    cpe.charge = cl.charge();
-    return cpe;
-  }
-
-  // CPE module of a pixel detId; a module unknown to the CPE tables is an error, as on the host
-  inline int cpeModule(CpeTablesHost const& tables, uint32_t detId) {
-    auto it = tables.rawToModule.find(detId);
-    if (it == tables.rawToModule.end())
-      throw cms::Exception("MkFitAlpakaFitCpe") << "pixel module " << detId << " is not in the CPE tables";
-    return it->second;
-  }
-
-  // clusterCpe() per mkFit pixel row (= legacy cluster key, as convertHits) with need[row] != 0 (every row when need is
-  // empty); needed rows without a cluster (no hit) get module -1, the other rows are untouched
-  inline void fillClusterCpe(edmNew::DetSetVector<SiPixelCluster> const& dsv,
-                             CpeTablesHost const& tables,
-                             uint32_t nPix,
-                             ClusterCpe* out,
-                             std::vector<uint8_t> const& need = {}) {
-    const bool all = need.empty();
-    auto const& data = dsv.data();
-    const SiPixelCluster* base = data.data();
-    for (auto const& ds : dsv) {
-      int mod = -2;  // looked up on the first filled cluster of the module
-      for (auto const& cl : ds) {
-        const uint32_t key = &cl - base;
-        if (key >= nPix || !(all || need[key]))
-          continue;
-        if (mod == -2)
-          mod = cpeModule(tables, ds.detId());
-        out[key] = clusterCpe(cl, mod);
-      }
-    }
-    for (uint32_t i = data.size(); i < nPix; ++i)
-      if (all || need[i]) {
-        out[i] = ClusterCpe{};
-        out[i].module = -1;
-      }
-  }
-
-  // Device mode: per mkFit pixel row the SoA module index and the SoA cluster id (SiPixelCluster::originalId).
-  // Returns false if a cluster has no originalId (persisted clusters): the caller falls back to the host computation.
-  inline bool fillClusterRefs(edmNew::DetSetVector<SiPixelCluster> const& dsv,
-                              CpeTablesHost const& tables,
-                              uint32_t nPix,
-                              ::mkfitdev::handoff::ClusterRef* out) {
-    auto const& data = dsv.data();
-    const SiPixelCluster* base = data.data();
-    for (auto const& ds : dsv) {
-      const int mod = cpeModule(tables, ds.detId());
-      for (auto const& cl : ds) {
-        const uint32_t key = &cl - base;
-        if (cl.originalId() == SiPixelCluster::invalidClusterId)
-          return false;
-        if (key < nPix)
-          out[key] = ::mkfitdev::handoff::ClusterRef{mod, int32_t(cl.originalId())};
-      }
-    }
-    for (uint32_t i = data.size(); i < nPix; ++i)
-      out[i] = ::mkfitdev::handoff::ClusterRef{-1, 0};
-    return true;
-  }
-
-}  // namespace mkfitdev::cpe
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
@@ -232,57 +146,24 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
       // 2. CPE cluster quantities (clusterSource): device kernels from the pixel digi/cluster SoA (GPU), host values for
       //    the hits on the selected tracks (CPU backends), or host values for every pixel hit (host / fallback)
-      std::optional<cms::alpakatools::host_buffer<::mkfitdev::cpe::ClusterCpe[]>> hClus;
-      std::optional<cms::alpakatools::device_buffer<Device, ::mkfitdev::cpe::ClusterCpe[]>> dClus;
-      const ::mkfitdev::cpe::ClusterCpe* clusPtr = nullptr;
       ::mkfitdev::cpe::CpeTables dCpe{};
-      std::optional<cms::alpakatools::device_buffer<Device, ::mkfitdev::handoff::ClusterCpeCounters>> dCnt;
+      mkfitdev::cpe::ClusterCpeRows clus;
       if (useCpe_) {
         auto const& cpeES = iSetup.getData(cpeToken_);
-        auto const& tables = *cpeES.host;
         dCpe = cpeES.view();
-        auto const& dsv = iEvent.get(clusterCollToken_);
-        const uint32_t nAlloc = std::max<uint32_t>(nPix, 1);
-        bool onDevice = clusDevice_;
+        std::vector<uint8_t> need;
         if (clusTracks_) {  // CPU backends: the selection above has completed (blocking queue); hits on its tracks only
           alpaka::wait(queue);  // no-op for the blocking serial queue, keeps the contract explicit
-          hClus.emplace(cms::alpakatools::make_host_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
-          fillClusterCpeOnTracks(dsv, tables, es.view(), out.const_view(), nPix, hClus->data());
+          need = neededOnTracks(es.view(), out.const_view(), nPix);
         }
-        std::optional<cms::alpakatools::host_buffer<::mkfitdev::handoff::ClusterRef[]>> hRefs;
-        if (onDevice) {
-          hRefs.emplace(cms::alpakatools::make_host_buffer<::mkfitdev::handoff::ClusterRef[]>(queue, nAlloc));
-          onDevice = ::mkfitdev::cpe::fillClusterRefs(dsv, tables, nPix, hRefs->data());
-        }
-        if (!onDevice && !clusTracks_) {
-          hClus.emplace(cms::alpakatools::make_host_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
-          ::mkfitdev::cpe::fillClusterCpe(dsv, tables, nPix, hClus->data());
-        }
-        if (onDevice) {
-          auto const& digis = iEvent.get(digisToken_);
-          auto const& clus = iEvent.get(clustersSoAToken_);
-          dClus.emplace(cms::alpakatools::make_device_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
-          auto dRefs = cms::alpakatools::make_device_buffer<::mkfitdev::handoff::ClusterRef[]>(queue, nAlloc);
-          alpaka::memcpy(queue, dRefs, *hRefs);
-          dCnt.emplace(cms::alpakatools::make_device_buffer<::mkfitdev::handoff::ClusterCpeCounters>(queue));
-          alpaka::memset(queue, *dCnt, 0);
-          mkfitdev::handoff::buildClusterCpe(queue,
-                                             digis.const_view(),
-                                             digis.nDigis(),
-                                             clus.const_view(),
-                                             clus.nClusters(),
-                                             dRefs.data(),
-                                             nPix,
-                                             dClus->data(),
-                                             dCnt->data());
-          clusPtr = dClus->data();
-        } else if constexpr (mkfitdev::kCpuBackend) {
-          clusPtr = hClus->data();
-        } else {
-          dClus.emplace(cms::alpakatools::make_device_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
-          alpaka::memcpy(queue, *dClus, *hClus);
-          clusPtr = dClus->data();
-        }
+        clus = mkfitdev::cpe::prepareClusterCpe(queue,
+                                                *cpeES.host,
+                                                iEvent.get(clusterCollToken_),
+                                                nPix,
+                                                clusTracks_ ? &need : nullptr,
+                                                clusDevice_,
+                                                clusDevice_ ? &iEvent.get(digisToken_) : nullptr,
+                                                clusDevice_ ? &iEvent.get(clustersSoAToken_) : nullptr);
       }
 
       // 3. the fit, in place on the selected rows; row count from the device
@@ -304,15 +185,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                  dCounters.data(),
                                  useCpe_,
                                  dCpe,
-                                 clusPtr,
+                                 clus.rows,
                                  &out.view().nTracks());
       {
         mkfitdev::StatusSources src;
         src.add(&dCounters.data()->nOverflow, ::mkfitdev::kFitOverflow);
         src.add(&dCounters.data()->nHitCountMismatch, ::mkfitdev::kFitHitCountMismatch);
-        if (dCnt) {
-          src.add(&dCnt->data()->nClusterOverflow, ::mkfitdev::kCpeClusterOverflow);
-          src.add(&dCnt->data()->nRefOutOfRange, ::mkfitdev::kCpeClusterRefErrors);
+        if (clus.counters) {
+          src.add(&clus.counters->data()->nClusterOverflow, ::mkfitdev::kCpeClusterOverflow);
+          src.add(&clus.counters->data()->nRefOutOfRange, ::mkfitdev::kCpeClusterRefErrors);
         }
         mkfitdev::collectStatus(queue, status, src);
       }
@@ -325,13 +206,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     }
 
   private:
-    // CPU backends: clusterCpe for the pixel hits on the selected tracks, other rows untouched
-    static void fillClusterCpeOnTracks(edmNew::DetSetVector<SiPixelCluster> const& dsv,
-                                       ::mkfitdev::cpe::CpeTablesHost const& tables,
-                                       ::mkfitdev::ESView const& es,
-                                       ::mkfitdev::TrackSoAConstView trk,
-                                       uint32_t nPix,
-                                       ::mkfitdev::cpe::ClusterCpe* out) {
+    // CPU backends: the pixel rows of the hits on the selected tracks (the rows whose ClusterCpe the fit reads)
+    static std::vector<uint8_t> neededOnTracks(::mkfitdev::ESView const& es,
+                                               ::mkfitdev::TrackSoAConstView trk,
+                                               uint32_t nPix) {
       std::vector<uint8_t> need(nPix, 0);
       for (int itrack = 0; itrack < trk.nTracks(); ++itrack) {
         const int nh = std::min<int>(trk[itrack].nTotalHits(), ::mkfitdev::kMaxTrkHits);
@@ -341,7 +219,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
             need[hot.index] = 1;
         }
       }
-      ::mkfitdev::cpe::fillClusterCpe(dsv, tables, nPix, out, need);
+      return need;
     }
 
     const device::EDGetToken<mkfitdev::TrackSoADeviceCollection> tracksToken_;
