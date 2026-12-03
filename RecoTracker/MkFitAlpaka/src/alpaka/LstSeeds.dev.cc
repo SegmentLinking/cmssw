@@ -23,11 +23,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                    ::mkfitdev::SeedSoAView seeds,
                    int32_t n,
                    LstSeedFitConfig const& cfg,
-                   ::mkfitdev::lstseeds::PixelSeedRows const& pix) {
+                   ::mkfitdev::lstseeds::PixelSeedRows const& pix,
+                   ::mkfitdev::lstseeds::SeedFitCpe const& cpe) {
     if (n <= 0)
       return;
     constexpr uint32_t kThreads = 64;  // small blocks, as the final fit
-    alpaka::exec<Acc1D>(queue, rowBatchWorkDiv(n, kThreads), KernelLstSeedFit{}, es, hits, seeds, n, cfg, pix);
+    alpaka::exec<Acc1D>(queue, rowBatchWorkDiv(n, kThreads), KernelLstSeedFit{}, es, hits, seeds, n, cfg, pix, cpe);
   }
 
   void fitPixelSeeds(Queue& queue,

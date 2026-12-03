@@ -41,6 +41,7 @@
 #include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
 #include "MagneticField/Engine/interface/MagneticField.h"
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
+#include "RecoLocalTracker/Records/interface/PixelCPEFastParamsRecord.h"
 #include "RecoTracker/MkFit/interface/MkFitSeedWrapper.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/CandEngineTypes.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/CandsSoA.h"
@@ -80,6 +81,7 @@
 #include "RecoTracker/MkFitAlpaka/src/alpaka/bkfit/BkFitLaunch.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/PropagationFlagsAdapter.h"
 
+#include "MkFitAlpakaClusterCpe.h"
 #include "MkFitAlpakaReleaseOrder.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE {
@@ -255,6 +257,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               << "MkFitAlpakaBuildProducer: deviceSeeds needs pixelSeedStates and pixelTrackOfSeed (the seed count)";
         pixelStatesToken_ = consumes(states);
         pixelOfSeedToken_ = consumes(pixelOfSeed);
+        seedFitCpe_ = iConfig.getParameter<bool>("seedFitCpe");
+      }
+      if (seedFitCpe_) {
+        clusterCollToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClusters"));
+        const auto src = iConfig.getParameter<std::string>("clusterSource");
+        if (src != "auto" && src != "host" && src != "device" && src != "seeds")
+          throw cms::Exception("Configuration")
+              << "MkFitAlpakaBuildProducer: clusterSource must be auto, device, seeds or host";
+        if (src == "seeds" && !mkfitdev::kCpuBackend)
+          throw cms::Exception("Configuration") << "MkFitAlpakaBuildProducer: clusterSource seeds is for CPU backends";
+        clusSeeds_ = src == "seeds" || (src == "auto" && mkfitdev::kCpuBackend);
+        clusDevice_ = src == "device" || (src == "auto" && !mkfitdev::kCpuBackend);
+        if (clusDevice_) {
+          digisToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClustersSoA"));
+          clustersSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClustersSoA"));
+        }
+        cpeToken_ = esConsumes(edm::ESInputTag("", iConfig.getParameter<std::string>("cpeTables")));
       }
       for (auto const& tag : iConfig.getParameter<std::vector<edm::InputTag>>("statusInputs"))
         statusInputTokens_.push_back(consumes(tag));
@@ -295,6 +314,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add("seedCreatorOriginTransverseErrorMultiplier", 1.0)
           ->setComment("deviceSeeds: OriginTransverseErrorMultiplier of that creator");
       desc.add("seedPropagatorMaxDPhi", 1.6)->setComment("deviceSeeds: MaxDPhi of that creator's propagator");
+      desc.add("seedFitCpe", true)
+          ->setComment(
+              "deviceSeeds: the creator's pixel hit refit with the track angles (TTRHBuilderWithTrackAngle) by the "
+              "final fit's device PixelCPEGeneric; false = the EventOfHits pixel hits");
+      desc.add<std::string>("cpeTables", "MkFitAlpakaFitCpe")->setComment("seedFitCpe: the device CPE tables");
+      desc.add<edm::InputTag>("pixelClusters", edm::InputTag("hltSiPixelClusters"))
+          ->setComment("seedFitCpe: the clusters of the pixel rechits (mkFit pixel hit row = cluster key)");
+      desc.add<std::string>("clusterSource", "auto")
+          ->setComment(
+              "seedFitCpe: CPE cluster quantities: auto (device on GPU, seeds on CPU) | device (from the pixel "
+              "digi/cluster SoA) | seeds (CPU backends: host, the pixel hits of the fitted seeds only) | host (all "
+              "hits)");
+      desc.add<edm::InputTag>("pixelClustersSoA", edm::InputTag("hltPhase2SiPixelClustersSoA"))
+          ->setComment(
+              "seedFitCpe: producer of the pixel digi + cluster SoA (SiPixelDigisSoACollection, "
+              "SiPixelClustersSoACollection)");
       desc.add("statusInputs", std::vector<edm::InputTag>{})
           ->setComment("device status products of the modules upstream, added to this module's status product");
       desc.add("eventOfHits", edm::InputTag{"hltMkFitAlpakaEventOfHits"})->setComment("device EventOfHits product");
@@ -378,6 +413,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
             queue, iEvent.get(deviceSeedsToken_).const_view(), nSeeds, defaultSeedStatus_, seedsD.view());
       const auto ev = eohD.const_view();
       ::mkfitdev::lstseeds::PixelSeedRows pixelRows;  // the pixel seed of each seed row (pLS, pT3, pT5)
+      mkfitdev::cpe::ClusterCpeRows seedClus;         // the CPE cluster quantities of the seed fit (seedFitCpe)
       std::optional<cms::alpakatools::device_buffer<Device, int32_t[]>> pixelOfSeedD;
       if (deviceSeeds_) {
         // before the LST seed fit (pixel+OT seeds are refitted there, pixel-only rows keep this state)
@@ -401,8 +437,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                                                     ::mkfitdev::lstseeds::kLstRegionPtMin,
                                                                     ::mkfitdev::lstseeds::kLstRegionOriginRadius,
                                                                     ::mkfitdev::lstseeds::kLstRegionOriginHalfLength);
+        // the pixel hit refit of the creator: the cluster quantities of the device CPE
+        ::mkfitdev::lstseeds::SeedFitCpe seedCpe;
+        if (seedFitCpe_) {
+          auto const& cpeES = iSetup.getData(cpeToken_);
+          auto const& clusters = iEvent.get(clusterCollToken_);
+          const uint32_t nRows = clusters.dataSize();  // pixel hit row = cluster key
+          std::vector<uint8_t> need;
+          if (clusSeeds_)  // CPU backends: the seed rows above are complete (blocking queue)
+            need = neededOnSeeds(esD.view(), seedsD.const_view(), nSeeds, nRows);
+          seedClus = mkfitdev::cpe::prepareClusterCpe(queue,
+                                                      *cpeES.host,
+                                                      clusters,
+                                                      nRows,
+                                                      clusSeeds_ ? &need : nullptr,
+                                                      clusDevice_,
+                                                      clusDevice_ ? &iEvent.get(digisToken_) : nullptr,
+                                                      clusDevice_ ? &iEvent.get(clustersSoAToken_) : nullptr);
+          seedCpe = {cpeES.view(), seedClus.rows};
+        }
         mkfitdev::lstseeds::fitLstSeeds(
-            queue, esD.view(), ev.hits(), seedsD.view(), nSeeds, lstSeedCfg, pixelRows);
+            queue, esD.view(), ev.hits(), seedsD.view(), nSeeds, lstSeedCfg, pixelRows, seedCpe);
       }
       const auto memory =
           mkfitdev::kCpuBackend ? memory_.makeOrGet([] { return new BuildMemory(); }) : std::make_shared<BuildMemory>();
@@ -481,6 +536,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         src.add(seedsD.view().metadata().addressOf_nOverflowHits(), ::mkfitdev::kSeedHitsTruncated);
         src.add(seedsD.view().metadata().addressOf_nBadHits(), ::mkfitdev::kSeedsBadHits);
         src.add(seedsD.view().metadata().addressOf_nBadErrors(), ::mkfitdev::kSeedsBadErrors);
+        if (seedClus.counters) {
+          src.add(&seedClus.counters->data()->nClusterOverflow, ::mkfitdev::kCpeClusterOverflow);
+          src.add(&seedClus.counters->data()->nRefOutOfRange, ::mkfitdev::kCpeClusterRefErrors);
+        }
         src.add(ev.layers().metadata().addressOf_nOverflowFirst(), ::mkfitdev::kEohOverflowFirst);
         src.add(ev.layers().metadata().addressOf_nOverflowCount(), ::mkfitdev::kEohOverflowCount);
         src.add(buffers.seeds.view().metadata().addressOf_nOverflowHots(), ::mkfitdev::kHotOverflowSeeds);
@@ -532,6 +591,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       return clean;
     }
 
+    // CPU backends: the pixel rows of the seeds the device creator fit refits (an OT hit and at least two hits)
+    static std::vector<uint8_t> neededOnSeeds(::mkfitdev::ESView const& es,
+                                              ::mkfitdev::SeedSoAConstView seeds,
+                                              int nSeeds,
+                                              uint32_t nPix) {
+      std::vector<uint8_t> need(nPix, 0);
+      for (int s = 0; s < nSeeds; ++s) {
+        const int nh = seeds[s].nHits();
+        const auto& hot = seeds[s].hits().hot;
+        bool hasOT = false;
+        for (int h = 0; h < nh; ++h)
+          hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
+        if (!hasOT || nh < 2)
+          continue;
+        for (int h = 0; h < nh; ++h)
+          if (hot[h].index >= 0 && uint32_t(hot[h].index) < nPix && es.layers[hot[h].layer].is_pixel())
+            need[hot[h].index] = 1;
+      }
+      return need;
+    }
+
     edm::EDGetTokenT<MkFitSeedWrapper> seedsToken_;
     edm::EDGetTokenT<edm::View<TrajectorySeed>> trajectorySeedsToken_;
     edm::ESGetToken<TrackerGeometry, TrackerDigiGeometryRecord> trackerGeomToken_;
@@ -562,6 +642,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const double propagatorMaxDPhi_;
     device::EDGetToken<mkfitdev::TrackSoADeviceCollection> pixelStatesToken_;
     edm::EDGetTokenT<std::vector<int>> pixelOfSeedToken_;
+    bool seedFitCpe_ = false, clusDevice_ = false, clusSeeds_ = false;
+    edm::EDGetTokenT<edmNew::DetSetVector<SiPixelCluster>> clusterCollToken_;
+    device::ESGetToken<::mkfitdev::cpe::CpeESData<Device>, PixelCPEFastParamsRecord> cpeToken_;
+    device::EDGetToken<SiPixelDigisSoACollection> digisToken_;
+    device::EDGetToken<SiPixelClustersSoACollection> clustersSoAToken_;
     std::vector<device::EDGetToken<mkfitdev::MkFitStatusDeviceObject>> statusInputTokens_;
     ::mkfitdev::BuildModuleConfig moduleCfg_;
     mutable edm::ReusableObjectHolder<BuildMemory> memory_;
