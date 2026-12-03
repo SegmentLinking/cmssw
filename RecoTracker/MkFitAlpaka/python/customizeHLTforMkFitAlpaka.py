@@ -184,11 +184,11 @@ def _esByComponentName(process, name, typeSubstr):
     return found[0]
 
 
-def _checkCpeConfig(process, fitModule):
-    """The menu fit's CPE is the PixelCPEGeneric the device code implements, and the PixelCPEFastParams producer (the
-    module constants of the device tables) has the same Lorentz settings. The C++ side cross-checks the tables per
-    IOV."""
-    gen = _esByComponentName(process, fitModule.pixelCPE.value(), 'PixelCPEGeneric')
+def _checkCpeConfig(process, pixelCPE):
+    """The pixel CPE pixelCPE (of the menu fit, or of a seed creator's hit builder) is the PixelCPEGeneric the device code
+    implements, and the PixelCPEFastParams producer (the module constants of the device tables) has the same Lorentz
+    settings. The C++ side cross-checks the tables per IOV."""
+    gen = _esByComponentName(process, pixelCPE, 'PixelCPEGeneric')
     fast = _esByComponentName(process, 'PixelCPEFastParamsPhase2', 'PixelCPEFastParams')
 
     def val(es, name, default):
@@ -274,7 +274,7 @@ def _deviceFit(process):
         raise RuntimeError('customizeHLTforMkFitAlpaka: expected MkFitFitProducer as %s, found %s'
                            % (FIT, menu.type_()))
     _checkMkFitFitConfig(menu)
-    fast = _checkCpeConfig(process, menu)
+    fast = _checkCpeConfig(process, menu.pixelCPE.value())
     _swapBuild(process)
     if not hasattr(process, 'hltMkFitAlpakaFitCpeESProducer'):
         process.hltMkFitAlpakaFitCpeESProducer = cms.ESProducer(
@@ -617,6 +617,15 @@ def _seedHandoff(process):
     setattr(process, MKFIT_SEEDS, handoff)
     for name, value in _creatorSettings(process, lstSeeds.SeedCreatorPSet, LST_SEEDS).items():
         setattr(build, name, value)
+    # the creator refits the pixel hits with the track angles (its TTRHBuilder): the device seed fit with the device
+    # fit's PixelCPEGeneric, which must be the builder's pixel CPE
+    creator = lstSeeds.SeedCreatorPSet
+    if hasattr(creator, 'refToPSet_'):
+        creator = getattr(process, creator.refToPSet_.value())
+    builder = _esByComponentName(process, creator.TTRHBuilder.value(), 'TkTransientTrackingRecHitBuilder')
+    _checkCpeConfig(process, builder.PixelCPE.value())
+    build.seedFitCpe = cms.bool(True)
+    build.cpeTables = getattr(process, FIT_DEVICE).cpeTables
     build.deviceSeeds = cms.InputTag(MKFIT_SEEDS)
     build.pixelTrackOfSeed = cms.InputTag(MKFIT_SEEDS, 'pixelTrackOfSeed')
     # the status counters of the LST input and the hand-off reach the build module's status check

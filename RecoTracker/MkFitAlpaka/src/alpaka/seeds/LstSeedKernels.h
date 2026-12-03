@@ -3,7 +3,8 @@
 
 // The host seed creator on the device (fitHostLike): FastHelix through two hits and the region origin, the creator's
 // initial errors, one forward Kalman pass with mkFit's plane propagation and material and KFUpdator's (Joseph form)
-// update, the creator's rejections.
+// update, the pixel hits refitted with the track angles (the final fit's device PixelCPEGeneric), the creator's
+// rejections.
 
 #include <cstdint>
 #include <limits>
@@ -28,11 +29,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
   using namespace ::mkfitdev::lstseeds;
   using namespace ::mkfitdev::prop;
 
-  // KFUpdator on the propagated state: the plane-local Kalman update with its chi2, the covariance in KFUpdator's
-  // Joseph form (I - KH) C (I - KH)^T + K V K^T, then the charge flip of a negative 1/pT. The Joseph form matters here:
+  // KFUpdator on the propagated state: the plane-local Kalman update with its chi2, the hit refitted by `cpe` where it
+  // gives a CPE (the creator's TTRHBuilderWithTrackAngle), the covariance in KFUpdator's Joseph form
+  // (I - KH) C (I - KH)^T + K V K^T, then the charge flip of a negative 1/pT. The Joseph form matters here:
   // after the creator's uninformative prior, the plain C - KHC loses the small variances (and so the 1/pT precision of
   // high-pT seeds) in float.
-  template <idx_t N>
+  template <idx_t N, typename TCpe = NoCpe>
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void seedUpdate(const MPlexLS<N>& psErr,
                                                       const MPlexLV<N>& psPar,
                                                       MPlexQI<N>& chg,
@@ -45,7 +47,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                                       MPlexLV<N>& outPar,
                                                       MPlexQF<N>& outChi2,
                                                       const int nProc,
-                                                      const PropagationFlags& pflags) {
+                                                      const PropagationFlags& pflags,
+                                                      const TCpe& cpe = TCpe{}) {
     kalmanOperationPlaneLocal(KFO_Calculate_Chi2 | KFO_Update_Params | KFO_Local_Cov,
                               psErr,
                               psPar,
@@ -59,7 +62,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                               outPar,
                               outChi2,
                               nProc,
-                              NoCpe{},
+                              cpe,
                               pflags.use_param_b_field,
                               pflags.startField(),
                               static_cast<const LocalStatesOut<N>*>(nullptr),
@@ -224,7 +227,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
   }
 
   // SeedFromConsecutiveHitsCreator::makeSeed (initialKinematic + initialError + buildSeed) with mkFit's propagation and
-  // material. On kHLOk par / err / chg hold the updated state at the last seed hit.
+  // material; refitHit: the pixel hits with the CPE of `cpe` for the propagated state's angles (cpe.rows = nullptr: as they
+  // are). On kHLOk par / err / chg hold the updated state at the last seed hit.
   template <typename TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE int fitHostLike(TAcc const& acc,
                                                  ESView const& es,
@@ -238,7 +242,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                                  MPlexLS<1>& errA,
                                                  MPlexQI<1>& chg,
                                                  const double vxRegion = 0.,
-                                                 const double vyRegion = 0.) {
+                                                 const double vyRegion = 0.,
+                                                 SeedFitCpe const& cpe = SeedFitCpe{}) {
     hostLikeStart(acc, es, hits, nPixel, hot, cfg, safePrior, parA, errA, chg, 0, vxRegion, vyRegion);
 
     // ---- buildSeed: one forward pass, propagate (with material at the destination) + checkHit + update per hit
@@ -309,8 +314,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
       if (fwd < -cfg.hlBackwardTol)
         return kHLRejBackward;
       // checkHit: SeedFromConsecutiveHitsCreator::checkHit = filter->compatible or true; the LST converter passes no
-      // seed comparitor -> true. KFUpdator: the plane-local update of the propagated state.
-      seedUpdate<1>(errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, outChi2, 1, pf);
+      // seed comparitor -> true. KFUpdator: the plane-local update of the propagated state with the refitted hit.
+      const ::ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit::FitCpe<1> hitCpe{
+          cpe.tables, cpe.rows, {cpe.rows && es.layers[layer].is_pixel() ? int(r) : -1}};
+      seedUpdate<1>(errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, outChi2, 1, pf, hitCpe);
       // KFUpdator returns an invalid state only when R = V + H C H^T cannot be inverted: per step only finite
       // parameters are required (as the device final fit); the covariance is checked once, at the end
       bool ok = true;
@@ -337,12 +344,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                                            const int nh,
                                                            LstSeedFitConfig const& cfg,
                                                            PixelSeedRows const& pix,
+                                                           SeedFitCpe const& cpe,
                                                            int st,
                                                            MPlexLV<1>& parH,
                                                            MPlexLS<1>& errH,
                                                            MPlexQI<1>& chgH) {
     if (st == kHLRejInvalid)  // float failure of the exact prior: retry with the capped prior
-      st = fitHostLike(acc, es, hits, nPixel, hot, nh, cfg, true, parH, errH, chgH);
+      st = fitHostLike(acc, es, hits, nPixel, hot, nh, cfg, true, parH, errH, chgH, 0., 0., cpe);
     if (st != kHLOk) {
       // the host skips the T5 / T4 track candidate and keeps the pixel seed of a pT3 / pT5 (seed = *pixelSeed)
       const int32_t e = pix.pixIdx[s];
@@ -379,7 +387,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                   SeedSoAView seeds,
                                   int32_t n,
                                   LstSeedFitConfig cfg,
-                                  PixelSeedRows pix) const {
+                                  PixelSeedRows pix,
+                                  SeedFitCpe cpe) const {
       for (int32_t s : cms::alpakatools::uniform_elements(acc, n)) {
         const int nh = seeds[s].nHits();
         const auto& hot = seeds[s].hits().hot;
@@ -391,8 +400,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         MPlexLV<1> parH;
         MPlexLS<1> errH;
         MPlexQI<1> chgH;
-        const int st = fitHostLike(acc, es, hits, nPixel, hot, nh, cfg, false, parH, errH, chgH);
-        lstSeedHostLikeStore(acc, es, hits, nPixel, seeds, s, hot, nh, cfg, pix, st, parH, errH, chgH);
+        const int st = fitHostLike(acc, es, hits, nPixel, hot, nh, cfg, false, parH, errH, chgH, 0., 0., cpe);
+        lstSeedHostLikeStore(acc, es, hits, nPixel, seeds, s, hot, nh, cfg, pix, cpe, st, parH, errH, chgH);
       }
     }
   };
@@ -414,7 +423,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                                        MPlexLV<N>& parA,
                                                        MPlexLS<N>& errA,
                                                        MPlexQI<N>& chg,
-                                                       int* st) {
+                                                       int* st,
+                                                       SeedFitCpe const& cpe = SeedFitCpe{}) {
     bool active[N];
     for (int i = 0; i < N; ++i) {
       const int l = i < nl ? i : 0;
@@ -434,6 +444,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
     const bool perModule = es.config->refit.materialPerModule;
     const MPlexQF<N>* matRadlPtr = perModule ? &matRadl : nullptr;
     const MPlexQF<N>* matBbxiPtr = perModule ? &matBbxi : nullptr;
+    ::ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit::FitCpe<N> hitCpe{cpe.tables, cpe.rows, {}};
     auto stop = [&](int i, int status) {
       active[i] = false;
       st[i] = status;
@@ -465,6 +476,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         matRadl.At(i, 0, 0) = mi.radl();
         matBbxi.At(i, 0, 0) = mi.bbxi();
         failFlag.At(i, 0, 0) = 0;
+        hitCpe.hitRow[i] = cpe.rows && es.layers[ht.layer].is_pixel() ? int(r) : -1;
       }
       const MPlexLV<N>* src = &parA;
       const MPlexLS<N>* srcE = &errA;
@@ -500,7 +512,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         if (fwd < -cfg[i].hlBackwardTol)
           stop(i, kHLRejBackward);
       }
-      seedUpdate<N>(errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, outChi2, N, pf);
+      seedUpdate<N>(errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, outChi2, N, pf, hitCpe);
       int nActive = 0;
       for (int i = 0; i < nl; ++i) {
         if (!active[i])
@@ -555,7 +567,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                   SeedSoAView seeds,
                                   int32_t n,
                                   LstSeedFitConfig cfg,
-                                  PixelSeedRows pix) const {
+                                  PixelSeedRows pix,
+                                  SeedFitCpe cpe) const {
       int32_t group[::mkfitdev::kMaxSeedHits + 1][N];
       int fill[::mkfitdev::kMaxSeedHits + 1] = {};
       LstSeedFitConfig cfgs[N];
@@ -571,7 +584,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         MPlexLS<N> errG;
         MPlexQI<N> chgG;
         int st[N];
-        fitHostLikeGroup<N>(acc, es, hits, nPixel, hot, nh, nl, cfgs, vx, vy, parG, errG, chgG, st);
+        fitHostLikeGroup<N>(acc, es, hits, nPixel, hot, nh, nl, cfgs, vx, vy, parG, errG, chgG, st, cpe);
         for (int i = 0; i < nl; ++i) {
           MPlexLV<1> parH;
           MPlexLS<1> errH;
@@ -579,7 +592,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
           hostLikeSlot(parG, errG, chgG, i, parH, errH, chgH);
           const int32_t s = group[nh][i];
           lstSeedHostLikeStore(
-              acc, es, hits, nPixel, seeds, s, seeds[s].hits().hot, nh, cfg, pix, st[i], parH, errH, chgH);
+              acc, es, hits, nPixel, seeds, s, seeds[s].hits().hot, nh, cfg, pix, cpe, st[i], parH, errH, chgH);
         }
         fill[nh] = 0;
       };
