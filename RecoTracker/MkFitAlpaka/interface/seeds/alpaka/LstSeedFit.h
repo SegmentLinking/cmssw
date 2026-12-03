@@ -8,6 +8,7 @@
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "RecoTracker/MkFitAlpaka/interface/es/ESView.h"
+#include "RecoTracker/MkFitAlpaka/interface/fit/CpeGeneric.h"
 #include "RecoTracker/MkFitAlpaka/interface/hits/HitSoA.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/SeedSoA.h"
 #include "RecoTracker/MkFitAlpaka/interface/tracks/TrackSoA.h"
@@ -87,6 +88,14 @@ namespace mkfitdev::lstseeds {
     float x, y, z, dxdz, dydz;  // reco::BeamSpot position and slopes (TSCBLBuilderNoMaterial's beam line)
   };
 
+  // The pixel CPE of the creator's hit refit (TTRHBuilderWithTrackAngle: PixelCPEGeneric with the angles of the state
+  // propagated to the hit): the final fit's device CPE tables and the cluster quantities per mkFit pixel row. rows =
+  // nullptr: the EventOfHits pixel hits as they are.
+  struct SeedFitCpe {
+    ::mkfitdev::cpe::CpeTables tables{nullptr, 0, nullptr, 0, nullptr};
+    const ::mkfitdev::cpe::ClusterCpe* rows = nullptr;
+  };
+
   // the pixel seed of each seed row: row pixIdx[s] >= 0 of `states` (hltInputLSTDevice:pixelSeedStates, per pixel track
   // the device creator's seed hits and state, charge 0 = no state)
   struct PixelSeedRows {
@@ -101,8 +110,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
 
   using ::mkfitdev::lstseeds::LstSeedFitConfig;
 
-  // the device creator fit of every seed row s < n with an outer-tracker hit (strip rows from nPixel in `hits`); a failed
-  // seed takes its pixel seed from `pix` if it has one, else it is removed (NaN error, seed_post_cleaning)
+  // the device creator fit of every seed row s < n with an outer-tracker hit (strip rows from nPixel in `hits`), its
+  // pixel hits refitted with `cpe`; a failed seed takes its pixel seed from `pix` if it has one, else it is removed (NaN
+  // error, seed_post_cleaning)
   void fitLstSeeds(Queue& queue,
                    ::mkfitdev::ESView const& es,
                    ::mkfitdev::HitSoAConstView hits,
@@ -110,7 +120,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                    ::mkfitdev::SeedSoAView seeds,
                    int32_t n,
                    LstSeedFitConfig const& cfg,
-                   ::mkfitdev::lstseeds::PixelSeedRows const& pix);
+                   ::mkfitdev::lstseeds::PixelSeedRows const& pix,
+                   ::mkfitdev::lstseeds::SeedFitCpe const& cpe);
 
   // the creator fit of every row r < n of `in` with the region of its pixel track, then the state at the beam-line PCA
   // of the state on the last hit. Asynchronous in `queue`; `out` [n] on the device.
