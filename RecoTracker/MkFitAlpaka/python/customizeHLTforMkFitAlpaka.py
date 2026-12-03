@@ -21,7 +21,10 @@
 # process schedules a producer of their generic device rows labelled hltInitialStepPixelSeedsDevice (TrackSoA rows in
 # the format of hltInputLSTDevice:pixelSeedStates; row k = the seed of pixel track k of hltPhase2PixelTracks):
 # hltInputLSTDevice makes the pLS from the rows (MkFitAlpakaLstInputProducer pixelSeeds) and the seed hand-off reads
-# them (_endToEndFromSeedRows).
+# them (_endToEndFromSeedRows). Other pixel seeds without such rows, e.g. the mkFit seeder's TrajectorySeeds
+# (phase2MkSeeder): the device hits, building, final fit and beam-line states as above, but the host LST input and seed
+# path (hltInputLST, LSTOutputConverter, MkFitSeedConverter; the host mkFit hit converters and the legacy OT rechits
+# stay), since hltInputLSTDevice and the device seed hand-off take only device pixel seeds (_hostSeedPath).
 import FWCore.ParameterSet.Config as cms
 from HeterogeneousCore.AlpakaCore.functions import makeSerialClone
 
@@ -82,6 +85,9 @@ _HIT_MAP_SIZE_READERS = ('MkFitAlpakaBuildProducer@alpaka', 'MkFitAlpakaFitDevic
 _EARLY_DELETE_READERS = {EOH: (BUILD_DEVICE, FIT_DEVICE, LST_INPUT_DEVICE, MKFIT_SEEDS),
                          OT_DEVICE: (EOH, LST_INPUT_DEVICE),
                          BUILD_DEVICE: (FIT_DEVICE, BUILD + 'StatusCheck')}
+# device readers of the EventOfHits that finish their device work before they end (stream::SynchronizingEDProducer: the
+# framework waits for their queue between acquire and produce), so the early deletion after the fit is safe for them
+_EOH_SYNCHRONIZING_READERS = ('MkSeederProducer@alpaka',)
 # parameters that read the CA OT hits and their hitModuleStart (Phase2OTRecHitsSoAConverter, then the device OT rechit
 # producer's instance 'ca')
 _CA_OT_READER_PARAMETERS = ('trackerRecHitsSoA', 'outerTrackerRecHitSoAConverterSrc')
@@ -315,7 +321,15 @@ def _deviceFit(process):
     return menu.pixelCPE.value()
 
 
-def _deviceHits(process):
+def _caPixelSeeds(process):
+    """True if the LST input reads the seeds of the pixel-track CA (hltInitialStepSeeds), which hltInputLSTDevice
+    reproduces on the device; other pixel seeds (e.g. the mkFit seeder's, phase2MkSeeder) take the host seed path."""
+    seeds = [t.getModuleLabel() if isinstance(t, cms.InputTag) else str(t).split(':')[0]
+             for t in getattr(process, LST_INPUT).pixelSeeds]
+    return seeds == [PIXEL_SEEDS]
+
+
+def _deviceHits(process, keepHostConverters=False):
     """Device hit input: the EventOfHits builds its hits from the pixel rechit SoA and the device OT rechits (made from
     the OT clusters); the RecoTracker/MkFit OT hit converter is replaced by an index-only map of the legacy OT rechits
     under the same label (the pixel map comes from the EventOfHits, _pixelIndexFromEventOfHits)."""
@@ -340,6 +354,9 @@ def _deviceHits(process):
     eoh.otSoA = cms.InputTag(OT_DEVICE)
     eoh.otClusters = cms.InputTag(OT_CLUSTERS)
     _checkPixelRecHitsFromSoA(process, eoh)
+    if keepHostConverters:
+        # the host seed path reads the host MkFitHitWrappers (seed converters): the menu converters stay
+        return
     setattr(process, OT_HITS, cms.EDProducer('MkFitAlpakaPhase2ClusterIndexToHit', hits=cms.InputTag(OT_RECHITS)))
     # scheduled readers only (e.g. the host seed converters of other pixel seeds may be defined but not scheduled)
     bad = ['%s (%s)' % (where, getattr(process, where.split('.')[0]).type_())
@@ -423,6 +440,7 @@ def _checkEarlyDeleteReaders(process):
                 {where: (getattr(pset, name) if index is None else getattr(pset, name)[index])})
                 if tagLabel == label else None)
         others = [where for where, tag in tags.items() if where.split('.')[0] not in readers
+                  and not (label == EOH and getattr(process, where.split('.')[0]).type_() in _EOH_SYNCHRONIZING_READERS)
                   and _inSequenceOrTask(process, where.split('.')[0])
                   and cms.InputTag(str(tag.value() if hasattr(tag, 'value') else tag)).getProductInstanceLabel() == '']
         if others:
@@ -711,6 +729,17 @@ def _legacyOTRecHitsOnDemand(process):
     _onDemand(process, legacy)
 
 
+def _hostSeedPath(process):
+    """Pixel seeds other than the CA's (e.g. the mkFit seeder's, phase2MkSeeder): the host LST input, LSTOutputConverter
+    and MkFitSeedConverter stay (with the host hit converters and the legacy OT rechits); the device EventOfHits and OT
+    rechits are made before the pixel seeds (their readers, e.g. the seeder, run before LST), the device states at the
+    beam line as in the end-to-end chain."""
+    eoh = getattr(process, EOH)
+    eoh.seeds = cms.InputTag('')
+    getattr(process, OT_DEVICE).seeds = cms.InputTag('')
+    _pcaDevice(process)
+
+
 def _endToEnd(process):
     """From the LST output to the fitted tracks on the device: OT rechits for the CA and LST, the device LST input,
     the seed hand-off with the device seed fit, the beam-line PCA on the device."""
@@ -743,16 +772,21 @@ def customizeHLTforMkFitAlpaka(process):
     if not hasattr(process, BUILD):
         raise RuntimeError('customizeHLTforMkFitAlpaka: no %s in the process: trackingMkFitAlpaka needs the HLT menu '
                            'with the mkFit initial step' % BUILD)
+    caSeeds = _caPixelSeeds(process)
+    deviceRows = _deviceSeedRows(process)
     pixelCPE = _deviceFit(process)
-    _deviceHits(process)
+    _deviceHits(process, keepHostConverters=not (caSeeds or deviceRows))
     _outputConversion(process, pixelCPE)
-    _pixelIndexFromEventOfHits(process)
+    if caSeeds or deviceRows:
+        _pixelIndexFromEventOfHits(process)
     _earlyDelete(process)
     _serialSyncClones(process)
-    if _deviceSeedRows(process):
+    if caSeeds:
+        _endToEnd(process)
+    elif deviceRows:
         _endToEndFromSeedRows(process)
     else:
-        _endToEnd(process)
+        _hostSeedPath(process)
     _checkEarlyDeleteReaders(process)
     return process
 
