@@ -2,7 +2,8 @@
 #define RecoTracker_MkFitAlpaka_src_alpaka_seeds_LstSeedKernels_h
 
 // The host seed creator on the device (fitHostLike): FastHelix through two hits and the region origin, the creator's
-// initial errors, one forward Kalman pass with mkFit's plane propagation and material, the creator's rejections.
+// initial errors, one forward Kalman pass with mkFit's plane propagation and material and KFUpdator's (Joseph form)
+// update, the creator's rejections.
 
 #include <cstdint>
 #include <limits>
@@ -27,49 +28,42 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
   using namespace ::mkfitdev::lstseeds;
   using namespace ::mkfitdev::prop;
 
-  // propagation to the hit's plane (propToHit), then the plane-local Kalman update with its chi2 (the final fit's
-  // update_on_plane) and the charge flip of a negative 1/pT
+  // KFUpdator on the propagated state: the plane-local Kalman update with its chi2, the covariance in KFUpdator's
+  // Joseph form (I - KH) C (I - KH)^T + K V K^T, then the charge flip of a negative 1/pT. The Joseph form matters here:
+  // after the creator's uninformative prior, the plain C - KHC loses the small variances (and so the 1/pT precision of
+  // high-pT seeds) in float.
   template <idx_t N>
-  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void seedPropagateUpdate(const MPlexLS<N>& psErr,
-                                                               const MPlexLV<N>& psPar,
-                                                               MPlexQI<N>& chg,
-                                                               const MPlexHS<N>& msErr,
-                                                               const MPlexHV<N>& msPar,
-                                                               const MPlexHV<N>& plNrm,
-                                                               const MPlexHV<N>& plDir,
-                                                               const MPlexHV<N>& plPnt,
-                                                               MPlexLS<N>& outErr,
-                                                               MPlexLV<N>& outPar,
-                                                               MPlexQI<N>& outFailFlag,
-                                                               MPlexQF<N>& outChi2,
-                                                               const int nProc,
-                                                               const PropagationFlags& pflags,
-                                                               const bool propToHit,
-                                                               const MPlexQI<N>* noMatEffPtr) {
-    if (propToHit) {
-      MPlexLS<N> propErr;
-      MPlexLV<N> propPar;
-      propagateHelixToPlaneMPlex(
-          psErr, psPar, chg, plPnt, plNrm, propErr, propPar, outFailFlag, nProc, pflags, noMatEffPtr);
-      final_fit::update_on_plane<N, NoCpe>(propErr,
-                                           propPar,
-                                           chg,
-                                           msErr,
-                                           msPar,
-                                           plNrm,
-                                           plDir,
-                                           plPnt,
-                                           outErr,
-                                           outPar,
-                                           outChi2,
-                                           nProc,
-                                           pflags,
-                                           NoCpe{},
-                                           nullptr);
-    } else {
-      final_fit::update_on_plane<N, NoCpe>(
-          psErr, psPar, chg, msErr, msPar, plNrm, plDir, plPnt, outErr, outPar, outChi2, nProc, pflags, NoCpe{}, nullptr);
-    }
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void seedUpdate(const MPlexLS<N>& psErr,
+                                                      const MPlexLV<N>& psPar,
+                                                      MPlexQI<N>& chg,
+                                                      const MPlexHS<N>& msErr,
+                                                      const MPlexHV<N>& msPar,
+                                                      const MPlexHV<N>& plNrm,
+                                                      const MPlexHV<N>& plDir,
+                                                      const MPlexHV<N>& plPnt,
+                                                      MPlexLS<N>& outErr,
+                                                      MPlexLV<N>& outPar,
+                                                      MPlexQF<N>& outChi2,
+                                                      const int nProc,
+                                                      const PropagationFlags& pflags) {
+    kalmanOperationPlaneLocal(KFO_Calculate_Chi2 | KFO_Update_Params | KFO_Local_Cov,
+                              psErr,
+                              psPar,
+                              chg,
+                              msErr,
+                              msPar,
+                              plNrm,
+                              plDir,
+                              plPnt,
+                              outErr,
+                              outPar,
+                              outChi2,
+                              nProc,
+                              NoCpe{},
+                              pflags.use_param_b_field,
+                              pflags.startField(),
+                              static_cast<const LocalStatesOut<N>*>(nullptr),
+                              true);
     for (int n = 0; n < N; ++n) {
       if (outPar.At(n, 3, 0) < 0) {
         chg.At(n, 0, 0) = -chg.At(n, 0, 0);
@@ -316,8 +310,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         return kHLRejBackward;
       // checkHit: SeedFromConsecutiveHitsCreator::checkHit = filter->compatible or true; the LST converter passes no
       // seed comparitor -> true. KFUpdator: the plane-local update of the propagated state.
-      seedPropagateUpdate<1>(
-          errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, failFlag, outChi2, 1, pf, false, &noMat);
+      seedUpdate<1>(errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, outChi2, 1, pf);
       // KFUpdator returns an invalid state only when R = V + H C H^T cannot be inverted: per step only finite
       // parameters are required (as the device final fit); the covariance is checked once, at the end
       bool ok = true;
@@ -507,8 +500,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         if (fwd < -cfg[i].hlBackwardTol)
           stop(i, kHLRejBackward);
       }
-      seedPropagateUpdate<N>(
-          errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, failFlag, outChi2, N, pf, false, &noMat);
+      seedUpdate<N>(errP, parP, chg, msErr, msPar, norm, dir, pnt, errA, parA, outChi2, N, pf);
       int nActive = 0;
       for (int i = 0; i < nl; ++i) {
         if (!active[i])
