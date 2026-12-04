@@ -104,9 +104,11 @@ private:
       const edm::EventSetup& setup,
       const reco::BeamSpot& bs,
       std::vector<std::tuple<TrackingParticle::Vector, TrackingParticle::Point>>& momVert_tPCeff,
-      std::vector<size_t>& selected_tPCeff) const;
+      std::vector<size_t>& selected_tPCeff,
+      std::vector<bool>& inTpSelector_tPCeff) const;
   size_t tpDR(const TrackingParticleRefVector& tPCeff,
               const std::vector<size_t>& selected_tPCeff,
+              const std::vector<bool>& inTpSelector_tPCeff,
               DynArray<float>& dR_tPCeff,
               DynArray<float>& dR_tPCeff_jet,
               const edm::View<reco::Candidate>* cores) const;
@@ -139,6 +141,9 @@ private:
   // select tracking particles
   //(i.e. "denominator" of the efficiency ratio)
   TrackingParticleSelector tpSelector;
+  // as tpSelector, with the |z| range (lip) of the plots vs production radius (TpSelectorForEfficiencyVsVTXR);
+  // the TPs it adds reach only the plots with their own selection, not dR, MVA and duplicates
+  TrackingParticleSelector tpSelectorVsVTXR;
   CosmicTrackingParticleSelector cosmictpSelector;
   TrackingParticleSelector dRtpSelector;
   std::unique_ptr<RecoTrackSelectorBase> dRTrackSelector;

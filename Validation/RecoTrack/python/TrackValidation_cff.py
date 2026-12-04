@@ -612,6 +612,8 @@ for n in ["Eta", "Phi", "Pt", "VTXR", "VTXZ"]:
     pset = getattr(trackValidatorConversion.histoProducerAlgoBlock, "TpSelectorForEfficiencyVs"+n)
     pset.lip = trackValidatorConversion.lipTP.value()
     pset.tip = trackValidatorConversion.tipTP.value()
+# same selection vs radius and vs z: no plot vs z for the particles produced away from the luminous region
+trackValidatorConversion.histoProducerAlgoBlock.doDisplacedZposPlots = False
 
 # For electrons
 trackValidatorGsfTracks = trackValidatorConversion.clone(
@@ -682,6 +684,7 @@ trackValidatorDisplaced = trackValidator.clone(
         minDz  = -30,
         maxDz  =  30,
         nintDz =  60,
+        doDisplacedZposPlots = False, # same selection vs radius and vs z
     ),
     signalOnlyTP = True,
     lipTP = 1e5,
