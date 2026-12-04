@@ -5,6 +5,7 @@
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 #include "RecoTracker/LSTCore/interface/Common.h"
+#include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/LstSeedFit.h"
 
 #include "MkFitAlpakaSeedHandoffKernels.h"
 
@@ -250,8 +251,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
           }
           writeHits(list, ns);
           if (ns >= 2) {
-            // a zero state (charge 1, unit diagonal), replaced by the build module's seed fit; a pT3 / pT5 whose fit
-            // fails takes its pixel seed (pixelTrackOfSeed)
+            // no state yet: the build module's creator fit makes it; a pT3 / pT5 whose fit fails takes its pixel seed
+            // (pixelTrackOfSeed)
             ri.pixTrack = e;
             for (int k = 0; k < 6; ++k)
               rows[r].params().v[k] = 0.f;
@@ -259,7 +260,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
               rows[r].errors().v[k] = 0.f;
             for (int k = 0; k < 6; ++k)
               rows[r].errors().v[k * (k + 1) / 2 + k] = 1.f;
-            rows[r].charge() = 1;
+            rows[r].charge() = ::mkfitdev::lstseeds::kCreatorFitCharge;
             ri.kind = kDevice;
             continue;
           }
