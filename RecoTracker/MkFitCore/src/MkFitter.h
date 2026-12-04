@@ -96,6 +96,11 @@ namespace mkfit {
     bool m_combinedChi2 = false;
     std::vector<MPlex5V> m_fwdPredPar;
     std::vector<MPlex5S> m_fwdPredErr;
+
+    // The state the fit starts from (fwdFitInputTracks), before the error scaling: a failed backward pass puts it
+    // back into the track, where the forward pass has left its state at the outermost hit.
+    MPlexLV m_startPar;
+    MPlexLS m_startErr;
   };
 
 }  // end namespace mkfit
