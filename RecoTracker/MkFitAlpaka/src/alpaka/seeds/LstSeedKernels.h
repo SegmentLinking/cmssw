@@ -441,8 +441,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
     seeds[s].charge() = static_cast<int16_t>(state.charge);
   }
 
-  // the seeds with an outer-tracker hit and at least two hits get the creator fit in batches of kNN seeds; the others
-  // (pixel-only, or a single hit) keep their state
+  // the rows the hand-off left without a state (T5, T4, pT3, pT5) get the creator fit in batches of kNN seeds; the others
+  // (pLS) keep their state
   class KernelLstSeedFit {
   public:
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
@@ -455,13 +455,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                   SeedFitCpe cpe) const {
       forRowBatches<kNN, ::mkfitdev::kMaxSeedHits + 1>(
           cms::alpakatools::uniform_elements(acc, n),
-          [&seeds, &es](int32_t s) {
-            const int nh = seeds[s].nHits();
-            const auto& hot = seeds[s].hits().hot;
-            bool hasOT = false;
-            for (int h = 0; h < nh; ++h)
-              hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
-            return hasOT && nh >= 2 ? nh : -1;
+          [&seeds](int32_t s) {
+            return seeds[s].charge() == ::mkfitdev::lstseeds::kCreatorFitCharge ? int(seeds[s].nHits()) : -1;
           },
           [&acc, &es, &hits, &seeds, &cfg, &pix, &cpe](const int (&batch)[kNN], int nBatch, int nh) {
             SeedFitInput seedsIn[kNN];

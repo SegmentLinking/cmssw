@@ -319,14 +319,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "deviceSeeds: the creator's pixel hit refit with the track angles (TTRHBuilderWithTrackAngle) by the "
               "final fit's device PixelCPEGeneric; false = the EventOfHits pixel hits");
       desc.add<std::string>("cpeTables", "MkFitAlpakaFitCpe")->setComment("seedFitCpe: the device CPE tables");
-      desc.add<edm::InputTag>("pixelClusters", edm::InputTag("hltSiPixelClusters"))
+      desc.add<edm::InputTag>("pixelClusters", edm::InputTag(""))
           ->setComment("seedFitCpe: the clusters of the pixel rechits (mkFit pixel hit row = cluster key)");
       desc.add<std::string>("clusterSource", "auto")
           ->setComment(
               "seedFitCpe: CPE cluster quantities: auto (device on GPU, seeds on CPU) | device (from the pixel "
               "digi/cluster SoA) | seeds (CPU backends: host, the pixel hits of the fitted seeds only) | host (all "
               "hits)");
-      desc.add<edm::InputTag>("pixelClustersSoA", edm::InputTag("hltPhase2SiPixelClustersSoA"))
+      desc.add<edm::InputTag>("pixelClustersSoA", edm::InputTag(""))
           ->setComment(
               "seedFitCpe: producer of the pixel digi + cluster SoA (SiPixelDigisSoACollection, "
               "SiPixelClustersSoACollection)");
@@ -416,7 +416,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       mkfitdev::cpe::ClusterCpeRows seedClus;         // the CPE cluster quantities of the seed fit (seedFitCpe)
       std::optional<cms::alpakatools::device_buffer<Device, int32_t[]>> pixelOfSeedD;
       if (deviceSeeds_) {
-        // before the LST seed fit (pixel+OT seeds are refitted there, pixel-only rows keep this state)
+        // before the LST seed fit (it makes the states of the T5 / T4 / pT3 / pT5 rows; the pLS rows keep this one)
         auto const& pixelOfSeed = iEvent.get(pixelOfSeedToken_);
         if (int(pixelOfSeed.size()) != nSeeds)
           throw cms::Exception("LogicError")
@@ -429,7 +429,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         pixelRows = {pixelOfSeedD->data(), states.const_view(), states.const_view().metadata().size()};
         mkfitdev::lstseeds::applyPixelSeedStates(
             queue, seedsD.view(), nSeeds, pixelRows.pixIdx, pixelRows.states, pixelRows.nStates);
-        // the device seed state of the LST seeds with OT hits
+        // the device seed state of the T5 / T4 / pT3 / pT5 rows
         const auto lstSeedCfg = ::mkfitdev::lstseeds::creatorConfig(creatorMinOneOverPtError_,
                                                                     creatorOriginTransverseErrorMultiplier_,
                                                                     propagatorMaxDPhi_,
@@ -591,20 +591,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       return clean;
     }
 
-    // CPU backends: the pixel rows of the seeds the device creator fit refits (an OT hit and at least two hits)
+    // CPU backends: the pixel rows of the seeds the device creator fit refits (the rows without a state)
     static std::vector<uint8_t> neededOnSeeds(::mkfitdev::ESView const& es,
                                               ::mkfitdev::SeedSoAConstView seeds,
                                               int nSeeds,
                                               uint32_t nPix) {
       std::vector<uint8_t> need(nPix, 0);
       for (int s = 0; s < nSeeds; ++s) {
+        if (seeds[s].charge() != ::mkfitdev::lstseeds::kCreatorFitCharge)
+          continue;
         const int nh = seeds[s].nHits();
         const auto& hot = seeds[s].hits().hot;
-        bool hasOT = false;
-        for (int h = 0; h < nh; ++h)
-          hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
-        if (!hasOT || nh < 2)
-          continue;
         for (int h = 0; h < nh; ++h)
           if (hot[h].index >= 0 && uint32_t(hot[h].index) < nPix && es.layers[hot[h].layer].is_pixel())
             need[hot[h].index] = 1;
