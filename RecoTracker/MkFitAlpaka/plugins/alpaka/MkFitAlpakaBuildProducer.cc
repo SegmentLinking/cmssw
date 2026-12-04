@@ -1,19 +1,5 @@
-// MkFitAlpakaBuildProducer: device track building of one mkFit iteration, in place of MkFitProducer
-// (hltInitialStepTrackCandidatesMkFit): seed import, forward search, pre-filter, backward fit, backward search,
-// post-filter, export and duplicate cleaning.
-// - The finder is MkFinderV2p2 (buildingRoutine 'v2p2': findTracksStandardv2p2 with the backward fit
-//   bkFitFitTracksV2p2).
-// - Inputs: host seeds (MkFitSeedWrapper) or the device seed rows of the LST hand-off (deviceSeeds, with
-//   pixelTrackOfSeed), the device EventOfHits, the MkFitAlpaka ES product, MkFitGeometry. With deviceSeeds the states of
-//   the LST seeds come from a device fit of their hits (pixel hits refitted with the track angles: seedFitCpe, the final
-//   fit's device PixelCPEGeneric), the pixel seeds from pixelSeedStates.
-// - Outputs: the TrackSoA of the built tracks and the per-event status product (overflow and repack counters, plus the
-//   status products of statusInputs).
-// - Candidate scratch is module-internal. CPU backends reuse a pooled set per event in flight (grow-only seed
-//   capacity, no page faults from fresh buffers); GPU backends allocate per event from the caching allocator. Rows
-//   past the event's seed count are never read.
-// - The engine tables are built once per IOV and device. The event path has no host synchronization: the seed count
-//   stays on the device, the filters work in place, and grids are sized from the seed capacity.
+// Device track building of one mkFit iteration (MkFinderV2p2) in place of MkFitProducer, without host synchronization.
+// Scratch: pooled per event in flight on CPU, per event on GPU; rows past the event's seed count are never read.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -406,7 +392,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       mkfitdev::cpe::ClusterCpeRows seedClus;         // the CPE cluster quantities of the seed fit (seedFitCpe)
       std::optional<cms::alpakatools::device_buffer<Device, int32_t[]>> pixelOfSeedD;
       if (deviceSeeds_) {
-        // before the LST seed fit (pixel+OT seeds are refitted there, pixel-only rows keep this state)
+        // before the LST seed fit (it makes the states of the T5 / T4 / pT3 / pT5 rows; the pLS rows keep this one)
         auto const& pixelOfSeed = iEvent.get(pixelOfSeedToken_);
         if (int(pixelOfSeed.size()) != nSeeds)
           throw cms::Exception("LogicError")
@@ -419,7 +405,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         pixelRows = {pixelOfSeedD->data(), states.const_view(), states.const_view().metadata().size()};
         mkfitdev::lstseeds::applyPixelSeedStates(
             queue, seedsD.view(), nSeeds, pixelRows.pixIdx, pixelRows.states, pixelRows.nStates);
-        // the device seed state of the LST seeds with OT hits
+        // the device seed state of the T5 / T4 / pT3 / pT5 rows
         const auto lstSeedCfg = ::mkfitdev::lstseeds::creatorConfig(creatorMinOneOverPtError_,
                                                                     creatorOriginTransverseErrorMultiplier_,
                                                                     propagatorMaxDPhi_,
@@ -558,20 +544,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     }
 
   private:
-    // CPU backends: the pixel rows of the seeds the device creator fit refits (an OT hit and at least two hits)
+    // CPU backends: the pixel rows of the seeds the device creator fit refits (the rows without a state)
     static std::vector<uint8_t> neededOnSeeds(::mkfitdev::ESView const& es,
                                               ::mkfitdev::SeedSoAConstView seeds,
                                               int nSeeds,
                                               uint32_t nPix) {
       std::vector<uint8_t> need(nPix, 0);
       for (int s = 0; s < nSeeds; ++s) {
+        if (seeds[s].charge() != ::mkfitdev::lstseeds::kCreatorFitCharge)
+          continue;
         const int nh = seeds[s].nHits();
         const auto& hot = seeds[s].hits().hot;
-        bool hasOT = false;
-        for (int h = 0; h < nh; ++h)
-          hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
-        if (!hasOT || nh < 2)
-          continue;
         for (int h = 0; h < nh; ++h)
           if (hot[h].index >= 0 && uint32_t(hot[h].index) < nPix && es.layers[hot[h].layer].is_pixel())
             need[hot[h].index] = 1;
