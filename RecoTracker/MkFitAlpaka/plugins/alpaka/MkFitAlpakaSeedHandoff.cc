@@ -80,7 +80,7 @@ namespace mkfitdev::handoff {
       t->base.assign(nL + 1, 0);
       for (int l = 0; l < nL; ++l)
         t->base[l + 1] = t->base[l] + ti[l].n_modules();
-      t->dets.assign(std::max(t->base[nL], 1), DetInfo{0.f, -1, -1, 0, 0, 0, 0, 0, 0u});
+      t->dets.assign(std::max(t->base[nL], 1), DetInfo{0.f, -1, 0, 0, 0, 0, 0, 0u});
       t->isPixel.assign(std::max(nL, 1), 0);
       std::unordered_map<uint32_t, GeomDet const*> detById;
       for (auto const* d : geom.dets())
@@ -113,10 +113,10 @@ namespace mkfitdev::handoff {
           // LSTOutputConverter's order within a layer: the sensor plane nearer the origin first (localZ along the plane
           // normal: the radius of a flat barrel plane, |z| in the endcap, the matching distance for a tilted module)
           e.sortKey = std::abs(sf.localZ(GlobalPoint(0, 0, 0)));
-          e.topoLayer = int32_t(topo.layer(id));
+          const int topoLayer = int(topo.layer(id));
           e.barrel = GeomDetEnumerators::isBarrel(sub);
           if (e.isOT) {  // the LST logical layer: barrel layers 1-6, endcap disks 7-11
-            e.slot = int8_t(e.barrel ? e.topoLayer : 6 + e.topoLayer);
+            e.slot = int8_t(e.barrel ? topoLayer : 6 + topoLayer);
             e.stack = topo.stack(id);
           }
           if (auto const ti2 = typeById.find(id.rawId()); ti2 != typeById.end()) {

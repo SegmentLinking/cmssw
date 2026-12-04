@@ -376,8 +376,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
     seeds[s].charge() = static_cast<int16_t>(chgH.At(0, 0, 0));
   }
 
-  // one thread per seed row: the seeds with an outer-tracker hit and at least two hits get the creator fit; the others
-  // (pixel-only, or a single hit) keep their state
+  // one thread per seed row: the rows the hand-off left without a state (T5, T4, pT3, pT5) get the creator fit; the
+  // others (pLS) keep their state
   class KernelLstSeedFit {
   public:
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
@@ -390,13 +390,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                   PixelSeedRows pix,
                                   SeedFitCpe cpe) const {
       for (int32_t s : cms::alpakatools::uniform_elements(acc, n)) {
+        if (seeds[s].charge() != ::mkfitdev::lstseeds::kCreatorFitCharge)
+          continue;
         const int nh = seeds[s].nHits();
         const auto& hot = seeds[s].hits().hot;
-        bool hasOT = false;
-        for (int h = 0; h < nh; ++h)
-          hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
-        if (!hasOT || nh < 2)
-          continue;
         MPlexLV<1> parH;
         MPlexLS<1> errH;
         MPlexQI<1> chgH;
@@ -597,13 +594,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
         fill[nh] = 0;
       };
       for (int32_t s : cms::alpakatools::uniform_elements(acc, n)) {
-        const int nh = seeds[s].nHits();
-        const auto& hot = seeds[s].hits().hot;
-        bool hasOT = false;
-        for (int h = 0; h < nh; ++h)
-          hasOT = hasOT || (hot[h].index >= 0 && !es.layers[hot[h].layer].is_pixel());
-        if (!hasOT || nh < 2)
+        if (seeds[s].charge() != ::mkfitdev::lstseeds::kCreatorFitCharge)
           continue;
+        const int nh = seeds[s].nHits();
         group[nh][fill[nh]] = s;
         if (++fill[nh] == N)
           fitGroup(nh);

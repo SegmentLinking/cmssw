@@ -39,6 +39,9 @@ namespace mkfitdev::lstseeds {
   constexpr float kLstRegionPtMin = 1.f, kLstRegionOriginRadius = 0.2f, kLstRegionOriginHalfLength = 22.7f;
   constexpr float kPixRegionOriginRadius = 0.2f, kPixRegionOriginHalfLength = 0.2f;
 
+  // charge of the seed rows the hand-off leaves without a state (T5, T4, pT3, pT5): the creator fit makes it
+  constexpr int16_t kCreatorFitCharge = 0;
+
   // the creator settings with the host's types: SeedCreatorPSet MinOneOverPtError and OriginTransverseErrorMultiplier,
   // the propagator's MaxDPhi, MagneticField::nominalValue() (kGauss), the region's ptMin, origin radius and half-length
   inline LstSeedFitConfig creatorConfig(double minOneOverPtError,
@@ -110,7 +113,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
 
   using ::mkfitdev::lstseeds::LstSeedFitConfig;
 
-  // the device creator fit of every seed row s < n with an outer-tracker hit (strip rows from nPixel in `hits`), its
+  // the device creator fit of each seed row s < n with charge kCreatorFitCharge (strip rows from nPixel in `hits`), its
   // pixel hits refitted with `cpe`; a failed seed takes its pixel seed from `pix` if it has one, else it is removed (NaN
   // error, seed_post_cleaning)
   void fitLstSeeds(Queue& queue,
@@ -134,8 +137,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                      LstSeedFitConfig const& cfg,
                      ::mkfitdev::lstseeds::PixSeedBeam const& beam);
 
-  // seed rows with a pixel track (pixIdx[s] >= 0: pLS, pT3, pT5) take its state from `states` (as LSTOutputConverter's
-  // seed = *pixelSeed); rows whose state has charge 0 are left as they are
+  // seed rows with a pixel track (pixIdx[s] >= 0) take its state from `states` (as LSTOutputConverter's seed =
+  // *pixelSeed), except the rows the creator fit makes (kCreatorFitCharge) and pixel tracks without a state (charge 0)
   void applyPixelSeedStates(Queue& queue,
                             ::mkfitdev::SeedSoAView seeds,
                             int32_t n,
