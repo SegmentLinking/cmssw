@@ -17,6 +17,11 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
 
+  namespace {
+    // threads per block of the seed-fit kernels (Matriplex N = 1 Kalman chains): small blocks, as the final fit
+    constexpr uint32_t kSeedFitThreads = 64;
+  }  // namespace
+
   void fitLstSeeds(Queue& queue,
                    ::mkfitdev::ESView const& es,
                    ::mkfitdev::HitSoAConstView hits,
@@ -47,11 +52,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
       return;
     }
 #endif
-    // heavy kernel (Matriplex N = 1 Kalman chain): small blocks, as the final fit
-    constexpr uint32_t kThreads = 64;
-    const uint32_t blocks = cms::alpakatools::divide_up_by(static_cast<uint32_t>(n), kThreads);
+    const uint32_t blocks = cms::alpakatools::divide_up_by(static_cast<uint32_t>(n), kSeedFitThreads);
     alpaka::exec<Acc1D>(queue,
-                        cms::alpakatools::make_workdiv<Acc1D>(blocks, kThreads),
+                        cms::alpakatools::make_workdiv<Acc1D>(blocks, kSeedFitThreads),
                         KernelLstSeedFit{},
                         es,
                         hits,
@@ -73,7 +76,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                      ::mkfitdev::lstseeds::PixSeedBeam const& beam) {
     if (n <= 0)
       return;
-    constexpr uint32_t kThreads = 64;  // heavy kernels: small blocks, as KernelLstSeedFit
+    constexpr uint32_t kThreads = kSeedFitThreads;
     const uint32_t blocks = cms::alpakatools::divide_up_by(static_cast<uint32_t>(n), kThreads);
 #if defined(ALPAKA_ACC_GPU_CUDA_ENABLED) || defined(ALPAKA_ACC_GPU_HIP_ENABLED)
     alpaka::exec<Acc1D>(
@@ -109,7 +112,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
                                     int32_t nStates) const {
         for (int32_t s : cms::alpakatools::uniform_elements(acc, n)) {
           const int32_t e = pixIdx[s];
-          if (e < 0 || e >= nStates || states[e].charge() == 0)
+          if (e < 0 || e >= nStates || states[e].charge() == 0 ||
+              seeds[s].charge() == ::mkfitdev::lstseeds::kCreatorFitCharge)
             continue;
           // the pLS seed state from the device creator (in place of the host pixel seeds)
           seeds[s].params() = states[e].params();
