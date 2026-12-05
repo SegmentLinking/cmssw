@@ -16,6 +16,8 @@
 #include "Triplet.h"
 #include "Quadruplet.h"
 
+#include <cmath>
+
 using Device = ALPAKA_ACCELERATOR_NAMESPACE::Device;
 using Queue = ALPAKA_ACCELERATOR_NAMESPACE::Queue;
 using Acc1D = ALPAKA_ACCELERATOR_NAMESPACE::Acc1D;
@@ -50,6 +52,45 @@ namespace {
     return cms::alpakatools::make_workdiv<Acc2D>(
         {std::clamp(cms::alpakatools::divide_up_by(n, threadsY), 1u, maxGridBlocks<Acc2D>(maxGridBlockExtent)), 1u},
         {threadsY, threadsX});
+  }
+
+  // Per-cell counts and offsets of a cleaning grid or hit-bucket list, filled by count pass -> scanCellCounts -> fill
+  // pass: count is the fill cursor after the scan, start holds the offsets and the total at [nCells].
+  struct CellOffsets {
+    unsigned int nCells;
+    cms::alpakatools::device_buffer<Device, unsigned int[]> count;
+    cms::alpakatools::device_buffer<Device, unsigned int[]> start;
+  };
+
+  CellOffsets makeCellOffsets(Queue& queue, unsigned int nCells) {
+    CellOffsets cells{nCells,
+                      cms::alpakatools::make_device_buffer<unsigned int[]>(queue, nCells),
+                      cms::alpakatools::make_device_buffer<unsigned int[]>(queue, nCells + 1)};
+    alpaka::memset(queue, cells.count, 0u);
+    return cells;
+  }
+
+  void scanCellCounts(Queue& queue, CellOffsets& cells) {
+    // One block of the largest size ScanCellCounts takes; each thread sums one chunk of cells.
+    alpaka::exec<Acc1D>(queue,
+                        cms::alpakatools::make_workdiv<Acc1D>(1, ScanCellCounts::kMaxThreads),
+                        ScanCellCounts{},
+                        cells.nCells,
+                        cells.count.data(),
+                        cells.start.data());
+  }
+
+  // Work division flat over n elements, threadsPerBlock threads per block.
+  auto makeFlatWorkDiv(alpaka_common::Vec3D const& maxGridBlockExtent, unsigned int n, unsigned int threadsPerBlock) {
+    return cms::alpakatools::make_workdiv<Acc1D>(
+        std::clamp(cms::alpakatools::divide_up_by(n, threadsPerBlock), 1u, maxGridBlocks<Acc1D>(maxGridBlockExtent)),
+        threadsPerBlock);
+  }
+
+  // Work division flat over nObjects for the count and fill passes of the cleaning grids and hit buckets.
+  auto makeCellFillWorkDiv(alpaka_common::Vec3D const& maxGridBlockExtent, unsigned int nObjects) {
+    constexpr unsigned int kThreadsPerBlock = 64;
+    return makeFlatWorkDiv(maxGridBlockExtent, nObjects, kThreadsPerBlock);
   }
 }  // namespace
 
@@ -93,6 +134,10 @@ void LSTEvent::resetEventSync() {
   memoryAllocatedMB_ = 0;
   memoryLiveMB_ = 0;
   memoryPeakLiveMB_ = 0;
+  superbinsHost_.reset();
+  pixelTypesHost_.reset();
+  connectedPixelSize_.reset();
+  connectedPixelIndex_.reset();
   lstInputDC_ = nullptr;
   hitsDC_.reset();
   rangesDC_.reset();
@@ -138,6 +183,16 @@ void LSTEvent::trackTransientMB(double mb) {
   memoryPeakLiveMB_ = std::max(memoryPeakLiveMB_, memoryLiveMB_);
 }
 
+template <typename... TBufs>
+double LSTEvent::trackScratchMB(std::string_view stage, TBufs const&... bufs) {
+  if (!objectsStatistics_)
+    return 0;
+  const double mb = (0. + ... + double(bufferMB(bufs)));
+  trackTransientMB(mb);
+  lstWarning("[MEM] (transient) {} scratch ({:.1f} MB)", stage, mb);
+  return mb;
+}
+
 template <typename TDC, typename THC>
 void LSTEvent::releaseDeviceCollection(std::optional<TDC>& dc, std::optional<THC>& hc) {
   if (!dc)
@@ -172,8 +227,8 @@ void LSTEvent::addInputToEvent(LSTInputDeviceCollection const* lstInputDC) {
 }
 
 void LSTEvent::addHitToEvent() {
+  const int32_t nHits = lstInputDC_->size()[0];
   if (!hitsDC_) {
-    const int32_t nHits = lstInputDC_->size()[0];
     hitsDC_.emplace(queue_, nHits, nModules_);
     auto buf = hitsDC_->buffer();
     alpaka::memset(queue_, buf, 0xff);
@@ -195,7 +250,8 @@ void LSTEvent::addHitToEvent() {
     }
   }
 
-  auto const hit_loop_workdiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256);
+  // One thread per hit on a GPU: the per-hit module lookup is latency bound.
+  auto const hit_loop_workdiv = makeFlatWorkDiv(maxGridBlockExtent_, nHits, 256);
 
   alpaka::exec<Acc1D>(queue_,
                       hit_loop_workdiv,
@@ -259,11 +315,13 @@ void LSTEvent::createMiniDoublets() {
   // Hit pairs accepted by CountMiniDoublets, one bit mask per lower hit (indexed by hit); transient.
   const int32_t nHits = lstInputDC_->size()[0];
   auto mdPassMask_buf = cms::alpakatools::make_device_buffer<MDPassMaskType[]>(queue_, nHits);
+  // Cut terms of the hits that set the MD cut, once per hit (indexed by hit); transient.
+  auto mdHitTerms_buf = cms::alpakatools::make_device_buffer<MDHitTerms[]>(queue_, nHits);
   float mdPassMaskMB = 0;
   if (objectsStatistics_) {
-    mdPassMaskMB = bufferMB(mdPassMask_buf);
+    mdPassMaskMB = bufferMB(mdPassMask_buf) + bufferMB(mdHitTerms_buf);
     trackTransientMB(mdPassMaskMB);
-    lstWarning("[MEM] (transient) MiniDoublet pass masks: {} hits ({:.1f} MB)", nHits, mdPassMaskMB);
+    lstWarning("[MEM] (transient) MiniDoublet pass masks and hit terms: {} hits ({:.1f} MB)", nHits, mdPassMaskMB);
   }
 
   auto rangesOccupancy = rangesDC_->view();
@@ -290,6 +348,16 @@ void LSTEvent::createMiniDoublets() {
        1u},
       {kMDCountModulesPerBlock, kMDCountLowerHitThreads});
 
+  // The count's work division: modules over y, their hits over x.
+  alpaka::exec<Acc2D>(queue_,
+                      countMiniDoublets_workDiv,
+                      FillMDHitTerms{},
+                      modules_.const_view().modules(),
+                      hitsDC_->const_view().extended(),
+                      hitsDC_->const_view().ranges(),
+                      mdHitTerms_buf.data(),
+                      ptCut_);
+
   alpaka::exec<Acc2D>(queue_,
                       countMiniDoublets_workDiv,
                       CountMiniDoublets{},
@@ -299,6 +367,7 @@ void LSTEvent::createMiniDoublets() {
                       hitsDC_->const_view().ranges(),
                       rangesDC_->view(),
                       mdPassMask_buf.data(),
+                      mdHitTerms_buf.data(),
                       ptCut_,
                       clustSizeCut_);
 
@@ -313,7 +382,8 @@ void LSTEvent::createMiniDoublets() {
   auto nTotalMDs_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
   auto nTotalMDs_buf_d = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nTotalMDs());
   alpaka::memcpy(queue_, nTotalMDs_buf_h, nTotalMDs_buf_d);
-  alpaka::wait(queue_);  // wait to get the data before manipulation
+  copyPixelSeedTypesToHost();  // read with this sync, so that the pT5 and pT3 stages need none
+  alpaka::wait(queue_);        // wait to get the data before manipulation
 
   nTotalMDsOT_ = *nTotalMDs_buf_h.data();
   *nTotalMDs_buf_h.data() += 2 * pixelSize_;
@@ -339,17 +409,15 @@ void LSTEvent::createMiniDoublets() {
   auto connView = cms::alpakatools::make_device_view(queue_, miniDoubletsBuildDC_->view().connectedMax());
   alpaka::memset(queue_, connView, 0u);
 
-  unsigned int mdSize = pixelSize_ * 2;
-  auto src_view_mdSize = cms::alpakatools::make_host_view(mdSize);
+  auto mdSize_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
+  *mdSize_buf_h.data() = pixelSize_ * 2;
 
   auto dst_view_nMDs = cms::alpakatools::make_device_view(queue_, mdsOccupancy.nMDs()[pixelModuleIndex_]);
-  alpaka::memcpy(queue_, dst_view_nMDs, src_view_mdSize);
+  alpaka::memcpy(queue_, dst_view_nMDs, mdSize_buf_h);
 
   auto dst_view_totOccupancyMDs =
       cms::alpakatools::make_device_view(queue_, mdsOccupancy.totOccupancyMDs()[pixelModuleIndex_]);
-  alpaka::memcpy(queue_, dst_view_totOccupancyMDs, src_view_mdSize);
-
-  alpaka::wait(queue_);  // FIXME: remove synch after inputs refactored to be in pinned memory
+  alpaka::memcpy(queue_, dst_view_totOccupancyMDs, mdSize_buf_h);
 
   // Lower modules over y, their lower hits over x (tuning values; the kernel uses no warp-level operations).
   constexpr unsigned int kMDCreateModulesPerBlock = 4;
@@ -372,6 +440,7 @@ void LSTEvent::createMiniDoublets() {
                       miniDoubletsDC_->view().miniDoubletsOccupancy(),
                       rangesDC_->const_view(),
                       mdPassMask_buf.data(),
+                      mdHitTerms_buf.data(),
                       ptCut_,
                       clustSizeCut_);
 
@@ -392,7 +461,7 @@ void LSTEvent::createMiniDoublets() {
                       pixelModuleIndex_,
                       pixelSize_);
 
-  auto const addMiniDoubletRangesToEventExplicit_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
+  auto const addMiniDoubletRangesToEventExplicit_workDiv = makeFlatWorkDiv(maxGridBlockExtent_, nLowerModules_, 256);
 
   alpaka::exec<Acc1D>(queue_,
                       addMiniDoubletRangesToEventExplicit_workDiv,
@@ -421,13 +490,25 @@ void LSTEvent::createSegmentsWithModuleMap() {
   // First mask bit of each connected module slot of each inner module, filled by CountMiniDoubletConnections; transient.
   auto segSlotOffsets_buf =
       cms::alpakatools::make_device_buffer<uint16_t[]>(queue_, nLowerModules_ * max_connected_modules);
+  // Outer-MD terms of the segment selection (asin of the anchor rt), once per OT MD; transient.
+  auto outerMDTerms_buf = cms::alpakatools::make_device_buffer<SegOuterMDTerms[]>(queue_, nTotalMDsOT_);
   float segPassMaskMB = 0;
   if (objectsStatistics_) {
-    segPassMaskMB = bufferMB(segPassMask_buf) + bufferMB(segSlotOffsets_buf);
+    segPassMaskMB = bufferMB(segPassMask_buf) + bufferMB(segSlotOffsets_buf) + bufferMB(outerMDTerms_buf);
     trackTransientMB(segPassMaskMB);
-    lstWarning(
-        "[MEM] (transient) Segment pass masks and slot offsets: {} MDs ({:.1f} MB)", nTotalMDsOT_, segPassMaskMB);
+    lstWarning("[MEM] (transient) Segment pass masks, slot offsets and outer-MD terms: {} MDs ({:.1f} MB)",
+               nTotalMDsOT_,
+               segPassMaskMB);
   }
+
+  constexpr unsigned int kSegOuterMDTermsThreads = 256;  // threads per block, one OT MD each (tuning value)
+  alpaka::exec<Acc1D>(queue_,
+                      makeFlatWorkDiv(maxGridBlockExtent_, nTotalMDsOT_, kSegOuterMDTermsThreads),
+                      FillSegOuterMDTerms{},
+                      miniDoubletsDC_->const_view().miniDoublets(),
+                      nTotalMDsOT_,
+                      outerMDTerms_buf.data(),
+                      ptCut_);
 
   // One block per inner module: connected modules over y, their MD pairs over x (tuning values; the kernel uses no
   // warp-level operations).
@@ -447,19 +528,25 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       rangesDC_->const_view(),
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
+                      outerMDTerms_buf.data(),
                       ptCut_);
 
-  auto const createSegmentArrayRanges_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
-
-  alpaka::exec<Acc1D>(queue_,
-                      createSegmentArrayRanges_workDiv,
+  // The totals are summed over the module blocks.
+  auto rangesOccupancy = rangesDC_->view();
+  auto nTotalSegs_view = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nTotalSegs());
+  alpaka::memset(queue_, nTotalSegs_view, 0u);
+  auto nSegmentOverflows_view = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nSegmentOverflows());
+  alpaka::memset(queue_, nSegmentOverflows_view, 0u);
+  // Threads summing the MD counters of one module (tuning value).
+  constexpr unsigned int kSegmentRangesThreads = 32;
+  alpaka::exec<Acc2D>(queue_,
+                      makeFlatWorkDivY(maxGridBlockExtent_, nLowerModules_, 1u, kSegmentRangesThreads),
                       CreateSegmentArrayRanges{},
                       modules_.const_view().modules(),
                       rangesDC_->view(),
                       miniDoubletsBuildDC_->const_view(),
                       miniDoubletsDC_->const_view().miniDoubletsOccupancy());
 
-  auto rangesOccupancy = rangesDC_->view();
   auto nTotalSegments_view_h = cms::alpakatools::make_host_view(nTotalSegmentsOT_);
   auto nTotalSegments_view_d = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nTotalSegs());
   alpaka::memcpy(queue_, nTotalSegments_view_h, nTotalSegments_view_d);
@@ -507,13 +594,14 @@ void LSTEvent::createSegmentsWithModuleMap() {
                       rangesDC_->view(),
                       segPassMask_buf.data(),
                       segSlotOffsets_buf.data(),
+                      outerMDTerms_buf.data(),
                       ptCut_);
 
   compactSegments(candidatesDC);
   if (objectsStatistics_)
     memoryLiveMB_ -= candidatesMB + segPassMaskMB;
 
-  auto const addSegmentRangesToEventExplicit_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
+  auto const addSegmentRangesToEventExplicit_workDiv = makeFlatWorkDiv(maxGridBlockExtent_, nLowerModules_, 256);
 
   alpaka::exec<Acc1D>(queue_,
                       addSegmentRangesToEventExplicit_workDiv,
@@ -568,7 +656,7 @@ void LSTEvent::compactSegments(SegmentCandidatesDeviceCollection const& candidat
                       ptCut_);
 
   alpaka::exec<Acc1D>(queue_,
-                      cms::alpakatools::make_workdiv<Acc1D>(1, 1024),
+                      makeFlatWorkDiv(maxGridBlockExtent_, nLowerModules_ + 1, 256),
                       SetCompactSegmentModuleIndices{},
                       modules_.const_view().modules(),
                       candidatesDC.const_view().segmentsOccupancy(),
@@ -656,17 +744,22 @@ void LSTEvent::createTriplets() {
                       t3PassMask_buf->data(),
                       t3LoosePointingMask_buf->data());
 
-  auto const createTripletArrayRanges_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
-
-  alpaka::exec<Acc1D>(queue_,
-                      createTripletArrayRanges_workDiv,
+  // The totals are summed over the module blocks.
+  auto rangesOccupancy = rangesDC_->view();
+  auto nTotalTrips_view = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nTotalTrips());
+  alpaka::memset(queue_, nTotalTrips_view, 0u);
+  auto nTripletOverflows_view = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nTripletOverflows());
+  alpaka::memset(queue_, nTripletOverflows_view, 0u);
+  // Threads summing the segment counters of one module (tuning value).
+  constexpr unsigned int kTripletRangesThreads = 32;
+  alpaka::exec<Acc2D>(queue_,
+                      makeFlatWorkDivY(maxGridBlockExtent_, nLowerModules_, 1u, kTripletRangesThreads),
                       CreateTripletArrayRanges{},
                       modules_.const_view().modules(),
                       rangesDC_->view(),
                       segmentsT3CountsDC_->const_view(),
                       segmentsDC_->const_view().segmentsOccupancy());
 
-  auto rangesOccupancy = rangesDC_->view();
   auto maxTriplets_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
   auto maxTriplets_buf_d = cms::alpakatools::make_device_view(queue_, rangesOccupancy.nTotalTrips());
   alpaka::memcpy(queue_, maxTriplets_buf_h, maxTriplets_buf_d);
@@ -1001,16 +1094,54 @@ void LSTEvent::compactQuadruplets(Queue& queue, uint16_t nEligibleT4Modules) {
 }
 
 void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets) {
-  auto const crossCleanpT3_workDiv = cms::alpakatools::make_workdiv<Acc2D>({20, 4}, {64, 16});
+  // The pT5s and pT3s are compacted: their counts are the collection sizes.
+  const unsigned int nPT5 = pixelQuintupletsDC_->const_view().metadata().size();
+  const unsigned int nPT3 = pixelTripletsDC_->const_view().metadata().size();
+  {
+    // pT3 x pT5 cross cleaning through an eta-phi grid of the pT5 seeds (count, scan, fill, then 3x3 neighbourhood).
+    auto const grid = EtaPhiGrid::make(std::sqrt(kCrossCleanpT3DR2));
+    auto cells = makeCellOffsets(queue_, grid.nCells());
+    auto cellPT5s_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nPT5);
+    const double scratchMB = trackScratchMB("TrackCandidates pT3 x pT5 grid", cells.count, cells.start, cellPT5s_buf);
+    auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nPT5);
 
-  alpaka::exec<Acc2D>(queue_,
-                      crossCleanpT3_workDiv,
-                      CrossCleanpT3{},
-                      modules_.const_view().modules(),
-                      rangesDC_->const_view(),
-                      pixelTripletsDC_->view(),
-                      lstInputDC_->const_view().pixelSeeds(),
-                      pixelQuintupletsDC_->const_view());
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillPixelQuintupletSeedGrid{},
+                        modules_.const_view().modules(),
+                        rangesDC_->const_view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelQuintupletsDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, cells);
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillPixelQuintupletSeedGrid{},
+                        modules_.const_view().modules(),
+                        rangesDC_->const_view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelQuintupletsDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        cellPT5s_buf.data());
+    // pT3s on y, the pT5s of the cells around their pLS on x.
+    constexpr unsigned int kPT3sPerBlock = 4;
+    constexpr unsigned int kCellPT5Threads = 32;
+    alpaka::exec<Acc2D>(queue_,
+                        makeFlatWorkDivY(maxGridBlockExtent_, nPT3, kPT3sPerBlock, kCellPT5Threads),
+                        CrossCleanpT3{},
+                        modules_.const_view().modules(),
+                        rangesDC_->const_view(),
+                        pixelTripletsDC_->view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelQuintupletsDC_->const_view(),
+                        grid,
+                        cells.start.data(),
+                        cellPT5s_buf.data());
+    memoryLiveMB_ -= scratchMB;  // scratch released at the end of the block
+  }
 
   // Pull nEligibleT5Modules from the device.
   auto rangesOccupancy = rangesDC_->view();
@@ -1020,32 +1151,98 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
   alpaka::wait(queue_);  // wait to get the values before using
   auto const nEligibleModules = *nEligibleModules_buf_h.data();
 
+  {
+    // T5 duplicate removal on an eta-phi grid of the alive T5s (count, scan, fill, then 3x3 neighbourhood), one block
+    // per eligible T5 module.
+    auto const grid = EtaPhiGrid::make(kT5DupWindow);
+    auto const nT5Slots = quintupletsDC_->const_view().quintuplets().metadata().size();
+    const unsigned int nT5ModuleBlocks = std::max<unsigned int>(nEligibleModules, 1u);
+    auto cells = makeCellOffsets(queue_, grid.nCells());
+    auto cellT5s_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nT5Slots);
+    const double scratchMB = trackScratchMB("TrackCandidates T5 duplicate grid", cells.count, cells.start, cellT5s_buf);
+    auto const gridFill_workDiv = cms::alpakatools::make_workdiv<Acc2D>(
+        {std::min(nT5ModuleBlocks, maxGridBlocks<Acc2D>(maxGridBlockExtent_)), 1u}, {1u, 128u});
+
+    alpaka::exec<Acc2D>(queue_,
+                        gridFill_workDiv,
+                        FillT5DupGrid{},
+                        quintupletsDC_->const_view().quintuplets(),
+                        quintupletsDC_->const_view().quintupletsOccupancy(),
+                        rangesDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, cells);
+    alpaka::exec<Acc2D>(queue_,
+                        gridFill_workDiv,
+                        FillT5DupGrid{},
+                        quintupletsDC_->const_view().quintuplets(),
+                        quintupletsDC_->const_view().quintupletsOccupancy(),
+                        rangesDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        cellT5s_buf.data());
+    alpaka::exec<Acc3D>(
+        queue_,
+        cms::alpakatools::make_workdiv<Acc3D>(
+            {std::min(nT5ModuleBlocks, maxGridBlocks<Acc3D>(maxGridBlockExtent_)), 1u, 1u}, {1u, 16u, 32u}),
+        RemoveDupQuintupletsBeforeTC{},
+        quintupletsDC_->view().quintuplets(),
+        quintupletsDC_->const_view().quintupletsOccupancy(),
+        rangesDC_->const_view(),
+        grid,
+        cells.start.data(),
+        cellT5s_buf.data());
+    memoryLiveMB_ -= scratchMB;
+  }
+
+  {
+    // T5 x promoted pixel object cross-cleaning on an eta-phi grid of the pT5s and pT3s.
+    auto const grid = EtaPhiGrid::make(kCrossCleanT5PixelWindow);
+    const unsigned int nPixelObjects = nPT5 + nPT3;
+    auto cells = makeCellOffsets(queue_, grid.nCells());
+    auto cellPixelObjects_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nPixelObjects);
+    const double scratchMB =
+        trackScratchMB("TrackCandidates T5 x pixel grid", cells.count, cells.start, cellPixelObjects_buf);
+    auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nPixelObjects);
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillPixelObjectGrid{},
+                        pixelQuintupletsDC_->const_view(),
+                        pixelTripletsDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, cells);
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillPixelObjectGrid{},
+                        pixelQuintupletsDC_->const_view(),
+                        pixelTripletsDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        cellPixelObjects_buf.data());
+
+    auto const crossCleanT5_workDiv = cms::alpakatools::make_workdiv<Acc3D>(
+        {std::min<unsigned int>(nLowerModules_, maxGridBlocks<Acc3D>(maxGridBlockExtent_)), 1, 1}, {1, 8, 32});
+
+    alpaka::exec<Acc3D>(queue_,
+                        crossCleanT5_workDiv,
+                        CrossCleanT5{},
+                        modules_.const_view().modules(),
+                        quintupletsDC_->view().quintuplets(),
+                        quintupletsDC_->const_view().quintupletsOccupancy(),
+                        pixelQuintupletsDC_->const_view(),
+                        pixelTripletsDC_->const_view(),
+                        rangesDC_->const_view(),
+                        grid,
+                        cells.start.data(),
+                        cellPixelObjects_buf.data());
+    memoryLiveMB_ -= scratchMB;
+  }
+
   constexpr int threadsPerBlockY = 16;
   constexpr int threadsPerBlockX = 32;
-  auto const removeDupQuintupletsBeforeTC_workDiv = cms::alpakatools::make_workdiv<Acc2D>(
-      {std::max(nEligibleModules / threadsPerBlockY, 1), std::max(nEligibleModules / threadsPerBlockX, 1)}, {16, 32});
-
-  alpaka::exec<Acc2D>(queue_,
-                      removeDupQuintupletsBeforeTC_workDiv,
-                      RemoveDupQuintupletsBeforeTC{},
-                      quintupletsDC_->view().quintuplets(),
-                      quintupletsDC_->view().quintupletsOccupancy(),
-                      rangesDC_->const_view());
-
-  constexpr int threadsPerBlock = 32;
-  auto const crossCleanT5_workDiv = cms::alpakatools::make_workdiv<Acc3D>(
-      {(nLowerModules_ / threadsPerBlock) + 1, 1, max_blocks}, {threadsPerBlock, 1, threadsPerBlock});
-
-  alpaka::exec<Acc3D>(queue_,
-                      crossCleanT5_workDiv,
-                      CrossCleanT5{},
-                      modules_.const_view().modules(),
-                      quintupletsDC_->view().quintuplets(),
-                      quintupletsDC_->const_view().quintupletsOccupancy(),
-                      pixelQuintupletsDC_->const_view(),
-                      pixelTripletsDC_->const_view(),
-                      rangesDC_->const_view());
-
   // T4s are compacted (dense, module order) by compactQuadruplets() at the end of their stage.
   const unsigned int nT4 = quadrupletsDC_->const_view().quadruplets().metadata().size();
   auto const removeDupQuadrupletsBeforeTC_workDiv =
@@ -1072,8 +1269,8 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
   }
 
   // Counting kernel
-  auto nSurvivingTCs_dev = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, 5u);
-  alpaka::memset(queue_, nSurvivingTCs_dev, 0u);
+  auto tcStageCounts_dev = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, tcCount::kN);
+  alpaka::memset(queue_, tcStageCounts_dev, 0u);
 
   auto const countSurvivingTCs_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256);
 
@@ -1091,29 +1288,32 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       lstInputDC_->const_view().pixelSeeds(),
                       pixelSegmentsDC_->const_view(),
                       rangesDC_->const_view(),
-                      nSurvivingTCs_dev.data(),
+                      tcStageCounts_dev.data(),
                       tc_pls_triplets);
 
-  auto nSurvivingTCs_host = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, 5u);
-  alpaka::memcpy(queue_, nSurvivingTCs_host, nSurvivingTCs_dev);
-  // Objects the creation kernels found no reserved slot for (the counting kernels must be a superset).
-  auto rangesView = rangesDC_->const_view();
-  alpaka::memcpy(queue_,
-                 cms::alpakatools::make_host_view(nSegmentOverflows_),
-                 cms::alpakatools::make_device_view(queue_, rangesView.nSegmentOverflows()));
-  alpaka::memcpy(queue_,
-                 cms::alpakatools::make_host_view(nTripletOverflows_),
-                 cms::alpakatools::make_device_view(queue_, rangesView.nTripletOverflows()));
-  alpaka::memcpy(queue_,
-                 cms::alpakatools::make_host_view(nQuintupletOverflows_),
-                 cms::alpakatools::make_device_view(queue_, rangesView.nQuintupletOverflows()));
-  alpaka::memcpy(queue_,
-                 cms::alpakatools::make_host_view(nT5byMDOverflows_),
-                 cms::alpakatools::make_device_view(queue_, rangesView.nT5byMDOverflows()));
-  alpaka::memcpy(queue_,
-                 cms::alpakatools::make_host_view(nT5CapDrops_),
-                 cms::alpakatools::make_device_view(queue_, rangesView.nQuintupletCapDrops()));
+  auto tcStageCounts_host = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, tcCount::kN);
+  alpaka::memcpy(queue_, tcStageCounts_host, tcStageCounts_dev);
+
+  // Largest pLS hit indices for CrossCleanpLS, read back with the counts below.
+  auto pixelHitKeys_dev = cms::alpakatools::make_device_buffer<PixelHitKeys>(queue_);
+  alpaka::memset(queue_, pixelHitKeys_dev, 0u);
+  alpaka::exec<Acc1D>(queue_,
+                      cms::alpakatools::make_workdiv<Acc1D>(1, 1024),
+                      PixelHitIndexMaxKernel{},
+                      nLowerModules_,
+                      segmentsDC_->const_view().segmentsOccupancy(),
+                      pixelSegmentsDC_->const_view(),
+                      pixelHitKeys_dev.data());
+  auto pixelHitKeys_host = cms::alpakatools::make_host_buffer<PixelHitKeys>(queue_);
+  alpaka::memcpy(queue_, pixelHitKeys_host, pixelHitKeys_dev);
   alpaka::wait(queue_);  // wait to get counts before allocation
+  // Objects the creation kernels found no reserved slot for (the counting kernels must be a superset).
+  auto const* counts = tcStageCounts_host.data();
+  nSegmentOverflows_ = counts[tcCount::kSegmentOverflows];
+  nTripletOverflows_ = counts[tcCount::kTripletOverflows];
+  nQuintupletOverflows_ = counts[tcCount::kQuintupletOverflows];
+  nT5byMDOverflows_ = counts[tcCount::kT5byMDOverflows];
+  nT5CapDrops_ = counts[tcCount::kT5CapDrops];
   if (nSegmentOverflows_ + nTripletOverflows_ + nQuintupletOverflows_ > 0)
     lstWarning("Counting-kernel overflow, objects dropped: {} segments, {} triplets, {} quintuplets",
                nSegmentOverflows_,
@@ -1127,9 +1327,20 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
   if (objectsStatistics_)
     lstWarning("[CNT] overflows: {} {} {}", nSegmentOverflows_, nTripletOverflows_, nQuintupletOverflows_);
 
-  auto const* counts = nSurvivingTCs_host.data();
+  // The TC adders stop at nTotal <= nMaxTC, so truncation shows in the counts, not in nTrackCandidates.
   constexpr unsigned int nMaxTC = n_max_nonpixel_track_candidates + n_max_pixel_track_candidates;
-  unsigned int nTotal = std::min(counts[0] + counts[1] + counts[2] + counts[3] + counts[4], nMaxTC);
+  const unsigned int nCounted = counts[tcCount::kPT5] + counts[tcCount::kPT3] + counts[tcCount::kT5] +
+                                counts[tcCount::kT4] + counts[tcCount::kPLS];
+  if (nCounted > nMaxTC) {
+    lstWarning(
+        "\
+        ****************************************************************************************************\n\
+        * Track candidates were possibly truncated.                                                        *\n\
+        * The TC counts (upper bounds for T4 and pLS) exceed the TC buffer.                                *\n\
+        * Run the code with the WARNINGS flag activated for more details.                                  *\n\
+        ****************************************************************************************************");
+  }
+  unsigned int nTotal = std::min(nCounted, nMaxTC);
   if (nTotal == 0)
     nTotal = 1;  // avoid zero-size allocation
 
@@ -1146,14 +1357,15 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
     lstWarning("[MEM] TrackCandidates: {} allocated ({:.1f} MB) [dynamic: {} pT5 + {} pT3 + {} T5 + {} T4 + {} pLS]",
                nTotal,
                mb,
-               counts[0],
-               counts[1],
-               counts[2],
-               counts[3],
-               counts[4]);
+               counts[tcCount::kPT5],
+               counts[tcCount::kPT3],
+               counts[tcCount::kT5],
+               counts[tcCount::kT4],
+               counts[tcCount::kPLS]);
   }
 
-  auto const addpT5asTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 256);
+  // Several blocks on a GPU; a serial backend walks the pT5s, then the pT3s, in order.
+  auto const addpT5asTrackCandidate_workDiv = makeFlatWorkDiv(maxGridBlockExtent_, nPT5, 256);
 
   alpaka::exec<Acc1D>(queue_,
                       addpT5asTrackCandidate_workDiv,
@@ -1170,7 +1382,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       rangesDC_->const_view(),
                       nTotal);
 
-  auto const addpT3asTrackCandidates_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 512);
+  auto const addpT3asTrackCandidates_workDiv = makeFlatWorkDiv(maxGridBlockExtent_, nPT3, 256);
 
   alpaka::exec<Acc1D>(queue_,
                       addpT3asTrackCandidates_workDiv,
@@ -1183,10 +1395,16 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       rangesDC_->const_view(),
                       nTotal);
 
-  auto const addT5asTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc2D>({8, 10}, {8, 128});
+  // T5 and T4 TC adds. GPU: kTCAddThreadsPerModule threads per module; serial: this block division sets the TC order.
+  constexpr unsigned int kTCAddModulesPerBlock = 4;
+  constexpr unsigned int kTCAddThreadsPerModule = 32;
+  auto const addTCsByModule_workDiv =
+      cms::alpakatools::requires_single_thread_per_block_v<Acc2D>
+          ? cms::alpakatools::make_workdiv<Acc2D>({8, 10}, {8, 128})
+          : makeFlatWorkDivY(maxGridBlockExtent_, nLowerModules_, kTCAddModulesPerBlock, kTCAddThreadsPerModule);
 
   alpaka::exec<Acc2D>(queue_,
-                      addT5asTrackCandidate_workDiv,
+                      addTCsByModule_workDiv,
                       AddT5asTrackCandidate{},
                       nLowerModules_,
                       quintupletsDC_->const_view().quintuplets(),
@@ -1196,28 +1414,61 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       rangesDC_->const_view(),
                       nTotal);
 
-  auto const crossCleanT4_workDiv = cms::alpakatools::make_workdiv<Acc3D>(
-      {(nLowerModules_ / threadsPerBlock) + 1, 1, max_blocks}, {threadsPerBlock, 1, threadsPerBlock});
+  {
+    // CrossCleanT4 via the TCs listed by hit: the pT5, pT3 and T5 TCs added above, at most kMaxCrossCleanT4Hits each;
+    // FillTCHitBuckets lists at most nTCsBeforeT4 TCs, so the entries fit.
+    const unsigned int nTCsBeforeT4 = counts[tcCount::kPT5] + counts[tcCount::kPT3] + counts[tcCount::kT5];
+    const unsigned int nBucketEntries = nTCsBeforeT4 * kMaxCrossCleanT4Hits;
+    auto buckets = makeCellOffsets(queue_, hitBuckets::kNBuckets);
+    auto bucketTCs_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nBucketEntries);
+    auto bucketHits_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nBucketEntries);
+    const double scratchMB =
+        trackScratchMB("TrackCandidates T4 hit buckets", buckets.count, buckets.start, bucketTCs_buf, bucketHits_buf);
+    auto const bucketFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nTotal);
 
-  alpaka::exec<Acc3D>(queue_,
-                      crossCleanT4_workDiv,
-                      CrossCleanT4{},
-                      modules_.const_view().modules(),
-                      quadrupletsDC_->view().quadruplets(),
-                      quadrupletsDC_->const_view().quadrupletsOccupancy(),
-                      pixelTripletsDC_->const_view(),
-                      quintupletsDC_->const_view().quintuplets(),
-                      trackCandidatesBaseDC_->view(),
-                      trackCandidatesExtendedDC_->view(),
-                      miniDoubletsDC_->const_view().miniDoublets(),
-                      segmentsDC_->const_view().segments(),
-                      tripletsDC_->const_view().triplets(),
-                      rangesDC_->const_view());
+    alpaka::exec<Acc1D>(queue_,
+                        bucketFill_workDiv,
+                        FillTCHitBuckets{},
+                        pixelTripletsDC_->const_view(),
+                        quintupletsDC_->const_view().quintuplets(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        nTCsBeforeT4,
+                        buckets.count.data(),
+                        static_cast<unsigned int*>(nullptr),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, buckets);
+    alpaka::exec<Acc1D>(queue_,
+                        bucketFill_workDiv,
+                        FillTCHitBuckets{},
+                        pixelTripletsDC_->const_view(),
+                        quintupletsDC_->const_view().quintuplets(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        nTCsBeforeT4,
+                        buckets.count.data(),
+                        bucketTCs_buf.data(),
+                        bucketHits_buf.data());
 
-  auto const addT4asTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc2D>({8, 10}, {8, 128});
+    // T4s (dense after compactQuadruplets) on y, their hits on x.
+    constexpr unsigned int kT4sPerBlock = 16;
+    alpaka::exec<Acc2D>(queue_,
+                        makeFlatWorkDivY(maxGridBlockExtent_, nT4, kT4sPerBlock, Params_T4::kHits),
+                        CrossCleanT4{},
+                        quadrupletsDC_->view().quadruplets(),
+                        pixelTripletsDC_->const_view(),
+                        quintupletsDC_->const_view().quintuplets(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        nT4,
+                        buckets.start.data(),
+                        bucketTCs_buf.data(),
+                        bucketHits_buf.data());
+    memoryLiveMB_ -= scratchMB;
+  }
 
   alpaka::exec<Acc2D>(queue_,
-                      addT4asTrackCandidate_workDiv,
+                      addTCsByModule_workDiv,
                       AddT4asTrackCandidate{},
                       nLowerModules_,
                       quadrupletsDC_->view().quadruplets(),
@@ -1228,24 +1479,73 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       rangesDC_->const_view(),
                       nTotal);
 
-  auto const crossCleanpLS_workDiv = cms::alpakatools::make_workdiv<Acc2D>({20, 4}, {32, 16});
+  {
+    // CrossCleanpLS: hit-key bits of the pLS of the pT3/pT5 TCs and an eta-phi grid of the T5/pT3/pT5 TCs, which covers
+    // both dR2 windows.
+    PixelHitKeys const hitKeys = *pixelHitKeys_host.data();
+    auto hitKeyBits_buf = cms::alpakatools::make_device_buffer<uint32_t[]>(
+        queue_, cms::alpakatools::divide_up_by(hitKeys.nKeys(), kHitKeyWordBits));
+    alpaka::memset(queue_, hitKeyBits_buf, 0u);
+    auto const grid = EtaPhiGrid::make(std::sqrt(std::max(kCrossCleanpLST5DR2, kCrossCleanpLSPixelDR2)));
+    auto cells = makeCellOffsets(queue_, grid.nCells());
+    auto cellTCs_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nTotal);
+    const double scratchMB =
+        trackScratchMB("TrackCandidates pLS bits and grid", hitKeyBits_buf, cells.count, cells.start, cellTCs_buf);
+    auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, nTotal);
 
-  alpaka::exec<Acc2D>(queue_,
-                      crossCleanpLS_workDiv,
-                      CrossCleanpLS{},
-                      modules_.const_view().modules(),
-                      rangesDC_->const_view(),
-                      pixelTripletsDC_->const_view(),
-                      trackCandidatesBaseDC_->view(),
-                      trackCandidatesExtendedDC_->view(),
-                      segmentsDC_->const_view().segments(),
-                      segmentsDC_->const_view().segmentsOccupancy(),
-                      lstInputDC_->const_view().pixelSeeds(),
-                      pixelSegmentsDC_->view(),
-                      miniDoubletsDC_->const_view().miniDoublets(),
-                      lstInputDC_->const_view().hits(),
-                      quintupletsDC_->const_view().quintuplets(),
-                      quadrupletsDC_->const_view().quadruplets());
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillCrossCleanGrid{},
+                        modules_.const_view().modules(),
+                        rangesDC_->const_view(),
+                        pixelTripletsDC_->const_view(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelSegmentsDC_->const_view(),
+                        quintupletsDC_->const_view().quintuplets(),
+                        grid,
+                        hitKeys,
+                        hitKeyBits_buf.data(),
+                        cells.count.data(),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, cells);
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillCrossCleanGrid{},
+                        modules_.const_view().modules(),
+                        rangesDC_->const_view(),
+                        pixelTripletsDC_->const_view(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelSegmentsDC_->const_view(),
+                        quintupletsDC_->const_view().quintuplets(),
+                        grid,
+                        hitKeys,
+                        hitKeyBits_buf.data(),
+                        cells.count.data(),
+                        cellTCs_buf.data());
+
+    alpaka::exec<Acc1D>(queue_,
+                        cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256),
+                        CrossCleanpLS{},
+                        modules_.const_view().modules(),
+                        rangesDC_->const_view(),
+                        pixelTripletsDC_->const_view(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        segmentsDC_->const_view().segmentsOccupancy(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelSegmentsDC_->view(),
+                        quintupletsDC_->const_view().quintuplets(),
+                        grid,
+                        hitKeys,
+                        hitKeyBits_buf.data(),
+                        cells.start.data(),
+                        cellTCs_buf.data());
+    memoryLiveMB_ -= scratchMB;
+  }
 
   auto const addpLSasTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 384);
 
@@ -1260,66 +1560,26 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       pixelSegmentsDC_->const_view(),
                       tc_pls_triplets,
                       nTotal);
-
-  // Check if either n_max_pixel_track_candidates or n_max_nonpixel_track_candidates was reached
-  auto nTrackCanTotalHost_buf = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
-  alpaka::memcpy(queue_,
-                 nTrackCanTotalHost_buf,
-                 cms::alpakatools::make_device_view(queue_, (*trackCandidatesBaseDC_)->nTrackCandidates()));
-  alpaka::wait(queue_);  // wait to get the value before using it
-
-  auto nTrackCandidatesTotal = *nTrackCanTotalHost_buf.data();
-  if (nTrackCandidatesTotal > nMaxTC) {
-    lstWarning(
-        "\
-        ****************************************************************************************************\n\
-        * Track candidates were possibly truncated.                                                        *\n\
-        * The dynamically allocated TC buffer was fully used.                                              *\n\
-        * Run the code with the WARNINGS flag activated for more details.                                  *\n\
-        ****************************************************************************************************");
-  }
 }
 
-void LSTEvent::createPixelTriplets() {
-  SegmentsOccupancy segmentsOccupancy = segmentsDC_->view().segmentsOccupancy();
-  PixelSeedsConst pixelSeeds = lstInputDC_->const_view().pixelSeeds();
-
-  auto superbins_buf = cms::alpakatools::make_host_buffer<int[]>(queue_, pixelSize_);
-  auto pixelTypes_buf = cms::alpakatools::make_host_buffer<PixelType[]>(queue_, pixelSize_);
-
-  alpaka::memcpy(queue_, superbins_buf, cms::alpakatools::make_device_view(queue_, pixelSeeds.superbin(), pixelSize_));
+void LSTEvent::copyPixelSeedTypesToHost() {
+  auto pixelSeeds = lstInputDC_->const_view().pixelSeeds();
+  superbinsHost_.emplace(cms::alpakatools::make_host_buffer<int[]>(queue_, pixelSize_));
   alpaka::memcpy(
-      queue_, pixelTypes_buf, cms::alpakatools::make_device_view(queue_, pixelSeeds.pixelType(), pixelSize_));
-  auto const* superbins = superbins_buf.data();
-  auto const* pixelTypes = pixelTypes_buf.data();
+      queue_, *superbinsHost_, cms::alpakatools::make_device_view(queue_, pixelSeeds.superbin(), pixelSize_));
+  pixelTypesHost_.emplace(cms::alpakatools::make_host_buffer<PixelType[]>(queue_, pixelSize_));
+  alpaka::memcpy(
+      queue_, *pixelTypesHost_, cms::alpakatools::make_device_view(queue_, pixelSeeds.pixelType(), pixelSize_));
+}
 
-  unsigned int nInnerSegments;
-  auto nInnerSegments_src_view = cms::alpakatools::make_host_view(nInnerSegments);
-
-  // Create a sub-view for the device buffer
-  auto dev_view_nSegments = cms::alpakatools::make_device_view(queue_, segmentsOccupancy.nSegments()[nLowerModules_]);
-
-  alpaka::memcpy(queue_, nInnerSegments_src_view, dev_view_nSegments);
-  alpaka::wait(queue_);  // wait to get nInnerSegments (also superbins and pixelTypes) before using
-  if (!pixelTripletsDC_) {
-    pixelTripletsDC_.emplace(queue_, n_max_pixel_triplets);
-    auto nPixelTriplets_view = cms::alpakatools::make_device_view(queue_, (*pixelTripletsDC_)->nPixelTriplets());
-    alpaka::memset(queue_, nPixelTriplets_view, 0u);
-    auto totOccupancyPixelTriplets_view =
-        cms::alpakatools::make_device_view(queue_, (*pixelTripletsDC_)->totOccupancyPixelTriplets());
-    alpaka::memset(queue_, totOccupancyPixelTriplets_view, 0u);
-    if (objectsStatistics_) {
-      double mb = alpaka::getExtentProduct(pixelTripletsDC_->buffer()) / 1e6;
-      trackTransientMB(mb);  // shrunk to the produced pT3s by compactPixelTriplets
-      lstWarning("[MEM-loose] PixelTriplets: {} allocated ({:.1f} MB) [fixed]", n_max_pixel_triplets, mb);
-    }
-  }
+void LSTEvent::fillConnectedPixels() {
+  // Connected-module range of each pLS in the pixel map, shared by pT5 and pT3.
+  auto const* superbins = superbinsHost_->data();
+  auto const* pixelTypes = pixelTypesHost_->data();
+  const unsigned int nInnerSegments = pixelSize_;
 
   auto connectedPixelSize_host_buf = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, nInnerSegments);
   auto connectedPixelIndex_host_buf = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, nInnerSegments);
-  auto connectedPixelSize_dev_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments);
-  auto connectedPixelIndex_dev_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments);
-
   unsigned int* connectedPixelSize_host = connectedPixelSize_host_buf.data();
   unsigned int* connectedPixelIndex_host = connectedPixelIndex_host_buf.data();
 
@@ -1328,8 +1588,6 @@ void LSTEvent::createPixelTriplets() {
   int pixelIndexOffsetNeg = pixelMapping_.connectedPixelsIndexPos[size_superbins - 1] +
                             pixelMapping_.connectedPixelsSizesPos[size_superbins - 1] + pixelIndexOffsetPos;
 
-  // TODO: check if a map/reduction to just eligible pLSs would speed up the kernel
-  // the current selection still leaves a significant fraction of unmatchable pLSs
   for (unsigned int i = 0; i < nInnerSegments; i++) {  // loop over # pLS
     PixelType pixelType = pixelTypes[i];               // Get pixel type for this pLS
     int superbin = superbins[i];                       // Get superbin for this pixel
@@ -1365,9 +1623,34 @@ void LSTEvent::createPixelTriplets() {
         break;
     }
   }
+  superbinsHost_.reset();
+  pixelTypesHost_.reset();
 
-  alpaka::memcpy(queue_, connectedPixelSize_dev_buf, connectedPixelSize_host_buf, nInnerSegments);
-  alpaka::memcpy(queue_, connectedPixelIndex_dev_buf, connectedPixelIndex_host_buf, nInnerSegments);
+  connectedPixelSize_.emplace(cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments));
+  connectedPixelIndex_.emplace(cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments));
+  connectedPixelMB_ = trackScratchMB("PixelMap ranges", *connectedPixelSize_, *connectedPixelIndex_);
+  alpaka::memcpy(queue_, *connectedPixelSize_, connectedPixelSize_host_buf, nInnerSegments);
+  alpaka::memcpy(queue_, *connectedPixelIndex_, connectedPixelIndex_host_buf, nInnerSegments);
+}
+
+void LSTEvent::createPixelTriplets() {
+  if (!pixelTripletsDC_) {
+    pixelTripletsDC_.emplace(queue_, n_max_pixel_triplets);
+    auto nPixelTriplets_view = cms::alpakatools::make_device_view(queue_, (*pixelTripletsDC_)->nPixelTriplets());
+    alpaka::memset(queue_, nPixelTriplets_view, 0u);
+    auto totOccupancyPixelTriplets_view =
+        cms::alpakatools::make_device_view(queue_, (*pixelTripletsDC_)->totOccupancyPixelTriplets());
+    alpaka::memset(queue_, totOccupancyPixelTriplets_view, 0u);
+    if (objectsStatistics_) {
+      double mb = alpaka::getExtentProduct(pixelTripletsDC_->buffer()) / 1e6;
+      trackTransientMB(mb);  // shrunk to the produced pT3s by compactPixelTriplets
+      lstWarning("[MEM-loose] PixelTriplets: {} allocated ({:.1f} MB) [fixed]", n_max_pixel_triplets, mb);
+    }
+  }
+
+  if (!connectedPixelSize_)
+    lstLogicError("LSTEvent::createPixelTriplets: createPixelQuintuplets builds the pixel-map ranges and runs first");
+  const unsigned int nInnerSegments = pixelSize_;
 
   auto const createPixelTripletsFromMap_workDiv =
       cms::alpakatools::make_workdiv<Acc3D>({4096, 16 /* above median of connected modules*/, 1}, {4, 1, 32});
@@ -1384,11 +1667,16 @@ void LSTEvent::createPixelTriplets() {
                       pixelSegmentsDC_->const_view(),
                       tripletsDC_->view().triplets(),
                       tripletsDC_->const_view().tripletsOccupancy(),
+                      tripletsDC_->const_view().tripletsBySegment(),
                       pixelTripletsDC_->view(),
-                      connectedPixelSize_dev_buf.data(),
-                      connectedPixelIndex_dev_buf.data(),
+                      connectedPixelSize_->data(),
+                      connectedPixelIndex_->data(),
                       nInnerSegments,
                       ptCut_);
+  // Last reader of the pixel-map ranges.
+  connectedPixelSize_.reset();
+  connectedPixelIndex_.reset();
+  memoryLiveMB_ -= connectedPixelMB_;
 
 #ifdef WARNINGS
   auto nPixelTriplets_buf = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
@@ -1401,11 +1689,38 @@ void LSTEvent::createPixelTriplets() {
 #endif
 
   //pT3s can be cleaned here because they're not used in making pT5s!
-  //seems like more blocks lead to conflicting writes
-  auto const removeDupPixelTripletsFromMap_workDiv = cms::alpakatools::make_workdiv<Acc2D>({40, 1}, {16, 16});
+  {
+    // Candidate duplicates through the T3 hits (count, scan, fill buckets), then the pairwise test.
+    auto buckets = makeCellOffsets(queue_, hitBuckets::kNBuckets);
+    auto bucketPT3s_buf =
+        cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, n_max_pixel_triplets * Params_T3::kHits);
+    const double scratchMB = trackScratchMB("PixelTriplets hit buckets", buckets.count, buckets.start, bucketPT3s_buf);
+    auto const bucketFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, n_max_pixel_triplets);
 
-  alpaka::exec<Acc2D>(
-      queue_, removeDupPixelTripletsFromMap_workDiv, RemoveDupPixelTripletsFromMap{}, pixelTripletsDC_->view());
+    alpaka::exec<Acc1D>(queue_,
+                        bucketFill_workDiv,
+                        FillPixelTripletHitBuckets{},
+                        pixelTripletsDC_->const_view(),
+                        buckets.count.data(),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, buckets);
+    alpaka::exec<Acc1D>(queue_,
+                        bucketFill_workDiv,
+                        FillPixelTripletHitBuckets{},
+                        pixelTripletsDC_->const_view(),
+                        buckets.count.data(),
+                        bucketPT3s_buf.data());
+    // pT3s on y, the pT3s listed under their T3 hits on x.
+    constexpr unsigned int kPT3sPerBlock = 4;
+    constexpr unsigned int kBucketPT3Threads = 32;
+    alpaka::exec<Acc2D>(queue_,
+                        makeFlatWorkDivY(maxGridBlockExtent_, n_max_pixel_triplets, kPT3sPerBlock, kBucketPT3Threads),
+                        RemoveDupPixelTripletsFromMap{},
+                        pixelTripletsDC_->view(),
+                        buckets.start.data(),
+                        bucketPT3s_buf.data());
+    memoryLiveMB_ -= scratchMB;
+  }
 
   compactPixelTriplets(queue_);
 }
@@ -1685,28 +2000,7 @@ void LSTEvent::pixelLineSegmentCleaning(bool no_pls_dupclean) {
 }
 
 void LSTEvent::createPixelQuintuplets() {
-  SegmentsOccupancy segmentsOccupancy = segmentsDC_->view().segmentsOccupancy();
-  PixelSeedsConst pixelSeeds = lstInputDC_->const_view().pixelSeeds();
-
-  auto superbins_buf = cms::alpakatools::make_host_buffer<int[]>(queue_, pixelSize_);
-  auto pixelTypes_buf = cms::alpakatools::make_host_buffer<PixelType[]>(queue_, pixelSize_);
-
-  alpaka::memcpy(queue_, superbins_buf, cms::alpakatools::make_device_view(queue_, pixelSeeds.superbin(), pixelSize_));
-  alpaka::memcpy(
-      queue_, pixelTypes_buf, cms::alpakatools::make_device_view(queue_, pixelSeeds.pixelType(), pixelSize_));
-  auto const* superbins = superbins_buf.data();
-  auto const* pixelTypes = pixelTypes_buf.data();
-
-  unsigned int nInnerSegments;
-  auto nInnerSegments_src_view = cms::alpakatools::make_host_view(nInnerSegments);
-
-  // Create a sub-view for the device buffer
-  unsigned int totalModules = nLowerModules_ + 1;
-  auto dev_view_nSegments_buf = cms::alpakatools::make_device_view(queue_, segmentsOccupancy.nSegments(), totalModules);
-  auto dev_view_nSegments = cms::alpakatools::make_device_view(queue_, segmentsOccupancy.nSegments()[nLowerModules_]);
-
-  alpaka::memcpy(queue_, nInnerSegments_src_view, dev_view_nSegments);
-  alpaka::wait(queue_);  // wait to get nInnerSegments (also superbins and pixelTypes) before using
+  fillConnectedPixels();  // also read by createPixelTriplets, which releases them
   if (!pixelQuintupletsDC_) {
     pixelQuintupletsDC_.emplace(queue_, n_max_pixel_quintuplets);
     auto nPixelQuintuplets_view =
@@ -1722,58 +2016,7 @@ void LSTEvent::createPixelQuintuplets() {
     }
   }
 
-  auto connectedPixelSize_host_buf = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, nInnerSegments);
-  auto connectedPixelIndex_host_buf = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, nInnerSegments);
-  auto connectedPixelSize_dev_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments);
-  auto connectedPixelIndex_dev_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nInnerSegments);
-
-  auto* connectedPixelSize_host = connectedPixelSize_host_buf.data();
-  auto* connectedPixelIndex_host = connectedPixelIndex_host_buf.data();
-
-  int pixelIndexOffsetPos = pixelMapping_.connectedPixelsIndex[::size_superbins - 1] +
-                            pixelMapping_.connectedPixelsSizes[::size_superbins - 1];
-  int pixelIndexOffsetNeg = pixelMapping_.connectedPixelsIndexPos[::size_superbins - 1] +
-                            pixelMapping_.connectedPixelsSizesPos[::size_superbins - 1] + pixelIndexOffsetPos;
-
-  // Loop over # pLS
-  for (unsigned int i = 0; i < nInnerSegments; i++) {
-    PixelType pixelType = pixelTypes[i];  // Get pixel type for this pLS
-    int superbin = superbins[i];          // Get superbin for this pixel
-    if ((superbin < 0) or (superbin >= (int)size_superbins) or
-        ((pixelType != PixelType::kHighPt) and (pixelType != PixelType::kLowPtPosCurv) and
-         (pixelType != PixelType::kLowPtNegCurv))) {
-      connectedPixelSize_host[i] = 0;
-      connectedPixelIndex_host[i] = 0;
-      continue;
-    }
-
-    // Used pixel type to select correct size-index arrays
-    switch (pixelType) {
-      case PixelType::kInvalid:
-        break;
-      case PixelType::kHighPt:
-        // number of connected modules to this pixel
-        connectedPixelSize_host[i] = pixelMapping_.connectedPixelsSizes[superbin];
-        // index to get start of connected modules for this superbin in map
-        connectedPixelIndex_host[i] = pixelMapping_.connectedPixelsIndex[superbin];
-        break;
-      case PixelType::kLowPtPosCurv:
-        // number of connected modules to this pixel
-        connectedPixelSize_host[i] = pixelMapping_.connectedPixelsSizesPos[superbin];
-        // index to get start of connected modules for this superbin in map
-        connectedPixelIndex_host[i] = pixelMapping_.connectedPixelsIndexPos[superbin] + pixelIndexOffsetPos;
-        break;
-      case PixelType::kLowPtNegCurv:
-        // number of connected modules to this pixel
-        connectedPixelSize_host[i] = pixelMapping_.connectedPixelsSizesNeg[superbin];
-        // index to get start of connected modules for this superbin in map
-        connectedPixelIndex_host[i] = pixelMapping_.connectedPixelsIndexNeg[superbin] + pixelIndexOffsetNeg;
-        break;
-    }
-  }
-
-  alpaka::memcpy(queue_, connectedPixelSize_dev_buf, connectedPixelSize_host_buf, nInnerSegments);
-  alpaka::memcpy(queue_, connectedPixelIndex_dev_buf, connectedPixelIndex_host_buf, nInnerSegments);
+  const unsigned int nInnerSegments = pixelSize_;
 
   auto const createPixelQuintupletsFromMap_workDiv =
       cms::alpakatools::make_workdiv<Acc3D>({max_blocks, 16, 1}, {16, 1, 16});
@@ -1791,22 +2034,51 @@ void LSTEvent::createPixelQuintuplets() {
                       quintupletsDC_->const_view().quintuplets(),
                       quintupletsDC_->const_view().quintupletsOccupancy(),
                       pixelQuintupletsDC_->view(),
-                      connectedPixelSize_dev_buf.data(),
-                      connectedPixelIndex_dev_buf.data(),
+                      connectedPixelSize_->data(),
+                      connectedPixelIndex_->data(),
                       nInnerSegments,
                       rangesDC_->const_view(),
                       ptCut_);
 
-  auto const removeDupPixelQuintupletsFromMap_workDiv =
-      cms::alpakatools::make_workdiv<Acc2D>({max_blocks, 1}, {16, 16});
+  {
+    // pT5 duplicate removal on an eta-phi grid: count -> scan -> fill, then 3x3 cells per pT5.
+    auto const grid = EtaPhiGrid::make(kPT5DupWindow);
+    auto cells = makeCellOffsets(queue_, grid.nCells());
+    auto cellPT5s_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, n_max_pixel_quintuplets);
+    const double scratchMB = trackScratchMB("PixelQuintuplets duplicate grid", cells.count, cells.start, cellPT5s_buf);
+    auto const gridFill_workDiv = makeCellFillWorkDiv(maxGridBlockExtent_, n_max_pixel_quintuplets);
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillPixelQuintupletGrid{},
+                        pixelQuintupletsDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        static_cast<unsigned int*>(nullptr));
+    scanCellCounts(queue_, cells);
+    alpaka::exec<Acc1D>(queue_,
+                        gridFill_workDiv,
+                        FillPixelQuintupletGrid{},
+                        pixelQuintupletsDC_->const_view(),
+                        grid,
+                        cells.count.data(),
+                        cellPT5s_buf.data());
 
-  alpaka::exec<Acc2D>(queue_,
-                      removeDupPixelQuintupletsFromMap_workDiv,
-                      RemoveDupPixelQuintupletsFromMap{},
-                      miniDoubletsDC_->const_view().miniDoublets(),
-                      segmentsDC_->const_view().segments(),
-                      quintupletsDC_->const_view().quintuplets(),
-                      pixelQuintupletsDC_->view());
+    // pT5s on y, the pT5s of their neighbouring cells on x.
+    constexpr unsigned int kPT5sPerBlock = 2;
+    constexpr unsigned int kNeighbourPT5Threads = 64;
+    alpaka::exec<Acc2D>(
+        queue_,
+        makeFlatWorkDivY(maxGridBlockExtent_, n_max_pixel_quintuplets, kPT5sPerBlock, kNeighbourPT5Threads),
+        RemoveDupPixelQuintupletsFromMap{},
+        miniDoubletsDC_->const_view().miniDoublets(),
+        segmentsDC_->const_view().segments(),
+        quintupletsDC_->const_view().quintuplets(),
+        pixelQuintupletsDC_->view(),
+        grid,
+        cells.start.data(),
+        cellPT5s_buf.data());
+    memoryLiveMB_ -= scratchMB;
+  }
 
   auto const setPartOfPT5_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256);
   alpaka::exec<Acc1D>(queue_,

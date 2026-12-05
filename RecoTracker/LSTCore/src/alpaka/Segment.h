@@ -4,6 +4,8 @@
 #include <limits>
 #include <type_traits>
 
+#include "HeterogeneousCore/AlpakaInterface/interface/prefixScan.h"
+#include "HeterogeneousCore/AlpakaInterface/interface/warpsize.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 #include "FWCore/Utilities/interface/CMSUnrollLoop.h"
 
@@ -128,32 +130,107 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return mod;
   }
 
+  // Terms of the segment selection that depend only on the outer MD's anchor rt: computed once per MD.
+  struct SegOuterMDTerms {
+    float sdSlopeSin;
+    float sdSlope;
+    float dzDrtScale;  // tan(asin(s))/asin(s), barrel
+    float drtDzScale;  // asin(s)/tan(asin(s)), endcap
+  };
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SegOuterMDTerms segOuterMDTerms(TAcc const& acc, float rtOut, const float ptCut) {
+    SegOuterMDTerms terms;
+    terms.sdSlopeSin = alpaka::math::min(acc, rtOut * k2Rinv1GeVf / ptCut, kSinAlphaMax);
+    terms.sdSlope = alpaka::math::asin(acc, terms.sdSlopeSin);
+    // Exact: tan(asin(s))/asin(s) = s/(asin(s)*sqrt(1-s^2)), eliminates tan call
+    terms.dzDrtScale =
+        terms.sdSlopeSin / (terms.sdSlope * alpaka::math::sqrt(acc, 1.f - terms.sdSlopeSin * terms.sdSlopeSin));
+    // Exact: asin(s)/tan(asin(s)) = asin(s)*sqrt(1-s^2)/s, eliminates tan call
+    terms.drtDzScale =
+        terms.sdSlope * alpaka::math::sqrt(acc, 1.f - terms.sdSlopeSin * terms.sdSlopeSin) / terms.sdSlopeSin;
+    return terms;
+  }
+
+  // SegOuterMDTerms of every OT MD, read per pair by the LS count and by CreateSegments past the pass mask;
+  // every slot below nMDs holds an MD, since the MD count equals the MD creation.
+  struct FillSegOuterMDTerms {
+    ALPAKA_FN_ACC void operator()(
+        Acc1D const& acc, MiniDoubletsConst mds, unsigned int nMDs, SegOuterMDTerms* terms, const float ptCut) const {
+      for (unsigned int mdIndex : cms::alpakatools::uniform_elements(acc, nMDs))
+        terms[mdIndex] = segOuterMDTerms(acc, mds.anchorRt()[mdIndex], ptCut);
+    }
+  };
+
+  // Inputs of the dAlpha thresholds that need no asin: the sine of the B-field turning angle along the chord and the
+  // resolution terms.
+  struct DAlphaTerms {
+    float sinBfield;
+    float res;
+    float resMuls;  // sqrt(res^2 + sdMuls^2)
+  };
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE DAlphaTerms segmentDAlphaTerms(TAcc const& acc,
+                                                                ModuleSegData const& innerMod,
+                                                                ModuleSegData const& outerMod,
+                                                                float xIn,
+                                                                float yIn,
+                                                                float zIn,
+                                                                float rtIn,
+                                                                float xOut,
+                                                                float yOut,
+                                                                float zOut,
+                                                                float rtOut,
+                                                                const float ptCut) {
+    DAlphaTerms terms;
+    const float sdMuls = innerMod.sdMuls;
+
+    //more accurate then outer rt - inner rt
+    float segmentDr = alpaka::math::sqrt(acc, (yOut - yIn) * (yOut - yIn) + (xOut - xIn) * (xOut - xIn));
+    terms.sinBfield = alpaka::math::min(acc, segmentDr * k2Rinv1GeVf / ptCut, kSinAlphaMax);
+
+    const float miniDelta = innerMod.moduleGapSize;
+    float dAlpha_res_inner =
+        0.02f / miniDelta * (innerMod.subdet == Barrel ? 1.0f : alpaka::math::abs(acc, zIn) / rtIn);
+    float dAlpha_res_outer =
+        0.02f / miniDelta * (outerMod.subdet == Barrel ? 1.0f : alpaka::math::abs(acc, zOut) / rtOut);
+
+    terms.res = dAlpha_res_inner + dAlpha_res_outer;
+    terms.resMuls = alpaka::math::sqrt(acc, terms.res * terms.res + sdMuls * sdMuls);
+    return terms;
+  }
+
+  // True if the MD-MD cut |dAlphaInnerMDOuterMD| < asin(s) + resMuls already fails for asin(s) replaced by its upper
+  // bound tan(asin(s)) = s / sqrt(1 - s^2); the margin covers the rounding of both.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool rejectDAlphaByBound(TAcc const& acc,
+                                                          DAlphaTerms const& terms,
+                                                          float dAlphaInnerMDOuterMD) {
+    const float asinUpper = terms.sinBfield / alpaka::math::sqrt(acc, 1.f - terms.sinBfield * terms.sinBfield) *
+                            (1.f + kFastBoundRelMargin);
+    return alpaka::math::abs(acc, dAlphaInnerMDOuterMD) >= asinUpper + terms.resMuls;
+  }
+
+  // The MD-MD threshold of dAlphaThreshold, which rejectDAlphaByBound bounds.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float dAlphaMDMDThreshold(TAcc const& acc, DAlphaTerms const& terms) {
+    return alpaka::math::asin(acc, terms.sinBfield) + terms.resMuls;
+  }
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void dAlphaThreshold(TAcc const& acc,
                                                       float* dAlphaThresholdValues,
                                                       ModuleSegData const& innerMod,
                                                       ModuleSegData const& outerMod,
                                                       MiniDoubletsBuildConst mdsBuild,
-                                                      float xIn,
-                                                      float yIn,
-                                                      float zIn,
-                                                      float rtIn,
-                                                      float xOut,
-                                                      float yOut,
-                                                      float zOut,
-                                                      float rtOut,
+                                                      DAlphaTerms const& terms,
                                                       unsigned int innerMDIndex,
                                                       unsigned int outerMDIndex,
-                                                      const float ptCut,
-                                                      float& dAlphaBfieldOut,
-                                                      float& dAlphaResMulsOut) {
+                                                      float& dAlphaBfieldOut) {
     const float sdMuls = innerMod.sdMuls;
 
-    //more accurate then outer rt - inner rt
-    float segmentDr = alpaka::math::sqrt(acc, (yOut - yIn) * (yOut - yIn) + (xOut - xIn) * (xOut - xIn));
-
-    const float dAlpha_Bfield =
-        alpaka::math::asin(acc, alpaka::math::min(acc, segmentDr * k2Rinv1GeVf / ptCut, kSinAlphaMax));
+    const float dAlpha_Bfield = alpaka::math::asin(acc, terms.sinBfield);
 
     float sdLumForInnerMini2;
     float sdLumForOuterMini2;
@@ -172,35 +249,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                            (kDeltaZLum * kDeltaZLum) / (mdsBuild.dzs()[outerMDIndex] * mdsBuild.dzs()[outerMDIndex]);
     }
 
-    // Unique stuff for the segment dudes alone
-    const float miniDelta = innerMod.moduleGapSize;
-    float dAlpha_res_inner =
-        0.02f / miniDelta * (innerMod.subdet == Barrel ? 1.0f : alpaka::math::abs(acc, zIn) / rtIn);
-    float dAlpha_res_outer =
-        0.02f / miniDelta * (outerMod.subdet == Barrel ? 1.0f : alpaka::math::abs(acc, zOut) / rtOut);
-
-    float dAlpha_res = dAlpha_res_inner + dAlpha_res_outer;
+    const float dAlpha_res = terms.res;
 
     if (innerMod.subdet == Barrel and innerMod.side == Center) {
-      dAlphaThresholdValues[0] = dAlpha_Bfield + alpaka::math::sqrt(acc, dAlpha_res * dAlpha_res + sdMuls * sdMuls);
+      dAlphaThresholdValues[0] = dAlpha_Bfield + terms.resMuls;
     } else {
       dAlphaThresholdValues[0] =
           dAlpha_Bfield + alpaka::math::sqrt(acc, dAlpha_res * dAlpha_res + sdMuls * sdMuls + sdLumForInnerMini2);
     }
 
     if (outerMod.subdet == Barrel and outerMod.side == Center) {
-      dAlphaThresholdValues[1] = dAlpha_Bfield + alpaka::math::sqrt(acc, dAlpha_res * dAlpha_res + sdMuls * sdMuls);
+      dAlphaThresholdValues[1] = dAlpha_Bfield + terms.resMuls;
     } else {
       dAlphaThresholdValues[1] =
           dAlpha_Bfield + alpaka::math::sqrt(acc, dAlpha_res * dAlpha_res + sdMuls * sdMuls + sdLumForOuterMini2);
     }
 
     //Inner to outer
-    dAlphaThresholdValues[2] = dAlpha_Bfield + alpaka::math::sqrt(acc, dAlpha_res * dAlpha_res + sdMuls * sdMuls);
+    dAlphaThresholdValues[2] = dAlphaMDMDThreshold(acc, terms);
 
     // Returned for the line residual's resolution.
     dAlphaBfieldOut = dAlpha_Bfield;
-    dAlphaResMulsOut = alpaka::math::sqrt(acc, dAlpha_res * dAlpha_res + sdMuls * sdMuls);
   }
 
   // Line residual cut in units of its resolution (99.4% of true above-cut segments pass).
@@ -213,6 +282,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                          float dPhiChange,
                                                          float dPhiChangeMin,
                                                          float dPhiChangeMax,
+                                                         float dPhiChangeOut,
 #ifdef CUT_VALUE_DEBUG
                                                          float dPhi,
                                                          float dPhiMin,
@@ -238,6 +308,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #endif
     segments.dPhiChangeMins()[idx] = __F2H(dPhiChangeMin);
     segments.dPhiChangeMaxs()[idx] = __F2H(dPhiChangeMax);
+    segments.dPhiChangeOuts()[idx] = dPhiChangeOut;
 
 #ifdef CUT_VALUE_DEBUG
     segments.zHis()[idx] = __F2H(zHi);
@@ -395,6 +466,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         acc, cms::alpakatools::phi(acc, xOut - xIn, yOut - yIn) - mds.anchorPhi()[innerMDIndex]);
   }
 
+  // Same angle measured at the outer anchor, in the form runQuintupletdBetaCutBBBB uses for its outer segment.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float segmentDPhiChangeOut(TAcc const& acc,
+                                                            MiniDoubletsConst mds,
+                                                            unsigned int innerMDIndex,
+                                                            unsigned int outerMDIndex) {
+    return cms::alpakatools::reducePhiRange(
+        acc,
+        cms::alpakatools::phi(acc,
+                              mds.anchorX()[outerMDIndex] - mds.anchorX()[innerMDIndex],
+                              mds.anchorY()[outerMDIndex] - mds.anchorY()[innerMDIndex]) -
+            mds.anchorPhi()[outerMDIndex]);
+  }
+
   // Stored payload of an endcap segment from its dPhi; shared by the algorithm and FillCompactSegments.
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void segmentDPhiChangesEndcap(TAcc const& acc,
@@ -432,6 +517,38 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     dPhiChangeMax = dPhiMax / dzFrac * (1.f + dzFrac);
   }
 
+  // Angle from r_in to the chord, arctan(t) with t = cross/dot (dot > 0), bounded without the atan2 by the odd series
+  // bounds [t - t^3/3 + t^5/5 - t^7/7, t - t^3/3 + t^5/5] (t < 1) or [pi/4, pi/2).
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool chordAngleBounds(
+      TAcc const& acc, float xIn, float yIn, float xOut, float yOut, float& angleLo, float& angleHi) {
+    const float chordX = xOut - xIn;
+    const float chordY = yOut - yIn;
+    const float dot = xIn * chordX + yIn * chordY;
+    if (not(dot > 0.f))
+      return false;
+    const float tanAngle = (xIn * chordY - yIn * chordX) / dot;
+    const float absTan = alpaka::math::abs(acc, tanAngle);
+    const float tanAngle2 = tanAngle * tanAngle;
+    const float seriesHi = absTan * (1.f + tanAngle2 * (-1.f / 3.f + tanAngle2 * 0.2f));
+    const float seriesLo = seriesHi - absTan * tanAngle2 * tanAngle2 * tanAngle2 * (1.f / 7.f);
+    const float absAngleLo = absTan >= 1.f ? 0.25f * kPi : seriesLo;
+    const float absAngleHi = absTan >= 1.f ? 0.5f * kPi : seriesHi;
+    angleLo = (tanAngle >= 0.f ? absAngleLo : -absAngleHi) - kFastBoundAngleMargin;
+    angleHi = (tanAngle >= 0.f ? absAngleHi : -absAngleLo) + kFastBoundAngleMargin;
+    return true;
+  }
+
+  // Cut |center - angle| < halfWidth for every angle in [angleLo, angleHi]: 1 if it passes for all, -1 if it fails
+  // for all, 0 otherwise (NaN included). Bitwise operators keep the comparisons free of branches.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int chordCutDecision(float angleLo, float angleHi, float center, float halfWidth) {
+    const float windowLo = center - halfWidth;
+    const float windowHi = center + halfWidth;
+    const bool fails = (angleHi <= windowLo) | (angleLo >= windowHi);
+    const bool passes = (angleLo > windowLo) & (angleHi < windowHi);
+    return int(passes) - int(fails);
+  }
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runSegmentDefaultAlgoBarrel(TAcc const& acc,
                                                                   ModuleSegData const& innerMod,
@@ -453,6 +570,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                   float& zLo,
                                                                   float& zHi,
 #endif
+                                                                  SegOuterMDTerms const& outerTerms,
                                                                   const float ptCut) {
 #ifndef CUT_VALUE_DEBUG
     float dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
@@ -470,10 +588,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     zOut = mds.anchorZ()[outerMDIndex];
     rtOut = mds.anchorRt()[outerMDIndex];
 
-    const float sdSlopeSin = alpaka::math::min(acc, rtOut * k2Rinv1GeVf / ptCut, kSinAlphaMax);
-    float sdSlope = alpaka::math::asin(acc, sdSlopeSin);
-    // Exact: tan(asin(s))/asin(s) = s/(asin(s)*sqrt(1-s^2)), eliminates tan call
-    float dzDrtScale = sdSlopeSin / (sdSlope * alpaka::math::sqrt(acc, 1.f - sdSlopeSin * sdSlopeSin));
+    const float sdSlopeSin = outerTerms.sdSlopeSin;
+    const float sdSlope = outerTerms.sdSlope;
+    const float dzDrtScale = outerTerms.dzDrtScale;
 
     const float zGeom = innerMod.layer <= 2 ? 2.f * kPixelPSZpitch : 2.f * kStrip2SZpitch;
 
@@ -504,44 +621,53 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 dPhi))
       return false;
 
-    dPhiChange = segmentDPhiChangeBarrel(acc, mds, innerMDIndex, xIn, yIn, xOut, yOut);
-
-    float dAlphaBfield = 0.f;
-    float dAlphaResMuls = 0.f;
-    float dAlphaThresholdValues[3];
-    dAlphaThreshold(acc,
-                    dAlphaThresholdValues,
-                    innerMod,
-                    outerMod,
-                    mdsBuild,
-                    xIn,
-                    yIn,
-                    zIn,
-                    rtIn,
-                    xOut,
-                    yOut,
-                    zOut,
-                    rtOut,
-                    innerMDIndex,
-                    outerMDIndex,
-                    ptCut,
-                    dAlphaBfield,
-                    dAlphaResMuls);
-
     float innerMDAlpha = mdsBuild.dphichanges()[innerMDIndex];
     float outerMDAlpha = mdsBuild.dphichanges()[outerMDIndex];
-    dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
-    dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
     dAlphaInnerMDOuterMD = innerMDAlpha - outerMDAlpha;
+
+    const DAlphaTerms alphaTerms =
+        segmentDAlphaTerms(acc, innerMod, outerMod, xIn, yIn, zIn, rtIn, xOut, yOut, zOut, rtOut, ptCut);
+    // A trig-free bound of the MD-MD cut below rejects first, before the asin.
+    if (rejectDAlphaByBound(acc, alphaTerms, dAlphaInnerMDOuterMD))
+      return false;
+    float dAlphaBfield = 0.f;
+    float dAlphaThresholdValues[3];
+    dAlphaThreshold(
+        acc, dAlphaThresholdValues, innerMod, outerMod, mdsBuild, alphaTerms, innerMDIndex, outerMDIndex, dAlphaBfield);
 
     float dAlphaInnerMDSegmentThreshold = dAlphaThresholdValues[0];
     float dAlphaOuterMDSegmentThreshold = dAlphaThresholdValues[1];
     float dAlphaInnerMDOuterMDThreshold = dAlphaThresholdValues[2];
 
+    // The MD-MD cut needs no dPhiChange: test it before the atan2 (same decision, NaN included).
+    if (not(alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold))
+      return false;
+
     // Origin-free line residual: the chord makes equal angles with the tangents at its ends for any radius and d0.
-    const float lineResidual = innerMDAlpha + outerMDAlpha + dPhi - 2.f * dPhiChange;
     const float lineResidualSigma =
         (dAlphaInnerMDSegmentThreshold - dAlphaBfield) + (dAlphaOuterMDSegmentThreshold - dAlphaBfield);
+
+    // Decide the three cuts on dPhiChange below from its atan2-free interval when that suffices (same decisions).
+    float angleLo, angleHi;
+    if (chordAngleBounds(acc, xIn, yIn, xOut, yOut, angleLo, angleHi)) {
+      const int lineDecision = chordCutDecision(
+          angleLo, angleHi, 0.5f * (innerMDAlpha + outerMDAlpha + dPhi), 0.5f * (kLsLineResidCut * lineResidualSigma));
+      const int innerDecision = chordCutDecision(angleLo, angleHi, innerMDAlpha, dAlphaInnerMDSegmentThreshold);
+      const int outerDecision = chordCutDecision(angleLo, angleHi, outerMDAlpha, dAlphaOuterMDSegmentThreshold);
+      if ((lineDecision < 0) | (innerDecision < 0) | (outerDecision < 0))
+        return false;
+#ifndef CUT_VALUE_DEBUG
+      // dPhiChange is left unset: outside CUT_VALUE_DEBUG no caller reads it (FillCompactSegments recomputes it).
+      if (lineDecision + innerDecision + outerDecision == 3)
+        return true;
+#endif
+    }
+
+    dPhiChange = segmentDPhiChangeBarrel(acc, mds, innerMDIndex, xIn, yIn, xOut, yOut);
+    dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
+    dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
+
+    const float lineResidual = innerMDAlpha + outerMDAlpha + dPhi - 2.f * dPhiChange;
     if (alpaka::math::abs(acc, lineResidual) >= kLsLineResidCut * lineResidualSigma)
       return false;
 
@@ -549,7 +675,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       return false;
     if (alpaka::math::abs(acc, dAlphaOuterMDSegment) >= dAlphaOuterMDSegmentThreshold)
       return false;
-    return alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold;
+    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
@@ -573,6 +699,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                   float& rtLo,
                                                                   float& rtHi,
 #endif
+                                                                  SegOuterMDTerms const& outerTerms,
                                                                   const float ptCut) {
 #ifndef CUT_VALUE_DEBUG
     float dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
@@ -590,7 +717,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     zOut = mds.anchorZ()[outerMDIndex];
     rtOut = mds.anchorRt()[outerMDIndex];
 
-    const float sdSlopeSin = alpaka::math::min(acc, rtOut * k2Rinv1GeVf / ptCut, kSinAlphaMax);
+    const float sdSlopeSin = outerTerms.sdSlopeSin;
     float rtGeom = ((rtIn < kDisks2SMinRadius && rtOut < kDisks2SMinRadius)
                         ? (2.f * kPixelPSZpitch)
                         : ((rtIn < kDisks2SMinRadius || rtOut < kDisks2SMinRadius) ? (kPixelPSZpitch + kStrip2SZpitch)
@@ -602,9 +729,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     float dz = zOut - zIn;
     float dLum = alpaka::math::copysign(acc, kDeltaZLum, zIn);
-    float sdSlope = alpaka::math::asin(acc, sdSlopeSin);
-    // Exact: asin(s)/tan(asin(s)) = asin(s)*sqrt(1-s^2)/s, eliminates tan call
-    float drtDzScale = sdSlope * alpaka::math::sqrt(acc, 1.f - sdSlopeSin * sdSlopeSin) / sdSlopeSin;
+    const float sdSlope = outerTerms.sdSlope;
+    const float drtDzScale = outerTerms.drtDzScale;
 
     //rt should increase
     rtLo = alpaka::math::max(acc, rtIn * (1.f + dz / (zIn + dLum) * drtDzScale) - rtGeom, rtIn - 0.5f * rtGeom);
@@ -617,6 +743,29 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     if (!passDeltaPhiCutsEndcap(
             acc, mds, innerMDIndex, outerMDIndex, xIn, yIn, xOut, yOut, rtIn, rtOut, sdSlopeSin, dPhi, sdSlope))
+      return false;
+
+    float innerMDAlpha = mdsBuild.dphichanges()[innerMDIndex];
+    float outerMDAlpha = mdsBuild.dphichanges()[outerMDIndex];
+    dAlphaInnerMDOuterMD = innerMDAlpha - outerMDAlpha;
+
+    const DAlphaTerms alphaTerms =
+        segmentDAlphaTerms(acc, innerMod, outerMod, xIn, yIn, zIn, rtIn, xOut, yOut, zOut, rtOut, ptCut);
+    // A trig-free bound of the MD-MD cut below rejects first, before the asin.
+    if (rejectDAlphaByBound(acc, alphaTerms, dAlphaInnerMDOuterMD))
+      return false;
+    float dAlphaBfield = 0.f;
+    float dAlphaThresholdValues[3];
+    dAlphaThreshold(
+        acc, dAlphaThresholdValues, innerMod, outerMod, mdsBuild, alphaTerms, innerMDIndex, outerMDIndex, dAlphaBfield);
+    const float dAlphaResMuls = alphaTerms.resMuls;
+
+    float dAlphaInnerMDSegmentThreshold = dAlphaThresholdValues[0];
+    float dAlphaOuterMDSegmentThreshold = dAlphaThresholdValues[1];
+    float dAlphaInnerMDOuterMDThreshold = dAlphaThresholdValues[2];
+
+    // Cheapest cuts first (same decision, NaN included): MD-MD, then MD-segment, then the chord residual.
+    if (not(alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold))
       return false;
 
     segmentDPhiChangesEndcap(acc,
@@ -633,38 +782,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                              dPhiChange,
                              dPhiChangeMin,
                              dPhiChangeMax);
-
-    float dAlphaBfield = 0.f;
-    float dAlphaResMuls = 0.f;
-    float dAlphaThresholdValues[3];
-    dAlphaThreshold(acc,
-                    dAlphaThresholdValues,
-                    innerMod,
-                    outerMod,
-                    mdsBuild,
-                    xIn,
-                    yIn,
-                    zIn,
-                    rtIn,
-                    xOut,
-                    yOut,
-                    zOut,
-                    rtOut,
-                    innerMDIndex,
-                    outerMDIndex,
-                    ptCut,
-                    dAlphaBfield,
-                    dAlphaResMuls);
-
-    float innerMDAlpha = mdsBuild.dphichanges()[innerMDIndex];
-    float outerMDAlpha = mdsBuild.dphichanges()[outerMDIndex];
     dAlphaInnerMDSegment = innerMDAlpha - dPhiChange;
     dAlphaOuterMDSegment = outerMDAlpha - dPhiChange;
-    dAlphaInnerMDOuterMD = innerMDAlpha - outerMDAlpha;
-
-    float dAlphaInnerMDSegmentThreshold = dAlphaThresholdValues[0];
-    float dAlphaOuterMDSegmentThreshold = dAlphaThresholdValues[1];
-    float dAlphaInnerMDOuterMDThreshold = dAlphaThresholdValues[2];
+    if (alpaka::math::abs(acc, dAlphaInnerMDSegment) >= dAlphaInnerMDSegmentThreshold)
+      return false;
+    if (alpaka::math::abs(acc, dAlphaOuterMDSegment) >= dAlphaOuterMDSegmentThreshold)
+      return false;
 
     // Endcap dPhiChange is a z-extrapolation, so the chord turn is rebuilt; the resolution is the symmetric one.
     const float chord =
@@ -672,12 +795,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const float lineResidual = innerMDAlpha + outerMDAlpha + dPhi - 2.f * chord;
     if (alpaka::math::abs(acc, lineResidual) >= kLsLineResidCut * 2.f * dAlphaResMuls)
       return false;
-
-    if (alpaka::math::abs(acc, dAlphaInnerMDSegment) >= dAlphaInnerMDSegmentThreshold)
-      return false;
-    if (alpaka::math::abs(acc, dAlphaOuterMDSegment) >= dAlphaOuterMDSegmentThreshold)
-      return false;
-    return alpaka::math::abs(acc, dAlphaInnerMDOuterMD) < dAlphaInnerMDOuterMDThreshold;
+    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
@@ -703,6 +821,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                             float& rtLo,
                                                             float& rtHi,
 #endif
+                                                            SegOuterMDTerms const& outerTerms,
                                                             const float ptCut) {
     if (innerMod.subdet == Barrel and outerMod.subdet == Barrel) {
 #ifdef CUT_VALUE_DEBUG
@@ -729,6 +848,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          zLo,
                                          zHi,
 #endif
+                                         outerTerms,
                                          ptCut);
     } else {
 #ifdef CUT_VALUE_DEBUG
@@ -755,6 +875,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          rtLo,
                                          rtHi,
 #endif
+                                         outerTerms,
                                          ptCut);
     }
   }
@@ -768,6 +889,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                            MiniDoubletsBuildConst mdsBuild,
                                                            unsigned int innerMDIndex,
                                                            unsigned int outerMDIndex,
+                                                           SegOuterMDTerms const& outerTerms,
                                                            const float ptCut) {
     float dPhi = 0, dPhiMin = 0, dPhiMax = 0, dPhiChange = 0, dPhiChangeMin = 0, dPhiChangeMax = 0;
 #ifdef CUT_VALUE_DEBUG
@@ -795,6 +917,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                  rtLo,
                                  rtHi,
 #endif
+                                 outerTerms,
                                  ptCut);
   }
 
@@ -874,6 +997,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRanges ranges,
                                   const SegPassMaskWordType* segPassMask,
                                   const uint16_t* segSlotOffsets,
+                                  const SegOuterMDTerms* outerMDTerms,
                                   const float ptCut) const {
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1));
       for (uint16_t innerLowerModuleIndex : cms::alpakatools::uniform_groups_y(acc, modules.nLowerModules())) {
@@ -925,7 +1049,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           for (unsigned int outerMDArrayIdx = kSegPassMaskBits - firstBit; outerMDArrayIdx < nOuterMDs;
                ++outerMDArrayIdx) {
             const unsigned int outerMDIndex = ranges.mdRanges()[outerLowerModuleIndex][0] + outerMDArrayIdx;
-            if (!passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut))
+            if (!passSegmentSelection(acc,
+                                      innerMod,
+                                      outerMod,
+                                      mds,
+                                      mdsBuild,
+                                      innerMDIndex,
+                                      outerMDIndex,
+                                      outerMDTerms[outerMDIndex],
+                                      ptCut))
               continue;
             addSegmentCandidate(acc,
                                 candidates,
@@ -949,6 +1081,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRangesConst ranges,
                                   SegPassMaskWordType* segPassMask,
                                   uint16_t* segSlotOffsets,
+                                  const SegOuterMDTerms* outerMDTerms,
                                   const float ptCut) const {
       // The atomicAdd below with hierarchy::Threads{} requires one block in x, y dimensions.
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1) &&
@@ -994,7 +1127,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
               continue;
             }
 
-            if (!passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut))
+            if (!passSegmentSelection(acc,
+                                      innerMod,
+                                      outerMod,
+                                      mds,
+                                      mdsBuild,
+                                      innerMDIndex,
+                                      outerMDIndex,
+                                      outerMDTerms[outerMDIndex],
+                                      ptCut))
               continue;
             alpaka::atomicAdd(acc, &mdsBuild.connectedMax()[innerMDIndex], 1u, alpaka::hierarchy::Threads{});
             alpaka::atomicOr(acc,
@@ -1007,47 +1148,43 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // Loose segment capacity of each lower module (the sum of its MDs' segment counters), one module per block; the
+  // module offsets follow module order on a serial backend. Totals zeroed before; the pixel entry is set at compaction.
   struct CreateSegmentArrayRanges {
-    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+    ALPAKA_FN_ACC void operator()(Acc2D const& acc,
                                   ModulesConst modules,
                                   ObjectRanges ranges,
                                   MiniDoubletsBuildConst mdsBuild,
                                   MiniDoubletsOccupancyConst mdsOccupancy) const {
-      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[0] == 1));
+      // One block per module: its x threads share moduleCount.
+      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1));
+      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Block, alpaka::Elems>(acc)[0] == 1));
+      int& moduleCount = alpaka::declareSharedVar<int, __COUNTER__>(acc);
 
-      int& nTotalSegments = alpaka::declareSharedVar<int, __COUNTER__>(acc);
-      if (cms::alpakatools::once_per_block(acc))
-        nTotalSegments = 0;
-      alpaka::syncBlockThreads(acc);
-
-      for (uint16_t innerLowerModuleIndex : cms::alpakatools::uniform_elements(acc, modules.nLowerModules())) {
-        if (modules.nConnectedModules()[innerLowerModuleIndex] == 0) {
-          ranges.segmentModuleIndices()[innerLowerModuleIndex] = nTotalSegments;
-          ranges.segmentModuleOccupancy()[innerLowerModuleIndex] = 0;
-          continue;
-        }
+      for (uint16_t innerLowerModuleIndex : cms::alpakatools::uniform_groups_y(acc, modules.nLowerModules())) {
+        if (cms::alpakatools::once_per_block(acc))
+          moduleCount = 0;
+        alpaka::syncBlockThreads(acc);
 
         // Sum the connected counts of all MDs in this module.
         const unsigned int nInnerMDs = mdsOccupancy.nMDs()[innerLowerModuleIndex];
-        int occupancy = 0;
-        if (nInnerMDs != 0) {
+        if (modules.nConnectedModules()[innerLowerModuleIndex] != 0 && nInnerMDs != 0) {
           const unsigned int firstMD = ranges.mdRanges()[innerLowerModuleIndex][0];
-          for (unsigned int j = 0; j < nInnerMDs; ++j) {
-            occupancy += mdsBuild.connectedMax()[firstMD + j];
+          for (unsigned int j : cms::alpakatools::uniform_elements_x(acc, nInnerMDs)) {
+            alpaka::atomicAdd(acc,
+                              &moduleCount,
+                              static_cast<int>(mdsBuild.connectedMax()[firstMD + j]),
+                              alpaka::hierarchy::Threads{});
           }
         }
+        alpaka::syncBlockThreads(acc);
 
-        const int nTotSegs = alpaka::atomicAdd(acc, &nTotalSegments, occupancy, alpaka::hierarchy::Threads{});
-        ranges.segmentModuleIndices()[innerLowerModuleIndex] = nTotSegs;
-        ranges.segmentModuleOccupancy()[innerLowerModuleIndex] = occupancy;
-      }
-
-      // Wait for all threads to finish before reporting final values
-      alpaka::syncBlockThreads(acc);
-      if (cms::alpakatools::once_per_block(acc)) {
-        ranges.segmentModuleIndices()[modules.nLowerModules()] = nTotalSegments;
-        ranges.nTotalSegs() = nTotalSegments;
-        ranges.nSegmentOverflows() = 0;
+        if (cms::alpakatools::once_per_block(acc)) {
+          ranges.segmentModuleOccupancy()[innerLowerModuleIndex] = moduleCount;
+          ranges.segmentModuleIndices()[innerLowerModuleIndex] = alpaka::atomicAdd(
+              acc, &ranges.nTotalSegs(), static_cast<unsigned int>(moduleCount), alpaka::hierarchy::Blocks{});
+        }
+        alpaka::syncBlockThreads(acc);  // the next module resets moduleCount
       }
     }
   };
@@ -1057,9 +1194,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ModulesConst modules,
                                   SegmentsOccupancyConst segmentsOccupancy,
                                   ObjectRanges ranges) const {
-      // implementation is 1D with a single block
-      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[0] == 1));
-
       for (uint16_t i : cms::alpakatools::uniform_elements(acc, modules.nLowerModules())) {
         if (segmentsOccupancy.nSegments()[i] == 0) {
           ranges.segmentRanges()[i][0] = -1;
@@ -1081,10 +1215,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   int* compactOffsets) const {
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[0] == 1));
       constexpr unsigned int kMaxThreads = 1024;
+      static_assert(
+          cms::alpakatools::warpSize == 1 || kMaxThreads <= cms::alpakatools::warpSize * cms::alpakatools::warpSize,
+          "blockPrefixScan takes at most warpSize^2 elements");
       const unsigned int nThreads = alpaka::getWorkDiv<alpaka::Block, alpaka::Threads>(acc)[0];
       ALPAKA_ASSERT_ACC(nThreads <= kMaxThreads);
       const unsigned int tid = alpaka::getIdx<alpaka::Block, alpaka::Threads>(acc)[0];
       auto& partial = alpaka::declareSharedVar<int[kMaxThreads], __COUNTER__>(acc);
+      auto& scanWorkspace = alpaka::declareSharedVar<int[cms::alpakatools::warpSize], __COUNTER__>(acc);
 
       // Each thread owns one contiguous chunk of modules, so the offsets follow module order.
       const unsigned int nLowerModules = modules.nLowerModules();
@@ -1097,18 +1235,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         sum += segmentsOccupancy.nSegments()[m];
       partial[tid] = sum;
       alpaka::syncBlockThreads(acc);
-      if (tid == 0) {
-        int total = 0;
-        for (unsigned int t = 0; t < nThreads; ++t) {
-          const int threadSum = partial[t];
-          partial[t] = total;
-          total += threadSum;
-        }
-        compactOffsets[nLowerModules] = total;
-        ranges.nTotalSegs() = total;
+      cms::alpakatools::blockPrefixScan(acc, partial, static_cast<int32_t>(nThreads), scanWorkspace);  // inclusive
+      if (tid == nThreads - 1) {
+        compactOffsets[nLowerModules] = partial[tid];
+        ranges.nTotalSegs() = partial[tid];
       }
-      alpaka::syncBlockThreads(acc);
-      int offset = partial[tid];
+      int offset = partial[tid] - sum;
       for (unsigned int m = begin; m < end; ++m) {
         compactOffsets[m] = offset;
         offset += segmentsOccupancy.nSegments()[m];
@@ -1171,6 +1303,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 zHi,
                                 rtLo,
                                 rtHi,
+                                segOuterMDTerms(acc, mds.anchorRt()[outerMDIndex], ptCut),
                                 ptCut);
 #else
           // Only the stored payload: the selection already passed in CreateSegments.
@@ -1205,6 +1338,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                              dPhiChange,
                              dPhiChangeMin,
                              dPhiChangeMax,
+                             segmentDPhiChangeOut(acc, mds, innerMDIndex, outerMDIndex),
 #ifdef CUT_VALUE_DEBUG
                              dPhi,
                              dPhiMin,
