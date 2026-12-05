@@ -42,6 +42,10 @@ TpSelectorForEfficiencyVsPhiBlock = generalTpSelectorForEfficiencyBlock.clone()
 TpSelectorForEfficiencyVsPtBlock = generalTpSelectorForEfficiencyBlock.clone(ptMin = 0.050 )
 TpSelectorForEfficiencyVsVTXRBlock = generalTpSelectorForEfficiencyBlock.clone(tip = 60.0)
 TpSelectorForEfficiencyVsVTXZBlock = generalTpSelectorForEfficiencyBlock.clone()
+# phase-2: the plots vs production radius and vs dxy include particles produced up to |z| = 120 cm (MultiTrackValidator
+# extends its preselection, lipTP, to this lip for these plots only); the plots vs z keep the luminous region (lip 30 cm,
+# tip 2.5 cm)
+phase2_tracker.toModify(TpSelectorForEfficiencyVsVTXRBlock, lip = 120.0)
 
 def _modifyForPhase1(pset):
     pset.minRapidity = -3

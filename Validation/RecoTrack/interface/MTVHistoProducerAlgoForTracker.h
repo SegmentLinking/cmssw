@@ -58,6 +58,7 @@ struct MTVHistoProducerAlgoForTrackerHistograms {
 
   std::vector<METype> h_recovertpos, h_assocvertpos, h_assoc2vertpos, h_simulvertpos, h_loopervertpos, h_pileupvertpos;
   std::vector<METype> h_recozpos, h_assoczpos, h_assoc2zpos, h_simulzpos, h_looperzpos, h_pileupzpos;
+  std::vector<METype> h_assoczpos_displaced, h_simulzpos_displaced;
   std::vector<METype> h_assocdr, h_assoc2dr, h_simuldr, h_recodr, h_looperdr, h_pileupdr;
   std::vector<METype> h_assocdrj, h_assoc2drj, h_simuldrj, h_recodrj, h_looperdrj, h_pileupdrj;
   std::vector<METype> h_recochi2, h_assoc2chi2, h_looperchi2, h_misidchi2, h_pileupchi2;
@@ -325,6 +326,9 @@ private:
   bool useLogVertpos;
   double minZpos, maxZpos;
   int nintZpos;
+  bool doDisplacedZposPlots;
+  double minZposDisplaced, maxZposDisplaced;
+  int nintZposDisplaced;
   double mindr, maxdr;
   int nintdr;
   double mindrj, maxdrj;

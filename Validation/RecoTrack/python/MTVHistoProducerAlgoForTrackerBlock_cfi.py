@@ -77,6 +77,14 @@ MTVHistoProducerAlgoForTrackerBlock = cms.PSet(
     maxZpos = cms.double(30),
     nintZpos = cms.int32(60),
     #
+    # TP originating z position for TPs selected for the plots vs production radius
+    # (TpSelectorForEfficiencyVsVTXR) and not for those vs z (TpSelectorForEfficiencyVsVTXZ),
+    # i.e. produced away from the luminous region; empty if the two selections are the same
+    doDisplacedZposPlots = cms.bool(False),
+    minZposDisplaced = cms.double(-120),
+    maxZposDisplaced = cms.double(120),
+    nintZposDisplaced = cms.int32(48),
+    #
     # dR
     mindr = cms.double(0.001),
     maxdr = cms.double(1),
@@ -158,6 +166,7 @@ def _modifyForPhase2(pset):
     pset.minEta = -4.5
     pset.maxEta = 4.5
     pset.nintEta = 90
+    pset.doDisplacedZposPlots = True
 from Configuration.Eras.Modifier_phase2_tracker_cff import phase2_tracker
 #phase2_tracker.toModify(MTVHistoProducerAlgoForTrackerBlock, dict(minEta = -4.5, maxEta = 4.5, nintEta = 90) )
 phase2_tracker.toModify(MTVHistoProducerAlgoForTrackerBlock, _modifyForPhase2)
