@@ -1,0 +1,37 @@
+MkFitAlpaka: physics differences of the end-to-end device chain to the menu it replaces
+==========================================================================================
+Reference: the HLT menu with --procModifiers trackingMkFitFit (host LST input, host seeds, LSTOutputConverter +
+MkFitSeedConverter, MkFitCore building and final fit) and the device building / final fit of this package with host
+seeds. The end-to-end chain (customizeHLTforMkFitAlpaka, _endToEnd) makes the seeds on the device and adds the
+differences below.
+
+Seed states of the LST T5 / T4 / pT3 / pT5 seeds from a device emulation of the seed creator
+  Reference: LSTOutputConverter runs SeedFromConsecutiveHitsCreator::makeSeed on the host (FastHelix + initial errors +
+    one forward KF with PropagatorWithMaterial and the track-angle hit refit), MkFitSeedConverter converts the state.
+  Device: the host creator's structure with mkFit's propagation and material (src/alpaka/seeds/LstSeedKernels.h:
+    FastHelix through the region origin, its initial errors, one forward pass, state at the last hit, its rejections).
+    A rejected T5 / T4 seed is dropped, a rejected pT3 / pT5 seed keeps its pixel seed (hits and the state below), as
+    the converter does.
+
+pLS parameters from a device emulation of the pixel-seed creator, computed before LST
+  Reference: hltInitialStepSeeds (SeedGeneratorFromProtoTracksEDProducer + SeedFromConsecutiveHitsCreator on the pixel
+    tracks) -> hltInputLST (state on the last hit, TSCBL, perigee ptError / etaError) -> LST's pLS.
+  Device: hltInputLSTDevice does the same per pixel track (the creator emulation above, the device PCA of
+    interface/math/PcaToBeamLine.h, the same error formulas); a device creator failure gives no pLS, as the host
+    creator gives no seed. The superbin follows LSTPrepareInput.h (the lstgeometry bins, the edge eta bins and
+    the phi / z clamps); its eta, phi and dz are computed in float where the host computes them in double, so a pLS
+    on a bin edge can fall in the neighbouring bin. The remaining differences enter through LST's pLS selection
+    (ptIn > ptCut - 2 ptErr) and these bins.
+
+Seed hit order: equal sort keys in input order
+  Reference: LSTOutputConverter std::sorts the seed hits (inner tracker first, subdetector, det radius / |z|). Hits with
+    equal keys (overlapping modules of one layer or disk ring) keep their input order in lists of up to 16 hits; in
+    longer lists their order is libstdc++'s introsort order.
+  Device: equal keys in input order for any list length (a rank within each LST logical layer in the seed hand-off).
+
+Not a physics difference, but different products: no TrajectorySeed collection is made (hltInitialStepTracks has a
+null seedRef in its TrackExtra and SeedStopInfo sized by the seed count); the state at the beam line comes from the
+device (MkFitAlpakaOutConvStateProducer, the host TSCBLBuilderNoMaterial for the rows outside the closed-form field
+volume of interface/math/TkBfield.h); the legacy OT rechits are not made, their readers make the OT hits they use on
+demand from the clusters (Phase2TrackerRecHitOnDemand, the same Phase2StripCPE).
+The measured effect of these differences on the HLT tracks is in the description of the change.

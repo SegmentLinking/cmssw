@@ -1,0 +1,16 @@
+<!-- Device-side dictionaries of the MkFitAlpaka event products and the type lookups of its ES product. A library
+     WITHOUT device code (LST vs LSTCore pattern): CUDA/ROCm dictionaries in the device-code library
+     RecoTrackerMkFitAlpaka<Backend> made every kernel of the portable plugin library fail to launch
+     (cudaErrorInvalidResourceHandle); a package that links it gets its kernels device-linked. -->
+<use name="alpaka"/>
+<use name="DataFormats/Common"/>
+<use name="DataFormats/Portable"/>
+<use name="FWCore/Utilities"/>
+<use name="HeterogeneousCore/AlpakaCore"/>
+<use name="HeterogeneousCore/AlpakaInterface"/>
+<!-- headers only: a link would device-link MkFitAlpaka's kernels into the plugins of other packages that use this one -->
+<use name="RecoTracker/MkFitAlpaka" source_only="1"/>
+<flags ALPAKA_BACKENDS="1"/>
+<export>
+  <lib name="1"/>
+</export>
