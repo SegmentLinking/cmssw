@@ -68,16 +68,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<bool>("verbose", false);
       desc.add<double>("ptCut", 0.8);
       desc.add<uint32_t>("clustSizeCut", 16);
-      desc.add<double>("originToleranceZ", 0.)
+      desc.add<double>("originToleranceZ", 60.)
           ->setComment(
               "Distance (cm) from the beam spot along the beam up to which the endcap mini-doublet selection and "
-              "the selection of segments reaching the endcap accept track origins; 0 keeps the selections for origins "
-              "in the luminous region only");
+              "the selection of segments reaching the endcap accept track origins; 0 turns the tolerance off");
       desc.add<double>("originToleranceR", 0.1)
           ->setComment(
               "Transverse distance (cm) from the beam spot up to which the barrel mini-doublet selection accepts "
               "track origins");
-      desc.add<double>("originTolerancePtMin", 0.)
+      desc.add<double>("originTolerancePtMin", 2.)
           ->setComment(
               "Transverse momentum (GeV) above which the origin tolerance applies: mini-doublets and segments that "
               "need it must pass the pT-dependent cuts at this value; 0 or below the ptCut keeps the tolerance for all "
