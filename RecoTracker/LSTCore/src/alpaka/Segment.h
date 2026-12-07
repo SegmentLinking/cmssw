@@ -453,8 +453,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                   float& zLo,
                                                                   float& zHi,
 #endif
-                                                                  const float ptCut,
-                                                                  const float originToleranceZ) {
+                                                                  const float ptCut) {
 #ifndef CUT_VALUE_DEBUG
     float dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
     float zLo, zHi;
@@ -478,12 +477,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const float zGeom = innerMod.layer <= 2 ? 2.f * kPixelPSZpitch : 2.f * kStrip2SZpitch;
 
-    // Luminous half-length, extended to the origin tolerance along the beam
-    const float deltaZLum = alpaka::math::max(acc, kDeltaZLum, originToleranceZ);
-
     //slope-correction only on outer end
-    zLo = zIn + (zIn - deltaZLum) * (rtOut / rtIn - 1.f) * (zIn > 0.f ? 1.f : dzDrtScale) - zGeom;
-    zHi = zIn + (zIn + deltaZLum) * (rtOut / rtIn - 1.f) * (zIn < 0.f ? 1.f : dzDrtScale) + zGeom;
+    zLo = zIn + (zIn - kDeltaZLum) * (rtOut / rtIn - 1.f) * (zIn > 0.f ? 1.f : dzDrtScale) - zGeom;
+    zHi = zIn + (zIn + kDeltaZLum) * (rtOut / rtIn - 1.f) * (zIn < 0.f ? 1.f : dzDrtScale) + zGeom;
 
     if ((zOut < zLo) || (zOut > zHi))
       return false;
@@ -711,6 +707,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #endif
                                                             const float ptCut,
                                                             const float originToleranceZ) {
+    // The origin tolerance acts only on segments that reach the endcap.
     if (innerMod.subdet == Barrel and outerMod.subdet == Barrel) {
 #ifdef CUT_VALUE_DEBUG
       rtLo = -999.f;
@@ -736,8 +733,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          zLo,
                                          zHi,
 #endif
-                                         ptCut,
-                                         originToleranceZ);
+                                         ptCut);
     } else {
 #ifdef CUT_VALUE_DEBUG
       zLo = -999.f;

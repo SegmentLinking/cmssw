@@ -70,8 +70,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<uint32_t>("clustSizeCut", 16);
       desc.add<double>("originToleranceZ", 0.)
           ->setComment(
-              "Distance (cm) from the beam spot along the beam up to which the mini-doublet and segment selections "
-              "accept track origins; 0 keeps the selections for origins in the luminous region only");
+              "Distance (cm) from the beam spot along the beam up to which the endcap mini-doublet selection and "
+              "the selection of segments reaching the endcap accept track origins; 0 keeps the selections for origins "
+              "in the luminous region only");
       desc.add<double>("originToleranceR", 0.1)
           ->setComment(
               "Transverse distance (cm) from the beam spot up to which the barrel mini-doublet selection accepts "
