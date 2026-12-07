@@ -12,7 +12,7 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
-  // Builds the 49 transformer input features for every LST T3 with pt < maxT3Pt (see T3FeaturesSoA.h)
+  // Builds the 40 transformer input features for every LST T3 with pt < maxT3Pt (see T3FeaturesSoA.h)
   T3FeaturesDeviceCollection makeT3Features(Queue& queue,
                                             LSTInputDeviceCollection const& lstInput,
                                             ObjectRangesDeviceCollection const& ranges,

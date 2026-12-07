@@ -116,8 +116,9 @@ public:
           fls[3] = outAlpha - dPhiChange;
           fls[4] = inAlpha - outAlpha;
         }
-        for (int m = 0; m < 4; ++m) {
-          unsigned int iMD = md[m / 2][m % 2];
+        const unsigned int distinctMDs[lst::t3features::kNMDs] = {md[0][0], md[0][1], md[1][1]};
+        for (unsigned int m = 0; m < lst::t3features::kNMDs; ++m) {
+          unsigned int iMD = distinctMDs[m];
           unsigned int a = mds.anchorHitIndices()[iMD], o = mds.outerHitIndices()[iMD];
           float* fmd = &f[lst::t3features::kMD + 9 * m];
           float v[9] = {hits.xs()[a],

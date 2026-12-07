@@ -175,7 +175,7 @@ float runT3Features(LSTEvent* event, float maxT3Pt) {
 
 //___________________________________________________________________________________________________________________________________________________________________________________________
 void dumpT3Features(LSTEvent* event, int evt, std::ofstream& out) {
-  // per event: int32 evt, uint32 nT3s, float32 features[nT3s][49], uint32 tripletIndex[nT3s]
+  // per event: int32 evt, uint32 nT3s, float32 features[nT3s][40], uint32 tripletIndex[nT3s]
   auto const features = event->getT3Features();
   unsigned int const nT3s = features.nT3s();
   out.write(reinterpret_cast<char const*>(&evt), sizeof(evt));

@@ -186,6 +186,9 @@ public:
   // Output file for the transformer beta, latent and cluster label outputs (empty: no dump)
   std::string transformer_dump_path;
 
+  // Output file for the hits and sim tracks of the transformer's T3 rows, for decoders run offline (empty: no dump)
+  std::string transformer_hits_dump_path;
+
   // DBSCAN on the transformer latent space: radius, and the beta prefilter (T3s with beta <= threshold are noise)
   double transformer_eps;
   float transformer_beta_threshold;

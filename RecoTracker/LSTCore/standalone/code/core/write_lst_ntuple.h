@@ -34,6 +34,16 @@ void createOccupancyBranches();
 void createOCBranches();
 
 void fillOutputBranches(LSTEvent* event, TransformerOutput const* transformerOutput = nullptr);
+
+// Hits of the transformer's T3 rows, with their sim tracks, for decoders run offline (transformer-oc
+// analysis/lst_ball_decoder.py). Call with the tracking ntuple entry of the event loaded. Binary, per event:
+//   int32 evt, uint32 nT3s, uint32 nHits, uint32 nSimEntries,
+//   int32 hitLocal[nT3s][6]   row of the hit table of every hit of every T3 row (order of getHitsFromT3)
+//   int32 hitIdx[nHits]       index in the tracking ntuple's ph2_* (or pix_*) hits, as oc_hitIdxs
+//   int32 layer[nHits]        1-6 barrel, 7-11 endcap, as oc_nLayers
+//   uint32 simPtr[nHits + 1], int32 sims[nSimEntries]: distinct sim tracks (>= 0) with a sim hit on the hit, as
+//                             matchedSimTrkIdxsAndFracsFromCounts counts them
+void dumpTransformerHits(LSTEvent* event, TransformerOutput const& out, int evt, std::ofstream& file);
 void setOccupancyBranches(LSTEvent* event);
 void setGenJetBranches(LSTEvent* event);
 unsigned int setSimTrackContainerBranches(LSTEvent* event);

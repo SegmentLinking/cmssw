@@ -93,6 +93,10 @@ int main(int argc, char **argv) {
       "Write the transformer beta, latent and cluster label outputs of every event to this binary file (needs "
       "--transformer_model)",
       cxxopts::value<std::string>())(
+      "transformer_hits_dump",
+      "Write the hits (and their sim tracks) of the transformer's T3 rows of every event to this binary file, for "
+      "decoders run offline (needs --transformer_model and the output ntuple)",
+      cxxopts::value<std::string>())(
       "transformer_eps",
       "DBSCAN radius in the transformer latent space",
       cxxopts::value<double>()->default_value("0.05"))(
@@ -347,6 +351,13 @@ int main(int argc, char **argv) {
     if (result.count("transformer_dump"))
       ana.transformer_dump_path = result["transformer_dump"].as<std::string>();
   }
+  if (result.count("transformer_hits_dump")) {
+    if (not result.count("transformer_model") or not ana.do_write_ntuple) {
+      std::cout << "ERROR: --transformer_hits_dump needs --transformer_model and the output ntuple" << std::endl;
+      exit(1);
+    }
+    ana.transformer_hits_dump_path = result["transformer_hits_dump"].as<std::string>();
+  }
   ana.oc_branches = result.count("transformer_model") > 0;
   ana.transformer_eps = result["transformer_eps"].as<double>();
   ana.transformer_beta_threshold = result["transformer_beta_threshold"].as<float>();
@@ -509,6 +520,9 @@ void run_lst() {
   std::ofstream transformer_dump;
   if (!ana.transformer_dump_path.empty())
     transformer_dump.open(ana.transformer_dump_path, std::ios::binary);
+  std::ofstream transformer_hits_dump;
+  if (!ana.transformer_hits_dump_path.empty())
+    transformer_hits_dump.open(ana.transformer_hits_dump_path, std::ios::binary);
 #endif
 
   std::vector<std::vector<float>> timevec;
@@ -597,6 +611,10 @@ void run_lst() {
 #ifdef LST_TRANSFORMER
           fillOutputBranches(events.at(omp_get_thread_num()),
                              runTransformerModel ? &transformerOutputs.at(omp_get_thread_num()) : nullptr);
+          // needs the tracking ntuple entry (sim hits) loaded above
+          if (transformer_hits_dump.is_open())
+            dumpTransformerHits(
+                events.at(omp_get_thread_num()), transformerOutputs.at(omp_get_thread_num()), evt, transformer_hits_dump);
 #else
           fillOutputBranches(events.at(omp_get_thread_num()));
 #endif

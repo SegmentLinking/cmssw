@@ -33,13 +33,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                TripletsConst triplets,
                                                unsigned int t3) {
       const unsigned int ls[2] = {triplets.segmentIndices()[t3][0], triplets.segmentIndices()[t3][1]};
-      const unsigned int md[4] = {
-          segments.mdIndices()[ls[0]][0], segments.mdIndices()[ls[0]][1], segments.mdIndices()[ls[1]][0], segments.mdIndices()[ls[1]][1]};
+      // the 3 distinct MDs: the outer MD of the inner LS is the inner MD of the outer LS
+      const unsigned int md[kNMDs] = {
+          segments.mdIndices()[ls[0]][0], segments.mdIndices()[ls[0]][1], segments.mdIndices()[ls[1]][1]};
 
       // T3: eta from the anchor hit of the last MD, phi from the anchor hit of the first MD
       const unsigned int firstHit = mds.anchorHitIndices()[md[0]];
       f[kT3 + 0] = t3Pt(triplets, t3);
-      f[kT3 + 1] = hitEta(acc, hits, mds.anchorHitIndices()[md[3]]);
+      f[kT3 + 1] = hitEta(acc, hits, mds.anchorHitIndices()[md[kNMDs - 1]]);
       f[kT3 + 2] = cms::alpakatools::phi(acc, hits.xs()[firstHit], hits.ys()[firstHit]);
 
       // LS: only dPhiChange is stored outside CUT_VALUE_DEBUG; the rest is recomputed exactly as in
@@ -59,7 +60,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       }
 
       // MD: hit coordinates come from the input hits, like md_anchor_* / md_other_* in the ntuple
-      for (unsigned int m = 0; m < 4; ++m) {
+      for (unsigned int m = 0; m < kNMDs; ++m) {
         const unsigned int anchor = mds.anchorHitIndices()[md[m]];
         const unsigned int other = mds.outerHitIndices()[md[m]];
         float* fmd = f + kMD + m * kNMD;

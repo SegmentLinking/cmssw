@@ -2,6 +2,8 @@
 #include "Circle.h"
 
 #include "write_lst_ntuple.h"
+
+#include <unordered_map>
 #include <tuple>
 
 using namespace ALPAKA_ACCELERATOR_NAMESPACE::lst;
@@ -3672,4 +3674,57 @@ void printT3s(LSTEvent* event) {
     }
   }
   std::cout << "VALIDATION nTriplets: " << nTriplets << std::endl;
+}
+
+//________________________________________________________________________________________________________________________________
+void dumpTransformerHits(LSTEvent* event, TransformerOutput const& out, int evt, std::ofstream& file) {
+  auto const& trk_simhit_simTrkIdx = trk.getVI("simhit_simTrkIdx");
+  auto const& trk_ph2_simHitIdx = trk.getVVI("ph2_simHitIdx");
+  auto const& trk_pix_simHitIdx = trk.getVVI("pix_simHitIdx");
+  auto const& hitsEvt = event->getHits<HitsExtendedSoA>();
+  auto const& modules = event->getModules<ModulesSoA>();
+
+  unsigned int const nT3s = out.nT3s;
+  constexpr unsigned int kHitsPerT3 = 6;
+  std::vector<int> hitLocal(nT3s * kHitsPerT3);
+  std::unordered_map<unsigned int, int> localOf;  // LST hit -> row of the hit table
+  std::vector<unsigned int> lstHits;
+  for (unsigned int row = 0; row < nT3s; ++row) {
+    std::vector<unsigned int> const hits = getHitsFromT3(event, out.tripletIndex[row]);
+    for (unsigned int k = 0; k < kHitsPerT3; ++k) {
+      auto const [it, inserted] = localOf.emplace(hits[k], lstHits.size());
+      if (inserted)
+        lstHits.push_back(hits[k]);
+      hitLocal[row * kHitsPerT3 + k] = it->second;
+    }
+  }
+
+  auto const [hitIdxs, hitTypes] = convertHitsToHitIdxsAndHitTypes(event, lstHits);
+  unsigned int const nHits = lstHits.size();
+  std::vector<int> hitIdx(nHits), layer(nHits), sims;
+  std::vector<unsigned int> simPtr(nHits + 1, 0);
+  for (unsigned int h = 0; h < nHits; ++h) {
+    hitIdx[h] = hitIdxs[h];
+    unsigned int const module_idx = hitsEvt.moduleIndices()[lstHits[h]];
+    layer[h] = modules.layers()[module_idx] + 6 * (modules.subdets()[module_idx] == 4);
+    auto const& simHitIdxs = hitTypes[h] == lst::HitType::Phase2OT ? trk_ph2_simHitIdx : trk_pix_simHitIdx;
+    size_t const first = sims.size();
+    for (auto simhit_idx : simHitIdxs.at(hitIdxs[h])) {
+      int const simtrk_idx = trk_simhit_simTrkIdx[simhit_idx];
+      if (simtrk_idx >= 0 and std::find(sims.begin() + first, sims.end(), simtrk_idx) == sims.end())
+        sims.push_back(simtrk_idx);
+    }
+    simPtr[h + 1] = sims.size();
+  }
+
+  unsigned int const nSimEntries = sims.size();
+  file.write(reinterpret_cast<char const*>(&evt), sizeof(evt));
+  file.write(reinterpret_cast<char const*>(&nT3s), sizeof(nT3s));
+  file.write(reinterpret_cast<char const*>(&nHits), sizeof(nHits));
+  file.write(reinterpret_cast<char const*>(&nSimEntries), sizeof(nSimEntries));
+  file.write(reinterpret_cast<char const*>(hitLocal.data()), sizeof(int) * hitLocal.size());
+  file.write(reinterpret_cast<char const*>(hitIdx.data()), sizeof(int) * nHits);
+  file.write(reinterpret_cast<char const*>(layer.data()), sizeof(int) * nHits);
+  file.write(reinterpret_cast<char const*>(simPtr.data()), sizeof(unsigned int) * simPtr.size());
+  file.write(reinterpret_cast<char const*>(sims.data()), sizeof(int) * nSimEntries);
 }

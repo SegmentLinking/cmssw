@@ -3,6 +3,7 @@
 // libtorch before any ROOT header: ROOT's ClassDef macro breaks torch::jit::ClassDef
 #include <ATen/Parallel.h>
 #include <torch/cuda.h>
+#include <torch/csrc/jit/runtime/graph_executor.h>
 #include <torch/script.h>
 
 #include "TransformerModel.h"
@@ -30,6 +31,10 @@ namespace {
 void loadTransformerModel(std::string const& path) {
   if (kTorchDevice.is_cuda() and not torch::cuda::is_available())
     throw std::runtime_error("loadTransformerModel: libtorch does not see a CUDA device");
+  // No graph optimization: the profiling executor otherwise fuses (NNC) and specializes the graph for the shapes it saw,
+  // and recompiles for new ones. With the number of T3s changing every event, and models with many elementwise
+  // input features, the compilation takes minutes per event; the unoptimized graph gives the same results.
+  torch::jit::setGraphExecutorOptimize(false);
   model = std::make_unique<torch::jit::Module>(torch::jit::load(path, kTorchDevice));
   model->eval();
   std::cout << "Loaded transformer model " << path << " on " << kTorchDevice << " (libtorch, " << at::get_num_threads()
@@ -54,7 +59,7 @@ float runTransformer(LSTEvent* event, TransformerOutput& out) {
   out.latent.clear();
   if (nT3s > 0) {
     torch::NoGradGuard noGrad;
-    // rows are contiguous [nT3s, 49]; the model scales a clone, so the LST buffer is not modified
+    // rows are contiguous [nT3s, 40]; the model scales a clone, so the LST buffer is not modified
     auto x = torch::from_blob(const_cast<float*>(features.features()[0].data()),
                               {static_cast<int64_t>(nT3s), static_cast<int64_t>(lst::t3features::kN)},
                               torch::kFloat32)

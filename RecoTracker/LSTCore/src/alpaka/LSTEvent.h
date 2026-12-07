@@ -162,7 +162,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void createSegmentsWithModuleMap();
     void compactSegments(SegmentCandidatesDeviceCollection const& candidatesDC);
     void createTriplets();
-    // Transformer model inputs: 49 features per T3 with pt < maxT3Pt (see T3FeaturesSoA.h); call after createTriplets
+    // Transformer model inputs: 40 features per T3 with pt < maxT3Pt (see T3FeaturesSoA.h); call after createTriplets
     void createT3Features(float maxT3Pt);
     void createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets);
     void createPixelTriplets();
