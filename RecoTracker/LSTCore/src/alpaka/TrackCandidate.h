@@ -436,7 +436,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
               unsigned int t3Hits[Params_T3::kHits];
               getTripletHitIndices(mds, segments, triplets, innerTripletIndex, t3Hits);
               if (nSharedHitsT4(t4Hits, t3Hits, Params_T3::kHits) >= minShared)
-                quadruplets.isDup()[iT4] |= 4;
+                quadruplets.isDup()[iT4] |= 8;
             }
           }
         }
