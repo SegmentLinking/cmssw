@@ -532,8 +532,10 @@ void LSTEvent::createSegmentsWithModuleMap() {
     addSegmentsToEventExplicit();
   }
 
-  // Last reader of the build-only MD columns (FillCompactSegments in compactSegments reads them).
-  releaseDeviceCollection(miniDoubletsBuildDC_, miniDoubletsBuildHC_);
+  // Last reader of the build-only MD columns (FillCompactSegments in compactSegments reads them), unless the
+  // transformer T3 features need them; createT3Features releases them then.
+  if (!keepMDBuildForT3Features_)
+    releaseDeviceCollection(miniDoubletsBuildDC_, miniDoubletsBuildHC_);
 }
 
 void LSTEvent::compactSegments(SegmentCandidatesDeviceCollection const& candidatesDC) {
@@ -1421,9 +1423,19 @@ void LSTEvent::createPixelTriplets() {
 }
 
 void LSTEvent::createT3Features(float maxT3Pt) {
+  if (!miniDoubletsBuildDC_)
+    lstLogicError("LSTEvent::createT3Features: the build-only MD columns were released; call setKeepMDBuildForT3Features(true)");
   t3FeaturesHC_.reset();  // drop any stale host copy
-  t3FeaturesDC_.emplace(makeT3Features(
-      queue_, *lstInputDC_, *rangesDC_, *miniDoubletsDC_, *segmentsDC_, *tripletsDC_, maxT3Pt));
+  t3FeaturesDC_.emplace(makeT3Features(queue_,
+                                       *lstInputDC_,
+                                       *rangesDC_,
+                                       *miniDoubletsDC_,
+                                       *miniDoubletsBuildDC_,
+                                       *segmentsDC_,
+                                       *tripletsDC_,
+                                       maxT3Pt));
+  // last reader of the build-only MD columns (queue-ordered release)
+  releaseDeviceCollection(miniDoubletsBuildDC_, miniDoubletsBuildHC_);
 }
 
 void LSTEvent::createQuintuplets() {

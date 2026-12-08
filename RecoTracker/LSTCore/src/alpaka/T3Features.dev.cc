@@ -29,6 +29,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                float* f,
                                                HitsBaseConst hits,
                                                MiniDoubletsConst mds,
+                                               MiniDoubletsBuildConst mdsBuild,
                                                SegmentsConst segments,
                                                TripletsConst triplets,
                                                unsigned int t3) {
@@ -49,8 +50,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         const unsigned int inner = segments.mdIndices()[ls[k]][0];
         const unsigned int outer = segments.mdIndices()[ls[k]][1];
         const float dPhiChange = __H2F(segments.dPhiChanges()[ls[k]]);
-        const float innerAlpha = mds.dphichanges()[inner];
-        const float outerAlpha = mds.dphichanges()[outer];
+        const float innerAlpha = mdsBuild.dphichanges()[inner];
+        const float outerAlpha = mdsBuild.dphichanges()[outer];
         float* fls = f + kLS + k * kNLS;
         fls[0] = cms::alpakatools::reducePhiRange(acc, mds.anchorPhi()[outer] - mds.anchorPhi()[inner]);
         fls[1] = dPhiChange;
@@ -70,9 +71,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         fmd[3] = hits.xs()[other];
         fmd[4] = hits.ys()[other];
         fmd[5] = hits.zs()[other];
-        fmd[6] = mds.dphis()[md[m]];
-        fmd[7] = mds.dphichanges()[md[m]];
-        fmd[8] = mds.dzs()[md[m]];
+        fmd[6] = mdsBuild.dphis()[md[m]];
+        fmd[7] = mdsBuild.dphichanges()[md[m]];
+        fmd[8] = mdsBuild.dzs()[md[m]];
       }
     }
 
@@ -113,6 +114,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                     HitsBaseConst hits,
                                     ObjectRangesConst ranges,
                                     MiniDoubletsConst mds,
+                                    MiniDoubletsBuildConst mdsBuild,
                                     SegmentsConst segments,
                                     TripletsConst triplets,
                                     TripletsOccupancyConst occupancy,
@@ -126,7 +128,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             if (!(t3Pt(triplets, t3) < maxT3Pt))
               continue;
             out.tripletIndex()[row] = t3;
-            fillT3(acc, out.features()[row].data(), hits, mds, segments, triplets, t3);
+            fillT3(acc, out.features()[row].data(), hits, mds, mdsBuild, segments, triplets, t3);
             ++row;
           }
         }
@@ -138,6 +140,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                             LSTInputDeviceCollection const& lstInput,
                                             ObjectRangesDeviceCollection const& ranges,
                                             MiniDoubletsDeviceCollection const& miniDoublets,
+                                            MiniDoubletsBuildDeviceCollection const& miniDoubletsBuild,
                                             SegmentsDeviceCollection const& segments,
                                             TripletsDeviceCollection const& triplets,
                                             float maxT3Pt) {
@@ -174,6 +177,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                         lstInput.const_view().hits(),
                         ranges.const_view(),
                         miniDoublets.const_view().miniDoublets(),
+                        miniDoubletsBuild.const_view(),
                         segments.const_view().segments(),
                         tripletsView,
                         occupancy,

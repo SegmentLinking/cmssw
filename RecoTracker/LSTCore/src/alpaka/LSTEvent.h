@@ -112,6 +112,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     ModulesDeviceCollection const& modules_;
     PixelMap const& pixelMapping_;
     bool objectsStatistics_ = false;
+    bool keepMDBuildForT3Features_ = false;  // keep miniDoubletsBuildDC_ until createT3Features
     bool keepHostCopies_ = false;  // copy a device collection to host before it is released (standalone writer)
     double memoryAllocatedMB_ = 0;
     double memoryLiveMB_ = 0;
@@ -152,6 +153,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void resetEventSync();  // synchronizes, for standalone usage
     void wait() const { alpaka::wait(queue_); }
     void setKeepHostCopies(bool keep) { keepHostCopies_ = keep; }
+    // keep the build-only MD columns past the LS stage, for createT3Features (which then releases them)
+    void setKeepMDBuildForT3Features(bool keep) { keepMDBuildForT3Features_ = keep; }
 
     void addInputToEvent(LSTInputDeviceCollection const* lstInputDC);
     // Calls the appropriate hit function, then increments the counter

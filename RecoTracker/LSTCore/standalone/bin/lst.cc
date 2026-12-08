@@ -504,6 +504,9 @@ void run_lst() {
   for (int s = 0; s < ana.streams; s++) {
     LSTEvent *event = new LSTEvent(ana.verbose >= 2, ana.ptCut, ana.clustSizeCut, queues[s], &deviceESData);
     event->setKeepHostCopies(ana.do_write_ntuple);  // the ntuple writer reads collections released during the event
+#ifdef LST_TRANSFORMER
+    event->setKeepMDBuildForT3Features(true);  // runT3Features reads the MD dphi, dphichange and dz
+#endif
     events.push_back(event);
     event_queues.push_back(&queues[s]);
   }

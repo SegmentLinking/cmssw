@@ -1665,7 +1665,7 @@ void setOCBranches(LSTEvent* event,
   auto const& trk_ph2_simHitIdx = trk.getVVI("ph2_simHitIdx");
   auto const& trk_pix_simHitIdx = trk.getVVI("pix_simHitIdx");
 
-  auto const& hitsBase = event->getInput<HitsBaseSoA>();
+  auto const& hitsBase = event->getInput().hits();
   auto const& hitsEvt = event->getHits<HitsExtendedSoA>();
   auto const& modules = event->getModules<ModulesSoA>();
   auto const& triplets = event->getTriplets<TripletsSoA>();
