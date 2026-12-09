@@ -832,6 +832,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                      clustSizeCut);
   }
 
+  // The module data that depend on the pT cut and the origin tolerance (dPhiThreshold module-constant parts).
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void setModuleMDCuts(TAcc const& acc,
+                                                      ModuleMDData& mod,
+                                                      const float ptCut,
+                                                      const float originToleranceZ,
+                                                      const float originToleranceR) {
+    float rLayNominal = (mod.subdet == Barrel) ? kMiniRminMeanBarrel[mod.iL] : kMiniRminMeanEndcap[mod.iL];
+    // Transverse distance of the origin from the beam spot: originToleranceR in the barrel, 0.1 cm in the endcap
+    mod.miniPVoff = (mod.subdet == Barrel ? originToleranceR : 0.1f) / rLayNominal;
+    mod.miniMuls = (mod.subdet == Barrel) ? kMiniMulsPtScaleBarrel[mod.iL] * 3.f / ptCut
+                                          : kMiniMulsPtScaleEndcap[mod.iL] * 3.f / ptCut;
+    mod.miniMulsAndPVoff = mod.miniMuls * mod.miniMuls + mod.miniPVoff * mod.miniPVoff;
+    mod.sqrtMiniMulsAndPVoff = alpaka::math::sqrt(acc, mod.miniMulsAndPVoff);
+    mod.originToleranceZ = originToleranceZ;
+  }
+
   // Hoist module-constant data once per module to avoid redundant SoA loads per hit pair.
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE ModuleMDData loadModuleMDData(TAcc const& acc,
@@ -853,15 +870,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mod.drdz = modules.drdzs()[lowerModuleIndex];
     mod.moduleSep = moduleGapSize(modules, lowerModuleIndex);
 
-    // Pre-compute dPhiThreshold module-constant parts
-    float rLayNominal = (mod.subdet == Barrel) ? kMiniRminMeanBarrel[mod.iL] : kMiniRminMeanEndcap[mod.iL];
-    // Transverse distance of the origin from the beam spot: originToleranceR in the barrel, 0.1 cm in the endcap
-    mod.miniPVoff = (mod.subdet == Barrel ? originToleranceR : 0.1f) / rLayNominal;
-    mod.miniMuls = (mod.subdet == Barrel) ? kMiniMulsPtScaleBarrel[mod.iL] * 3.f / ptCut
-                                          : kMiniMulsPtScaleEndcap[mod.iL] * 3.f / ptCut;
-    mod.miniMulsAndPVoff = mod.miniMuls * mod.miniMuls + mod.miniPVoff * mod.miniPVoff;
-    mod.sqrtMiniMulsAndPVoff = alpaka::math::sqrt(acc, mod.miniMulsAndPVoff);
-    mod.originToleranceZ = originToleranceZ;
+    setModuleMDCuts(acc, mod, ptCut, originToleranceZ, originToleranceR);
 
     if (mod.isTilted) {
       float drdzThresh;
@@ -912,9 +921,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         ModuleMDData modDef = mod;
         ModuleMDData modTol = mod;
         if (originTolerancePtMin > 0.f) {
-          modDef = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut, 0.f, kDefaultOriginToleranceR);
-          modTol = loadModuleMDData(
-              acc, modules, lowerModuleIndex, originTolerancePtMin, originToleranceZ, originToleranceR);
+          setModuleMDCuts(acc, modDef, ptCut, 0.f, kDefaultOriginToleranceR);
+          setModuleMDCuts(acc, modTol, originTolerancePtMin, originToleranceZ, originToleranceR);
         }
 
         for (int lowerHitIndex : cms::alpakatools::uniform_elements_x(acc, nLowerHits)) {
@@ -1035,9 +1043,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         ModuleMDData modDef = mod;
         ModuleMDData modTol = mod;
         if (originTolerancePtMin > 0.f) {
-          modDef = loadModuleMDData(acc, modules, lowerModuleIndex, ptCut, 0.f, kDefaultOriginToleranceR);
-          modTol = loadModuleMDData(
-              acc, modules, lowerModuleIndex, originTolerancePtMin, originToleranceZ, originToleranceR);
+          setModuleMDCuts(acc, modDef, ptCut, 0.f, kDefaultOriginToleranceR);
+          setModuleMDCuts(acc, modTol, originTolerancePtMin, originToleranceZ, originToleranceR);
         }
 
         for (int lowerHitIndex : cms::alpakatools::uniform_elements_x(acc, nLowerHits)) {
