@@ -1,5 +1,5 @@
 # Phase-2 HLT: the LST initial step's mkFit chain on the device with Alpaka, menu labels kept. On with --procModifiers
-# trackingMkFitFit,trackingMkFitAlpaka, or as this --customise with trackingMkFitFit.
+# trackingMkFitAlpaka, or as this --customise (both on a menu with the mkFit final fit, the default since cms-sw#52751).
 import FWCore.ParameterSet.Config as cms
 from HeterogeneousCore.AlpakaCore.functions import makeSerialClone
 
@@ -332,12 +332,12 @@ def _swapBuild(process):
 
 def _deviceFit(process):
     """The device mkFit final fit on the building output, with the PixelCPEGeneric track-angle CPE."""
-    # the menus define the fit module either way; trackingMkFitFit makes hltInitialStepTracks convert its output
+    # the menus define the fit module either way; hltInitialStepTracks converts its output unless trackingCKFFit
     tracks = getattr(process, 'hltInitialStepTracks', None)
     if not hasattr(process, FIT) or tracks is None or not hasattr(tracks, 'src') or \
             tracks.src.getModuleLabel() != FIT:
-        raise RuntimeError('customizeHLTforMkFitAlpaka: hltInitialStepTracks does not convert %s (procModifier '
-                           'trackingMkFitFit needed)' % FIT)
+        raise RuntimeError('customizeHLTforMkFitAlpaka: hltInitialStepTracks does not convert %s (the mkFit '
+                           'final fit needed: no trackingCKFFit)' % FIT)
     menu = getattr(process, FIT)
     if menu.type_() != 'MkFitFitProducer':
         raise RuntimeError('customizeHLTforMkFitAlpaka: expected MkFitFitProducer as %s, found %s'
@@ -758,7 +758,7 @@ def _endToEnd(process):
 
 
 def customizeHLTforMkFitAlpaka(process):
-    """The mkFit chain of the LST initial step on the device (needs --procModifiers trackingMkFitFit)."""
+    """The mkFit chain of the LST initial step on the device (needs the mkFit final fit: not with trackingCKFFit)."""
     if hasattr(process, BUILD_DEVICE):  # applied already
         return process
     if not hasattr(process, BUILD):

@@ -1,6 +1,6 @@
 MkFitAlpaka: physics differences of the end-to-end device chain to the menu it replaces
 ==========================================================================================
-Reference: the HLT menu with --procModifiers trackingMkFitFit (host LST input, host seeds, LSTOutputConverter +
+Reference: the HLT menu with the mkFit final fit (default since cms-sw#52751; host LST input, host seeds, LSTOutputConverter +
 MkFitSeedConverter, MkFitCore building and final fit) and the device building / final fit of this package with host
 seeds. The end-to-end chain (customizeHLTforMkFitAlpaka, _endToEnd) makes the seeds on the device and adds the
 differences below.

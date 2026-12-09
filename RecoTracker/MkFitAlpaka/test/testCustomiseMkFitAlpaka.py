@@ -21,7 +21,7 @@ def runScenario(scenario):
     from Configuration.ProcessModifiers.alpakaValidationHLT_cff import alpakaValidationHLT
     from Configuration.ProcessModifiers.mtd_at_hlt_cff import mtd_at_hlt
     from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
-    from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
+    from Configuration.ProcessModifiers.trackingCKFFit_cff import trackingCKFFit
     import RecoTracker.MkFitAlpaka.customizeHLTforMkFitAlpaka as mkFitAlpaka
 
     # label -> module type after the customise; the menu modules it replaces must be gone
@@ -93,7 +93,7 @@ def runScenario(scenario):
         check(False, '%s: accepted' % what)
 
     def customisedWith(modify):
-        process = menuProcess(MENUS[0], trackingMkFitFit)
+        process = menuProcess(MENUS[0])
         modify(process)
         return mkFitAlpaka.customizeHLTforMkFitAlpaka(process)
 
@@ -129,18 +129,18 @@ def runScenario(scenario):
 
     if scenario.startswith('procModifier:'):
         menu = scenario.split(':')[1]
-        process = menuProcess(menu, trackingMkFitFit, trackingMkFitAlpaka)
+        process = menuProcess(menu, trackingMkFitAlpaka)
         checkDeviceChain(process, menu + ' with the procModifier')
         checkNoHostCopies(process, menu + ' with the procModifier')
     elif scenario == 'customise':
-        # --customise on a menu loaded with trackingMkFitFit only; a second application changes nothing
-        process = mkFitAlpaka.customizeHLTforMkFitAlpaka(menuProcess(MENUS[0], trackingMkFitFit))
+        # --customise on a menu loaded without procModifiers; a second application changes nothing
+        process = mkFitAlpaka.customizeHLTforMkFitAlpaka(menuProcess(MENUS[0]))
         checkDeviceChain(process, MENUS[0] + ' with --customise')
         dump = process.dumpPython()
         checkDeviceChain(mkFitAlpaka.customizeHLTforMkFitAlpaka(process), MENUS[0] + ' customised twice')
         check(process.dumpPython() == dump, MENUS[0] + ' customised twice: configuration unchanged')
     elif scenario == 'validation':
-        process = menuProcess(MENUS[0], trackingMkFitFit, trackingMkFitAlpaka, alpakaValidationHLT)
+        process = menuProcess(MENUS[0], trackingMkFitAlpaka, alpakaValidationHLT)
         checkDeviceChain(process, MENUS[0] + ' with alpakaValidationHLT')
         # SerialSync clones of the device chain (not of the OT index map): alpaka_serial_sync:: device modules
         serial = {label + mkFitAlpaka.SERIAL: ('alpaka_serial_sync::' + moduleType.removesuffix('@alpaka')
@@ -153,7 +153,8 @@ def runScenario(scenario):
         check(all(getattr(process, label).otClustersOnDemand.getModuleLabel() == mkFitAlpaka.OT_CLUSTERS
                   for label in converters), MENUS[0] + ' with alpakaValidationHLT: OT hits on demand in %s' % converters)
     elif scenario == 'alpakaAlone':
-        refused(lambda: menuProcess(MENUS[0], trackingMkFitAlpaka), 'trackingMkFitFit', 'trackingMkFitAlpaka alone')
+        refused(lambda: menuProcess(MENUS[0], trackingCKFFit, trackingMkFitAlpaka), 'trackingCKFFit',
+                'trackingMkFitAlpaka with trackingCKFFit')
     elif scenario == 'otherFitConfig':
         refused(lambda: customisedWith(lambda process: setattr(getattr(process, mkFitAlpaka.FIT), 'config',
                                                                cms.ESInputTag('', 'anotherIterationConfig'))),
@@ -206,7 +207,7 @@ def runScenario(scenario):
               'storeHitStates: device fit %s, hitStates %s' % (fit.storeHitStates.value(), conv.hitStates.value()))
     elif scenario == 'trajectoryWithDeviceSeeds':
         # mtd_at_hlt: the Trajectories need the TrajectorySeed collection, which the device seed hand-off does not make
-        refused(lambda: menuProcess(MENUS[0], trackingMkFitFit, trackingMkFitAlpaka, mtd_at_hlt), 'TrajectorySeed',
+        refused(lambda: menuProcess(MENUS[0], trackingMkFitAlpaka, mtd_at_hlt), 'TrajectorySeed',
                 'mtd_at_hlt with the device seed hand-off')
     elif scenario == 'trajectoryWithoutHitStates':
         refused(lambda: customisedWith(lambda process: setattr(process.hltInitialStepTracks, 'trajectoryInEvent',
@@ -235,7 +236,7 @@ def runScenario(scenario):
         except ImportError:
             print('ok   phase2MuonSeedsSelector: not in this release, nothing to check')
             return len(failures)
-        process = menuProcess(MENUS[0], trackingMkFitFit, trackingMkFitAlpaka, phase2MuonSeedsSelector)
+        process = menuProcess(MENUS[0], trackingMkFitAlpaka, phase2MuonSeedsSelector)
         checkDeviceChain(process, MENUS[0] + ' with phase2MuonSeedsSelector')
         muon = 'hltPhase2MuonIOTrackCandidatesMkFit'
         if muon in process.HLTPhase2L3MuonsIOSequence.moduleNames():
