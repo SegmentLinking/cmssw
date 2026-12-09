@@ -714,6 +714,51 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                  uint16_t clustSizeLower,
                                                                  uint16_t clustSizeUpper,
                                                                  const uint16_t clustSizeCut) {
+    // The tolerant selection can only add mini-doublets where the tolerance loosens the cuts more than the higher pT
+    // tightens them; elsewhere the selection without tolerance decides alone. In the barrel the tolerance only acts
+    // through a transverse tolerance different from the default. In the endcap it shortens the dPhiChange lever from
+    // |z| to |z| - originToleranceZ, while the dPhi window shrinks as 1/pT except for the luminous-region and
+    // transverse-offset terms. Bounding those terms by an equivalent lever (kDeltaZLum, plus the offset over the
+    // smallest slope, with |dz| < 1 cm) gives a sufficient condition for the tolerant selection to add nothing:
+    // originTolerancePtMin * (lever - originToleranceZ) >= ptCut * lever.
+    if (originTolerancePtMin > 0.f) {
+      bool tolCanAdd = true;
+      if (mod.subdet == Barrel) {
+        tolCanAdd = mod.miniPVoff != modDef.miniPVoff;
+      } else {
+        const float absZ = alpaka::math::abs(acc, zLower);
+        const float rt = mod.moduleLayerType == Pixel ? rtLower : rtUpper;
+        const float sinSlope = rt * k2Rinv1GeVf / ptCut;
+        if (sinSlope < kSinAlphaMax) {
+          const float lever = absZ - kDeltaZLum - modDef.miniPVoff * (absZ + 1.f) / sinSlope;
+          const float leverTol = lever - mod.originToleranceZ;
+          tolCanAdd = leverTol <= 0.f or originTolerancePtMin * leverTol < ptCut * lever;
+        }
+      }
+      if (!tolCanAdd)
+        return runMiniDoubletDefaultAlgo(acc,
+                                         modDef,
+                                         dz,
+                                         dPhi,
+                                         dPhiChange,
+                                         shiftedX,
+                                         shiftedY,
+                                         shiftedZ,
+                                         noShiftedDphi,
+                                         noShiftedDphiChange,
+                                         xLower,
+                                         yLower,
+                                         zLower,
+                                         rtLower,
+                                         xUpper,
+                                         yUpper,
+                                         zUpper,
+                                         rtUpper,
+                                         ptCut,
+                                         clustSizeLower,
+                                         clustSizeUpper,
+                                         clustSizeCut);
+    }
     if (!runMiniDoubletDefaultAlgo(acc,
                                    mod,
                                    dz,
