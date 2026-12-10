@@ -369,6 +369,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
     // MkSeederConfig fitBeamlineAtFirstHit: 1 the beam-line state stays on the first hit's plane, 0 it is carried onto
     // the last hit's plane (kBeamlineLandings)
     int beamlineAtFirstHit;
+    // MkSeederConfig fitJosephUpdate: 1 the Joseph-form covariance update in the seed fit and refit (fitSeeds)
+    int josephUpdate;
     // refit_out_pt (> 0: on), refit_out_chi2, refit_out_n: the post step's outlier removal (KernelRemoveOutliers)
     float outlierPtMin, outlierChi2;
     int outlierMaxHits;
