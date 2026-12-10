@@ -78,6 +78,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
     // the standard windows (dup_hpt_relax; 0: off)
     int highPtRelaxShared;
     float highPtRelaxMaxPt;  // dup_hpt_relax_ptmax (0: no limit)
+    float highPtMaxEta;      // dup_hpt_eta: the high-pT rules only below this larger |eta| of a pair (0: any)
     // the merge's OT hits (dup_merge_ot bits for this pass, 0: all; MkSeederConfig.h)
     int mergeOT;
     float mergeOTSigma2, mergeOTMaxScore, psCurvatureSigma, psCurvatureResolution;

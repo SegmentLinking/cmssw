@@ -1695,6 +1695,7 @@
     "dup_hpt_pt": 10.0,
     "dup_hpt_dphi0": 0.0003,
     "dup_hpt_dz": 0.02,
+    "dup_hpt_eta": 2.0,
     "dup_hpt_relax": 4,
     "dup_hpt_relax_ptmax": 50.0,
     "dup_hpt_shared": 2,
