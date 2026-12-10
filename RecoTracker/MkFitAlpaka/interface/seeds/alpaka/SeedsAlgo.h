@@ -17,6 +17,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
   // seed_post_cleaning + import_seeds + insertSeed: 'seeds' rows [0, nSeeds) hold the input (capacity = its rows);
   // writes the import results and the initial CombCandidate rows [0, nKept) (cands capacity >= seeds'; hotPool).
   // Last-hit positions from the device EventOfHits (HitSoA x/y/z columns and LayerSoA hitBase column, device memory).
+  // presorted: the input order is kept within each region (MkBuilder::import_seeds with seeds_sorted, after the seed
+  // cleaner), instead of the phi-eta binnor order.
   struct DeviceHitPositions {
     float const* x;
     float const* y;
@@ -32,7 +34,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                    ::mkfitdev::CandSlotsSoA::View slots,
                    ::mkfitdev::CandHotsSoA::View hots,
                    ::mkfitdev::HotPoolLayout const& hotPool,
-                   DeviceHitPositions const& hitPos);
+                   DeviceHitPositions const& hitPos,
+                   bool presorted = false);
 
   // export_best_comb_cands(remove_missing_hits = true): front candidate of every seed row s < *nSeedsDev (device) with
   // candidates, in seed order; brokenChains (optional, device) counts exported inconsistent HoT chains, must stay 0.

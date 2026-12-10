@@ -20,6 +20,8 @@ namespace mkfitdev {
     bool seedCleaning = true;         // runs the IterationConfig seed cleaner if one is set (none ported)
     bool removeDuplicates = true;     // runs the IterationConfig duplicate cleaner if one is set
     bool backwardFitInCMSSW = false;  // the device runs mkFit's backward fit + backward search
+    // host seeds with the IterationConfig given: its seed cleaner and seed-hit sorting run on the host before the upload
+    bool hostSeedPreparation = false;
   };
 
   // ES level. layers = the ES layer table (host view), for has_charge.

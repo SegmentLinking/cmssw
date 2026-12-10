@@ -30,7 +30,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                    ::mkfitdev::CandSlotsSoA::View slots,
                    ::mkfitdev::CandHotsSoA::View hots,
                    ::mkfitdev::HotPoolLayout const& hotPool,
-                   DeviceHitPositions const& hitPos) {
+                   DeviceHitPositions const& hitPos,
+                   bool presorted) {
     if (capacity <= 0)
       return;
     const int blocks = cms::alpakatools::divide_up_by(capacity, kThreads);
@@ -51,7 +52,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                         hitPos.x,
                         hitPos.y,
                         hitPos.z,
-                        hitPos.layerHitBase);
+                        hitPos.layerHitBase,
+                        presorted);
     alpaka::exec<Acc1D>(queue, wd1, KernelSeedScan{}, seeds, binCount.data(), binStart.data(), seedCands, hotPool);
     alpaka::exec<Acc1D>(queue,
                         wd,

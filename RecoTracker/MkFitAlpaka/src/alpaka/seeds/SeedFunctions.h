@@ -133,6 +133,13 @@ namespace mkfitdev::seeds {
     return region * kSeedBinsPerRegion + int(key >> kSeedPhiMBits) * 16 + int((key & 1023u) >> 6);
   }
 
+  // Key of input row i of n for an import that keeps the input order (MkBuilder::import_seeds with seeds_sorted): the
+  // count bin (row * kSeedBinsPerRegion / n) and the key grow with the row, rows of one bin are ranked by row.
+  ALPAKA_FN_HOST_ACC inline uint32_t seedPresortedKey(int32_t i, int32_t n) {
+    const uint32_t bin = uint32_t((int64_t(i) * kSeedBinsPerRegion) / (n > 0 ? n : 1));
+    return ((bin / 16u) << kSeedPhiMBits) | ((bin % 16u) << 6);
+  }
+
 }  // namespace mkfitdev::seeds
 
 #endif

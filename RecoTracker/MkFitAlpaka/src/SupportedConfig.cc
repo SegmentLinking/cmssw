@@ -109,7 +109,6 @@ namespace mkfitdev {
       violations.require(cfg.params.useHitSelectionV2 && cfg.backward_params.useHitSelectionV2,
                          "useHitSelectionV2 must be true (not read by v2p2)");
       // iteration flags and runtime mkfit::Config values the device code fixes
-      violations.require(!cfg.requires_seed_hit_sorting, "requires_seed_hit_sorting must be false");
       violations.require(!cfg.backward_drop_seed_hits, "backward_drop_seed_hits must be false");
       violations.require(!cfg.params.recheckOverlap && !cfg.backward_params.recheckOverlap,
                          "recheckOverlap must be false (not read by v2p2)");
@@ -150,9 +149,15 @@ namespace mkfitdev {
                        "buildingRoutine must be v2p2 (cloneEngine, bestHit and standard are not ported)");
     violations.require(!moduleCfg.backwardFitInCMSSW,
                        "backwardFitInCMSSW must be false (the device runs mkFit's backward fit)");
-    // MkFitCore runs the seed cleaner only if seedCleaning && itconf.m_seed_cleaner; none is ported
-    violations.require(!(moduleCfg.seedCleaning && cfg.seed_cleaner != SeedCleaner::None),
-                       "seedCleaning with a seed cleaner in the IterationConfig: no seed cleaner is ported");
+    // MkFitCore runs the seed cleaner only if seedCleaning && itconf.m_seed_cleaner; none is ported to the device: it runs
+    // on the host for host seeds (iterationConfig given), as does the seed-hit sorting
+    violations.require(
+        !(moduleCfg.seedCleaning && cfg.seed_cleaner != SeedCleaner::None) || moduleCfg.hostSeedPreparation,
+        "seedCleaning with a seed cleaner in the IterationConfig: no seed cleaner is ported (host seeds: "
+        "set iterationConfig to clean them on the host)");
+    violations.require(!cfg.requires_seed_hit_sorting || moduleCfg.hostSeedPreparation,
+                       "requires_seed_hit_sorting must be false (host seeds: set iterationConfig to sort them on the "
+                       "host)");
     // MkFitCore runs the duplicate cleaner only if removeDuplicates && itconf.m_duplicate_cleaner; the device cleaner
     // runs whenever removeDuplicates is set
     violations.require(!moduleCfg.removeDuplicates || isPortedDuplicateCleaner(cfg),
