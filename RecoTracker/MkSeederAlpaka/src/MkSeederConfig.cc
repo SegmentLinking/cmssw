@@ -261,6 +261,7 @@ namespace mkseeder {
         read(jf, "prior_scale", c.fitPriorScale);
         read(jf, "bl_err_rescale", c.fitBeamlineErrorRescale);
         read(jf, "bl_first", c.fitBeamlineAtFirstHit);
+        read(jf, "joseph", c.fitJosephUpdate);
         // the fit of the working point: mode 1 (the Kalman fit over the hits), the position not taken from the
         // first hit, no beam-line state test
         requireSupported<int>(jf, "mode", [](int v) { return v == 1; });

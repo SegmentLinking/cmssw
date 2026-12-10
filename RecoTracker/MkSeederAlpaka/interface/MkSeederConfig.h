@@ -290,6 +290,10 @@ namespace mkseeder {
     // carried onto the last hit's plane in the field at the first hit and the perigee is taken back from there in the
     // field at the last hit: a round trip in two field values that shifts dxy by about (dB/B) q r_last^2 / (2 R)
     int fitBeamlineAtFirstHit = 1;
+    // fit.joseph: 1 (default) the Kalman updates of the seed fit and refit (fitSeeds) keep the covariance in Joseph form,
+    // (I - KH) C (I - KH)^T + K V K^T (MkFitAlpaka's final-fit update); 0 the standard form C - KHC, whose float
+    // cancellation against the wide prior leaves a negative angle variance after two hits at TeV momenta (a failed fit)
+    int fitJosephUpdate = 1;
     // the outlier removal after the post step's refit (off at refit_out_pt 0): a kept seed with >= 5 hits, a forward
     // pT >= refit_out_pt (GeV) and a chi2 > refit_out_chi2 loses its hit with the largest chi2 contribution (the chi2
     // without the hit subtracted from the seed's) when that exceeds refit_out_chi2 (a pixel hit only with >= 4 pixel

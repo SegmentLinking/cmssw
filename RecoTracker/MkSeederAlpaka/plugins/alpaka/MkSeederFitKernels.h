@@ -111,7 +111,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::fit {
   }
 
   // the propagation onto the hits h[n] and the update with them (final_fit::propagate_update, one step: the charge
-  // flipped where 1/pt turns negative); only the lanes with on[n] change
+  // flipped where 1/pt turns negative); only the lanes with on[n] change. joseph: the covariance update in Joseph form
+  // (final_fit update_joseph) without the final fit's other choices (PropagationFlags::final_fit)
   template <idx_t N>
   MKSEEDER_FIT_FLATTEN ALPAKA_FN_HOST_ACC inline void propagateAndUpdate(const FitInputs &F,
                                                                          const PropagationFlags &pf,
@@ -119,7 +120,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::fit {
                                                                          const uint32_t *h,
                                                                          const bool *on,
                                                                          Lanes<N> &s,
-                                                                         mkf::MPlexQF<N> &chi2) {
+                                                                         mkf::MPlexQF<N> &chi2,
+                                                                         bool joseph = false) {
     mkf::MPlexHV<N> pnt, nrm, dir, msPar;
     mkf::MPlexHS<N> msErr;
     modulePlanes<N>(F, ly, h, pnt, nrm, dir);
@@ -134,8 +136,37 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::fit {
     Lanes<N> out;
     out.chg = s.chg;
     mkf::MPlexQI<N> fail;
-    mkf::final_fit::propagate_update<N, mkf::NoCpe, false>(
-        s.err, s.par, out.chg, msErr, msPar, nrm, dir, pnt, out.err, out.par, fail, chi2, N, pf, 1);
+    if (joseph) {
+      // final_fit::propagate_update without sub-steps, its update_on_plane with the Joseph form
+      mkf::MPlexLS<N> propErr;
+      mkf::MPlexLV<N> propPar;
+      mkf::propagateHelixToPlaneMPlex<N>(s.err, s.par, out.chg, pnt, nrm, propErr, propPar, fail, N, pf);
+      mkf::kalmanOperationPlaneLocal<N>(mkf::KFO_Calculate_Chi2 | mkf::KFO_Update_Params | mkf::KFO_Local_Cov,
+                                        propErr,
+                                        propPar,
+                                        out.chg,
+                                        msErr,
+                                        msPar,
+                                        nrm,
+                                        dir,
+                                        pnt,
+                                        out.err,
+                                        out.par,
+                                        chi2,
+                                        N,
+                                        mkf::NoCpe{},
+                                        pf.use_param_b_field,
+                                        pf.startField(),
+                                        nullptr,
+                                        true);
+      for (int n = 0; n < N; ++n)
+        if (out.par.At(n, 3, 0) < 0) {
+          out.chg.At(n, 0, 0) = -out.chg.At(n, 0, 0);
+          out.par.At(n, 3, 0) = -out.par.At(n, 3, 0);
+        }
+    } else
+      mkf::final_fit::propagate_update<N, mkf::NoCpe, false>(
+          s.err, s.par, out.chg, msErr, msPar, nrm, dir, pnt, out.err, out.par, fail, chi2, N, pf, 1);
     for (int n = 0; n < N; ++n)
       if (on[n])
         s.copySlot(n, out);
@@ -243,7 +274,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::fit {
         ly[l] = lay[ll][kk], h[l] = dh[ll][kk];
       }
       mkf::MPlexQF<N> c2;
-      propagateAndUpdate<N>(F, pf, ly, h, on, s, c2);
+      propagateAndUpdate<N>(F, pf, ly, h, on, s, c2, P.josephUpdate != 0);
       for (int l = 0; l < N; ++l) {
         if (!on[l])
           continue;

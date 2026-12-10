@@ -996,6 +996,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         C.priorSigma[a] = seederConfig.fitPriorSigma[a];
       C.priorScale = seederConfig.fitPriorScale, C.beamlineErrorRescale = seederConfig.fitBeamlineErrorRescale;
       C.beamlineAtFirstHit = seederConfig.fitBeamlineAtFirstHit;
+      C.josephUpdate = seederConfig.fitJosephUpdate;
       C.outlierPtMin = seederConfig.refitOutlierPtMin, C.outlierChi2 = seederConfig.refitOutlierChi2;
       C.outlierMaxHits = seederConfig.refitOutlierMaxHits;
       // the module planes and the material (with mkfit::Config's field constants) of MkFitAlpaka's ES product: its
