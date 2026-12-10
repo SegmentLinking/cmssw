@@ -2,6 +2,9 @@
 # trackingMkFitFit,trackingMkFitAlpaka, or as this --customise with trackingMkFitFit.
 # Pixel seeds other than the pixel-track CA's take the same device path when the process schedules a producer of
 # their generic device rows, hltInitialStepPixelSeedsDevice (_endToEndFromSeedRows).
+# Without scheduled readers of the host hit wrappers, the device EventOfHits' pixel rows are in pixel rechit SoA order
+# (pixelRowsFromSoA: no legacy pixel input on the device path); hltMkFitSiPixelHits is then the host map of those rows
+# to the legacy pixel rechits (MkFitAlpakaPixelClusterIndexToHit, unscheduled: run for its host readers only).
 import FWCore.ParameterSet.Config as cms
 from HeterogeneousCore.AlpakaCore.functions import makeSerialClone
 
@@ -243,7 +246,7 @@ def _swapBuild(process):
     skip = menuBuild.clustersToSkip
     setattr(process, BUILD_DEVICE, cms.EDProducer('MkFitAlpakaBuildProducer@alpaka',
                                                   seeds=cms.InputTag(menuBuild.seeds.value()),
-                                                  pixelHits=cms.InputTag(menuBuild.pixelHits.value()),
+                                                  nPixelHits=cms.InputTag(EOH, 'nPixel'),
                                                   eventOfHits=cms.InputTag(EOH),
                                                   esData=cms.ESInputTag('', ES_LABEL),
                                                   removeDuplicates=cms.bool(menuBuild.removeDuplicates.value()),
@@ -289,7 +292,7 @@ def _deviceFit(process):
     if not hasattr(clusterModule, 'src'):
         raise RuntimeError('customizeHLTforMkFitAlpaka: %s is not made from a pixel cluster SoA' % clusters.value())
     dev = cms.EDProducer('MkFitAlpakaFitDeviceProducer@alpaka', tracks=cms.InputTag(BUILD_DEVICE),
-                         eventOfHits=cms.InputTag(EOH), pixelHits=cms.InputTag(menu.mkFitPixelHits.getModuleLabel()),
+                         eventOfHits=cms.InputTag(EOH), nPixelHits=cms.InputTag(EOH, 'nPixel'),
                          esData=cms.ESInputTag('', ES_LABEL), candCutSel=menu.candCutSel,
                          candMinPtCut=menu.candMinPtCut, candMinNHitsCut=menu.candMinNHitsCut,
                          candMinPtRelaxedCut=menu.candMinPtRelaxedCut,
@@ -305,7 +308,9 @@ def _deviceFit(process):
 def _deviceHits(process):
     """Device hit input: the EventOfHits builds its hits from the pixel rechit SoA and the device OT rechits (made from
     the OT clusters); the RecoTracker/MkFit OT hit converter is replaced by an index-only map of the legacy OT rechits
-    under the same label (the pixel map comes from the EventOfHits, _pixelIndexFromEventOfHits)."""
+    under the same label. Without scheduled readers of the host hit wrappers, the pixel rows are in pixel rechit SoA order
+    (pixelRowsFromSoA: no legacy pixel input on the device path; the pixel map comes from a host module,
+    _pixelIndexFromEventOfHits) and the device readers of the rows' pixel clusters take them from the same SoA."""
     eoh = getattr(process, EOH)
     pix, ot = getattr(process, PIX_HITS), getattr(process, OT_HITS)
     if pix.type_() != 'MkFitSiPixelHitConverter' or ot.type_() != 'MkFitPhase2HitConverter':
@@ -338,6 +343,12 @@ def _deviceHits(process):
     if bad:
         raise RuntimeError('customizeHLTforMkFitAlpaka: modules that need the host MkFitHitWrapper read %s/%s: %s'
                            % (PIX_HITS, OT_HITS, bad))
+    eoh.pixelRowsFromSoA = cms.bool(True)
+    # the device fit's CPE, the build module's seed fit CPE and other device readers of the EventOfHits with a 'pixelSoA'
+    # parameter (e.g. the mkFit seeder) read the rows' clusters from the SoA
+    for label in [FIT_DEVICE] + sorted(set(c.split('.')[0] for c in _consumers(process, EOH, skip=(EOH,)))):
+        if hasattr(getattr(process, label), 'pixelSoA') or label in (FIT_DEVICE, BUILD_DEVICE):
+            getattr(process, label).pixelSoA = eoh.pixelSoA
 
 
 def _outputConversion(process, pixelCPE):
@@ -372,13 +383,35 @@ def _outputConversion(process, pixelCPE):
 
 
 def _pixelIndexFromEventOfHits(process):
-    """The pixel MkFitClusterIndexToHit comes from the EventOfHits (filled in its pass over the legacy pixel rechits);
-    the menu pixel hit converter leaves the menu."""
+    """The pixel MkFitClusterIndexToHit of the EventOfHits' pixel rows. Rows in pixel rechit SoA order: from
+    MkFitAlpakaPixelClusterIndexToHit under the converter's label, unscheduled (only its host readers wait for the legacy
+    rechits). Legacy row order: from the EventOfHits (filled in its pass over the legacy pixel rechits), the menu pixel
+    hit converter leaves the menu."""
     eoh = getattr(process, EOH)
     pix = getattr(process, PIX_HITS)
     if eoh.pixelRecHits.getModuleLabel() != pix.hits.getModuleLabel():
         raise RuntimeError('customizeHLTforMkFitAlpaka: %s reads %s, %s reads %s'
                            % (EOH, eoh.pixelRecHits.getModuleLabel(), PIX_HITS, pix.hits.getModuleLabel()))
+    if getattr(eoh, 'pixelRowsFromSoA', cms.bool(False)).value():
+        _removeFromDirectSequences(process, pix)
+        for task in process.tasks_().values():
+            task.remove(pix)
+        setattr(process, PIX_HITS, cms.EDProducer('MkFitAlpakaPixelClusterIndexToHit', pixelSoA=eoh.pixelSoA,
+                                                  pixelRecHits=pix.hits))
+        process.hltMkFitAlpakaTask.add(getattr(process, PIX_HITS))
+
+        # readers of the EventOfHits' own map (e.g. the mkFit seeder's host conversions) read this one
+        def visit(pset, name, index, tagLabel, where):
+            tag = getattr(pset, name) if index is None else getattr(pset, name)[index]
+            if tagLabel != EOH or not isinstance(tag, cms.InputTag) or tag.getProductInstanceLabel() != 'pixelIndexToHit':
+                return
+            if index is None:
+                setattr(pset, name, cms.InputTag(PIX_HITS))
+            else:
+                getattr(pset, name)[index] = cms.InputTag(PIX_HITS)
+        for reader, module in _modules(process):
+            _visitTags(module, reader + '.', visit)
+        return
     eoh.producePixelIndexToHit = cms.bool(True)
     _retag(process, PIX_HITS, cms.InputTag(EOH, 'pixelIndexToHit'), skip=(PIX_HITS,))
     left = _consumers(process, PIX_HITS, skip=(PIX_HITS,))
@@ -678,6 +711,9 @@ def _seedHandoff(process):
                              maxITHitsToDropOTHitsPurePLS=lstSeeds.maxITHitsToDropOTHitsPurePLS,
                              SeedCreatorPSet=lstSeeds.SeedCreatorPSet.clone())
     setattr(process, MKFIT_SEEDS, handoff)
+    if getattr(getattr(process, EOH), 'pixelRowsFromSoA', cms.bool(False)).value():
+        # the host requests' pixel hits are matched through the map of the SoA-order rows to the legacy rechits
+        handoff.pixelHits = cms.InputTag(PIX_HITS)
     for name, value in _creatorSettings(process, lstSeeds.SeedCreatorPSet, LST_SEEDS).items():
         setattr(build, name, value)
     # the creator refits the pixel hits with the track angles (its TTRHBuilder): the device seed fit with the device

@@ -24,14 +24,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::hits {
         const bool pixel = i < in.nPixel;
         float lx = 0.f, ly = 0.f, exx = 0.f, exy = 0.f, eyy = 0.f;
         int32_t mod = -1;
+        uint32_t sizes = 0;  // pixel: sizeX | sizeY << 16; strip: cluster size
         if (pixel) {
-          const uint32_t soaRow = in.srcRow[i];
+          // legacy row order: the SoA row and the spans from the host rows; SoA row order (srcRow == nullptr): row i
+          // and the spans from the SoA cluster sizes
+          const uint32_t soaRow = in.srcRow ? in.srcRow[i] : i;
+          if (in.srcRow)
+            sizes = in.spans[i];
           if (soaRow != ::mkfitdev::kNoHit) {
             mod = in.detectorIndex[soaRow];
             lx = in.xLocal[soaRow];
             ly = in.yLocal[soaRow];
             exx = in.xerrLocal[soaRow];
             eyy = in.yerrLocal[soaRow];
+            if (!in.srcRow)
+              sizes = uint32_t(::mkfitdev::pixelSpanFromSoA(in.clusterSizeX[soaRow])) |
+                      (uint32_t(::mkfitdev::pixelSpanFromSoA(in.clusterSizeY[soaRow])) << ::mkfitdev::kSpanYShift);
           }
         } else {  // device OT rechit SoA (exy = 0 in Phase2StripCPE)
           const uint32_t otRow = i - in.nPixel;
@@ -40,6 +48,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::hits {
           ly = in.otLy[otRow];
           exx = in.otExx[otRow];
           eyy = in.otEyy[otRow];
+          sizes = uint32_t(in.otSize[otRow]);
         }
         auto row = hits[i];
         if (mod < 0) {  // cluster index without a hit: default mkfit::Hit, layer -1
@@ -69,8 +78,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::hits {
         row.e20() = err[3];
         row.e21() = err[4];
         row.e22() = err[5];
-        // pixel: sizeX | sizeY << 16; strip: cluster size
-        const uint32_t sizes = pixel ? in.spans[i] : uint32_t(in.otSize[i - in.nPixel]);
         row.packed() = pixel ? ::mkfitdev::packPixel(moduleInfo.detIdInLayer,
                                                      int(sizes & ::mkfitdev::kSpanXMask),
                                                      int(sizes >> ::mkfitdev::kSpanYShift))

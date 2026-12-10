@@ -2,7 +2,8 @@
 #define RecoTracker_MkFitAlpaka_interface_hits_DeviceHitRawSoA_h
 
 // Device hit input (module-internal scratch): per pixel HitSoA row (legacy cluster key), the pixel rechit SoA row
-// (kNoHit: no hit) and the legacy cluster sizes.
+// (kNoHit: no hit) and the legacy cluster sizes. The legacy pixel row order only: with pixelRowsFromSoA the pixel rows
+// are the pixel rechit SoA rows and need no host rows.
 #include <cstdint>
 
 #include "DataFormats/Portable/interface/PortableHostCollection.h"

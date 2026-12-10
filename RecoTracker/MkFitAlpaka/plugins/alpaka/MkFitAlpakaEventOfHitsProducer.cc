@@ -1,5 +1,14 @@
 // Builds the device mkFit EventOfHits (HitSoA as the RecoTracker/MkFit hit converters, LayerOfHits binning) from the
 // rechit SoAs; an event beyond the device build limits gets an empty product (nLayers == 0) and the building skips it.
+// The pixel rows:
+// - pixelRowsFromSoA = true: in pixel rechit SoA order (row i = SoA row i), read from the device SoA (the cluster spans
+//   from its clusterSizeX/Y); no host pass and no legacy pixel input, so the EventOfHits (and its readers) do not wait
+//   for the legacy pixel clusters / rechits. The host map of the rows to the legacy rechits is
+//   MkFitAlpakaPixelClusterIndexToHit's.
+// - false (the hit order of the RecoTracker/MkFit pixel hit converter, for menus that keep the host converters): in
+//   legacy cluster key order, from one host pass over the legacy pixel rechits and clusters (row permutation moduleStart
+//   + originalId and the legacy sizes; the legacy cluster order inside a module is not the SoA order).
+// Instance "nPixel": the number of pixel rows (the strip row base of the HitSoA), on the host.
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -90,20 +99,30 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           mkFitGeomToken_{esConsumes()},
           productToken_{produces()},
           queueToken_{produces("queue")},
+          nPixelToken_{produces("nPixel")},
           usePixelQualityDB_{iConfig.getParameter<bool>("usePixelQualityDB")},
+          rowsFromSoA_{iConfig.getParameter<bool>("pixelRowsFromSoA")},
           produceIndexToHit_{iConfig.getParameter<bool>("producePixelIndexToHit")},
           produceSrcRows_{iConfig.getParameter<bool>("producePixelSrcRows")} {
+      if (rowsFromSoA_ && produceIndexToHit_)
+        throw cms::Exception("Configuration")
+            << "MkFitAlpakaEventOfHitsProducer: producePixelIndexToHit needs the legacy row order; with "
+               "pixelRowsFromSoA the map comes from MkFitAlpakaPixelClusterIndexToHit";
       if (produceIndexToHit_)
         indexToHitToken_ = produces("pixelIndexToHit");
       if (produceSrcRows_)
         srcRowsToken_ = produces("pixelSrcRows");
-      pixelSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelSoA"));
-      pixelRecHitsToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelRecHits"));
+      if (rowsFromSoA_) {
+        pixelSoADeviceToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelSoA"));
+      } else {
+        pixelSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelSoA"));
+        pixelRecHitsToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelRecHits"));
+        pixelClustersToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClusters"));
+      }
       // OT rows from the device OT rechit SoA (no legacy OT rechits read)
       otSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("otSoA"));
       if (auto const& otSoAQueueTag = iConfig.getParameter<edm::InputTag>("otSoAQueue"); !otSoAQueueTag.label().empty())
         otSoAQueueToken_ = consumes(otSoAQueueTag);
-      pixelClustersToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClusters"));
       // consumed for scheduling only: the EventOfHits is made once the building's seeds exist; nothing reads the seeds
       if (auto const& seedsTag = iConfig.getParameter<edm::InputTag>("seeds"); !seedsTag.label().empty())
         seedsToken_ = consumes(seedsTag);
@@ -122,15 +141,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment("Use SiPixelQuality DB information (as MkFitEventOfHitsProducer)");
       desc.add("esData", edm::ESInputTag{"", ""})
           ->setComment("MkFitAlpakaESProducer ComponentName (the static layer table, q axes)");
-      desc.add("pixelSoA", edm::InputTag{"hltPhase2SiPixelRecHitsSoA"})->setComment("pixel rechit SoA (host)");
+      desc.add("pixelRowsFromSoA", false)
+          ->setComment(
+              "the pixel rows in pixel rechit SoA order, from the device SoA alone (no legacy pixel input); false = "
+              "in legacy cluster key order (the RecoTracker/MkFit pixel hit converter's), with a host pass over "
+              "pixelRecHits / pixelClusters");
+      desc.add("pixelSoA", edm::InputTag{"hltPhase2SiPixelRecHitsSoA"})
+          ->setComment("pixel rechit SoA (pixelRowsFromSoA: the device collection; else its host copy)");
       desc.add("pixelRecHits", edm::InputTag{"hltSiPixelRecHits"})
-          ->setComment("legacy pixel rechits (cluster key -> SoA row, legacy cluster sizes)");
+          ->setComment(
+              "legacy pixel rechits (cluster key -> SoA row, legacy cluster sizes); unused with pixelRowsFromSoA");
       desc.add("otSoA", edm::InputTag{"hltMkFitAlpakaOTRecHits"})
           ->setComment("device OT rechit SoA (MkFitAlpakaOTRecHitsProducer): the OT rows of the hits");
       desc.add("otSoAQueue", edm::InputTag{""})
           ->setComment("the OT SoA's allocation queue (instance 'queue'), set when the SoA is deleted early");
       desc.add("pixelClusters", edm::InputTag{"hltSiPixelClusters"})
-          ->setComment("legacy pixel clusters of the rechits (indexed by key, as convertHits)");
+          ->setComment(
+              "legacy pixel clusters of the rechits (indexed by key, as convertHits); unused with pixelRowsFromSoA");
       desc.add("otClusters", edm::InputTag{"hltSiPhase2Clusters"})->setComment("OT clusters of the rechits");
       desc.add("seeds", edm::InputTag{""})
           ->setComment(
@@ -144,8 +171,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "same pass over the legacy rechits as convertHits");
       desc.add("producePixelSrcRows", false)
           ->setComment(
-              "also put the pixel cluster key -> pixel rechit SoA row map ('pixelSrcRows', host vector; empty when a "
-              "row was found by position), read by the device LST input");
+              "also put the pixel row -> pixel rechit SoA row map ('pixelSrcRows', host vector; empty when a row was "
+              "found by position; the identity with pixelRowsFromSoA), read by the device LST input");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -183,8 +210,18 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       // raw host rows of the pixel hits (the OT rows come from the device OT rechit SoA)
       uint32_t nPix = 0, nStr = 0;
       std::optional<::mkfitdev::DeviceHitRawHostCollection> raw;
-      const ::mkfitdev::DeviceHitRawHostCollection* rawRef = nullptr;  // raw or the pooled scratch
-      {
+      const ::mkfitdev::DeviceHitRawHostCollection* rawRef = nullptr;  // raw or the pooled scratch (legacy order)
+      if (rowsFromSoA_) {
+        // the pixel rows are the SoA rows: no host rows
+        nPix = iEvent.get(pixelSoADeviceToken_).nHits();
+        nStr = iEvent.get(otClustersToken_).dataSize();
+        if (produceSrcRows_) {
+          std::vector<uint32_t> rows(nPix);
+          for (uint32_t i = 0; i < nPix; ++i)
+            rows[i] = i;
+          iEvent.emplace(srcRowsToken_, std::move(rows));
+        }
+      } else {
         const auto& pixRH = iEvent.get(pixelRecHitsToken_);
         nPix = wrapperRows(pixRH);
         // one rechit per OT cluster in cluster-key order (Phase2TrackerRecHits): converter rows = OT clusters
@@ -227,6 +264,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         }
         rawRef = rawP;
       }
+      iEvent.emplace(nPixelToken_, nPix);
       const auto axes = layerAxisInputsES(iSetup.getData(esHostToken_));
       // the EventOfHits event product (one PortableCollection over the four blocks)
       const uint32_t nHits = nPix + nStr, nLayers = axes.size(), nBins = ::mkfitdev::totalBins(axes);
@@ -236,7 +274,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       // block sizes: hits, layers, binnedHits, bins
       const ::mkfitdev::EventOfHitsSizes sizes{{int32_t(nHits), int32_t(nLayers), int32_t(nHits), int32_t(nBins)}};
       mkfitdev::EventOfHitsDeviceCollection product = makeProduct(scratchSet, iEvent.queue(), sizes);
-      fillFromDeviceInputs(iEvent, iSetup, product, *rawRef, nPix, nStr, axes);
+      if (rowsFromSoA_)
+        fillFromDeviceSoA(iEvent, iSetup, product, nPix, nStr, axes);
+      else
+        fillFromDeviceInputs(iEvent, iSetup, product, *rawRef, nPix, nStr, axes);
       if (!otSoAQueueToken_.isUninitialized())
         mkfitdev::orderReleaseAfterReads(iEvent.queue(), iEvent.get(otSoAQueueToken_));
       // the EventOfHits is deleted early: its last reader orders this queue after its reads
@@ -418,6 +459,37 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       }
     }
 
+    // pixelRowsFromSoA: the pixel rows straight from the pixel rechit SoA columns (device memory on every backend)
+    void fillFromDeviceSoA(device::Event& iEvent,
+                           device::EventSetup const& iSetup,
+                           mkfitdev::EventOfHitsDeviceCollection& product,
+                           uint32_t nPix,
+                           uint32_t nStr,
+                           std::vector<::mkfitdev::LayerAxisInput> const& axes) const {
+      auto& queue = iEvent.queue();
+      const auto hitsView = iEvent.get(pixelSoADeviceToken_).const_view().trackingHits();
+      const auto hitColumns = hitsView.metadata();  // refers to hitsView: keep the view alive
+      mkfitdev::hits::DeviceHitInputs in{};
+      in.nPixel = nPix;
+      in.nStrip = nStr;
+      in.xLocal = hitColumns.addressOf_xLocal();
+      in.yLocal = hitColumns.addressOf_yLocal();
+      in.xerrLocal = hitColumns.addressOf_xerrLocal();
+      in.yerrLocal = hitColumns.addressOf_yerrLocal();
+      in.detectorIndex = hitColumns.addressOf_detectorIndex();
+      in.clusterSizeX = hitColumns.addressOf_clusterSizeX();
+      in.clusterSizeY = hitColumns.addressOf_clusterSizeY();
+      in.modules = iSetup.getData(moduleTableToken_).data();
+      in.srcRow = nullptr;  // pixel row i = SoA row i
+      in.spans = nullptr;
+      setOT(iEvent, in);
+      if constexpr (mkfitdev::kCpuBackend)
+        ::mkfitdev::fillLayers(axes, nPix, product.view().layers());
+      else
+        copyLayers(queue, product, nPix, axes);
+      mkfitdev::hits::runFillHitsFromDeviceInputs(queue, in, product.view().hits());
+    }
+
     // layers block: filled on the host, copied alone
     static void copyLayers(Queue& queue,
                            mkfitdev::EventOfHitsDeviceCollection& product,
@@ -483,6 +555,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
     // event data
     edm::EDGetTokenT<::reco::TrackingRecHitHost> pixelSoAToken_;
+    device::EDGetToken<reco::TrackingRecHitsSoACollection> pixelSoADeviceToken_;  // pixelRowsFromSoA
     edm::EDGetTokenT<SiPixelRecHitCollection> pixelRecHitsToken_;
     device::EDGetToken<mkfitdev::OTRecHitDeviceCollection> otSoAToken_;
     edm::EDGetTokenT<unsigned long long> otSoAQueueToken_;
@@ -498,9 +571,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     // products
     const device::EDPutToken<mkfitdev::EventOfHitsDeviceCollection> productToken_;
     const edm::EDPutTokenT<unsigned long long> queueToken_;
+    const edm::EDPutTokenT<unsigned int> nPixelToken_;
     edm::EDPutTokenT<MkFitClusterIndexToHit> indexToHitToken_;
     // configuration
     const bool usePixelQualityDB_;
+    const bool rowsFromSoA_;
     const bool produceIndexToHit_;
     const bool produceSrcRows_;
     edm::EDPutTokenT<std::vector<uint32_t>> srcRowsToken_;

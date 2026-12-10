@@ -75,6 +75,13 @@ namespace mkfitdev {
     const int rowsRaw = rows - 1 < 31 ? rows - 1 : 31, colsRaw = cols - 1 < 31 ? cols - 1 : 31;
     return hitpack::pack(shortId, 255u, static_cast<uint32_t>(rowsRaw), static_cast<uint32_t>(colsRaw));
   }
+  // Legacy SiPixelCluster sizeX()/sizeY() from the pixel rechit SoA clusterSizeX/Y (pixelCPEforDevice.h position():
+  // 8 * (max - min + 1) - unbalance, unbalance = int(8 |q_first - q_last| / (q_first + q_last)) in [0, 7] since both
+  // edge charges are > 0; negated at the module edges; capped at maxSizeCluster): ceil(|size| / 8).
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE int pixelSpanFromSoA(int16_t soaSize) {
+    const int s = soaSize < 0 ? -int(soaSize) : int(soaSize);
+    return (s + 7) / 8;
+  }
   // Hit::setupAsStrip(shortId, 255, rows): set_charge_pcm(255) = 0 (255 < kMinChargePerCM), span_cols stays 0
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE uint32_t packStrip(uint32_t shortId, int rows) {
     const int rowsRaw = rows - 1 < 31 ? rows - 1 : 31;

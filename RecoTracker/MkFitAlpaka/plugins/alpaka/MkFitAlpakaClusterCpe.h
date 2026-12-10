@@ -3,7 +3,8 @@
 
 // The cluster quantities of the device PixelCPEGeneric (ClusterCpe) per mkFit pixel row, for the device fits that refit
 // pixel hits with the track angles: the final fit (MkFitAlpakaFitDeviceProducer) and the LST seed fit of the build module
-// (MkFitAlpakaBuildProducer, deviceSeeds).
+// (MkFitAlpakaBuildProducer, deviceSeeds). The mkFit pixel row is the legacy cluster key (convertHits), or, with the
+// EventOfHits' pixelRowsFromSoA, the pixel rechit SoA row of the cluster (moduleStart[module] + originalId).
 
 #include <cstdint>
 #include <optional>
@@ -56,27 +57,45 @@ namespace mkfitdev::cpe {
     return it->second;
   }
 
-  // clusterCpe() per mkFit pixel row (= legacy cluster key, as convertHits) with need[row] != 0 (every row when need is
-  // empty); needed rows without a cluster (no hit) get module -1, the other rows are untouched
+  // clusterCpe() per mkFit pixel row (= legacy cluster key, as convertHits; with moduleStart, host memory: the pixel
+  // rechit SoA row moduleStart[module] + originalId) with need[row] != 0 (every row when need is empty); needed rows
+  // without a cluster (no hit) get module -1, the other rows are untouched
   inline void fillClusterCpe(edmNew::DetSetVector<SiPixelCluster> const& dsv,
                              CpeTablesHost const& tables,
                              uint32_t nPix,
                              ClusterCpe* out,
-                             std::vector<uint8_t> const& need = {}) {
+                             std::vector<uint8_t> const& need = {},
+                             const uint32_t* moduleStart = nullptr) {
     const bool all = need.empty();
     auto const& data = dsv.data();
     const SiPixelCluster* base = data.data();
+    if (moduleStart) {  // SoA rows: a row without a cluster has no CPE
+      for (uint32_t i = 0; i < nPix; ++i)
+        if (all || need[i]) {
+          out[i] = ClusterCpe{};
+          out[i].module = -1;
+        }
+    }
     for (auto const& ds : dsv) {
       int mod = -2;  // looked up on the first filled cluster of the module
       for (auto const& cl : ds) {
-        const uint32_t key = &cl - base;
-        if (key >= nPix || !(all || need[key]))
+        uint32_t row = &cl - base;
+        if (moduleStart) {
+          if (mod == -2)
+            mod = cpeModule(tables, ds.detId());
+          if (cl.originalId() == SiPixelCluster::invalidClusterId)
+            continue;
+          row = moduleStart[mod] + cl.originalId();
+        }
+        if (row >= nPix || !(all || need[row]))
           continue;
         if (mod == -2)
           mod = cpeModule(tables, ds.detId());
-        out[key] = clusterCpe(cl, mod);
+        out[row] = clusterCpe(cl, mod);
       }
     }
+    if (moduleStart)
+      return;
     for (uint32_t i = data.size(); i < nPix; ++i)
       if (all || need[i]) {
         out[i] = ClusterCpe{};
@@ -120,36 +139,61 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::cpe {
     const ::mkfitdev::cpe::ClusterCpe* rows = nullptr;
   };
 
+  // The mkFit pixel rows in pixel rechit SoA order (the EventOfHits' pixelRowsFromSoA): the SoA's moduleStart [modules +
+  // 1] and detectorIndex [rows] columns (device memory; host memory on CPU backends).
+  struct SoARows {
+    const uint32_t* moduleStart = nullptr;
+    const uint16_t* detectorIndex = nullptr;
+  };
+
   // need (CPU backends): the host values of the rows with need[row] != 0 only; else onDevice: from the device digi and
   // cluster SoA (digis, clusters; falls back to the host values of every row if a cluster has no originalId); else the
-  // host values of every row. Asynchronous in `queue` (counters: the device consistency counters of the SoA mode).
+  // host values of every row. soa (rows in pixel rechit SoA order): onDevice takes the rows' (module, cluster)
+  // references from the SoA on the device (dsv unused, may be null); the host values (CPU backends only) map the legacy
+  // clusters to their SoA rows. Asynchronous in `queue` (counters: the device consistency counters of the SoA mode).
   inline ClusterCpeRows prepareClusterCpe(Queue& queue,
                                           ::mkfitdev::cpe::CpeTablesHost const& tables,
-                                          edmNew::DetSetVector<SiPixelCluster> const& dsv,
+                                          edmNew::DetSetVector<SiPixelCluster> const* dsv,
                                           uint32_t nPix,
                                           std::vector<uint8_t> const* need,
                                           bool onDevice,
                                           SiPixelDigisSoACollection const* digis,
-                                          SiPixelClustersSoACollection const* clusters) {
+                                          SiPixelClustersSoACollection const* clusters,
+                                          SoARows const* soa = nullptr) {
     ClusterCpeRows out;
     const uint32_t nAlloc = std::max<uint32_t>(nPix, 1);
+    // the host fills with SoA rows read moduleStart on the host: CPU backends only
+    const uint32_t* hostModuleStart = nullptr;
+    if (soa) {
+      if constexpr (::ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::kCpuBackend)
+        hostModuleStart = soa->moduleStart;
+      else if (!onDevice || need)
+        throw cms::Exception("Configuration")
+            << "prepareClusterCpe: pixel rows in pixel rechit SoA order need the device cluster source on a GPU";
+    }
+    if ((need || !onDevice || !soa) && dsv == nullptr)
+      throw cms::Exception("LogicError") << "prepareClusterCpe: the host cluster quantities need the legacy clusters";
     if (need) {  // CPU backends: the blocking queue has completed the work that set `need`
       out.host.emplace(cms::alpakatools::make_host_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
-      ::mkfitdev::cpe::fillClusterCpe(dsv, tables, nPix, out.host->data(), *need);
+      ::mkfitdev::cpe::fillClusterCpe(*dsv, tables, nPix, out.host->data(), *need, hostModuleStart);
     }
     std::optional<cms::alpakatools::host_buffer<::mkfitdev::handoff::ClusterRef[]>> hRefs;
-    if (onDevice) {
+    if (onDevice && !soa) {
       hRefs.emplace(cms::alpakatools::make_host_buffer<::mkfitdev::handoff::ClusterRef[]>(queue, nAlloc));
-      onDevice = ::mkfitdev::cpe::fillClusterRefs(dsv, tables, nPix, hRefs->data());
+      onDevice = ::mkfitdev::cpe::fillClusterRefs(*dsv, tables, nPix, hRefs->data());
     }
     if (!onDevice && !need) {
       out.host.emplace(cms::alpakatools::make_host_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
-      ::mkfitdev::cpe::fillClusterCpe(dsv, tables, nPix, out.host->data());
+      ::mkfitdev::cpe::fillClusterCpe(*dsv, tables, nPix, out.host->data(), {}, hostModuleStart);
     }
     if (onDevice) {
       out.device.emplace(cms::alpakatools::make_device_buffer<::mkfitdev::cpe::ClusterCpe[]>(queue, nAlloc));
       auto dRefs = cms::alpakatools::make_device_buffer<::mkfitdev::handoff::ClusterRef[]>(queue, nAlloc);
-      alpaka::memcpy(queue, dRefs, *hRefs);
+      if (soa)
+        ::ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff::buildClusterRefsFromHits(
+            queue, soa->detectorIndex, soa->moduleStart, nPix, dRefs.data());
+      else
+        alpaka::memcpy(queue, dRefs, *hRefs);
       out.counters.emplace(cms::alpakatools::make_device_buffer<::mkfitdev::handoff::ClusterCpeCounters>(queue));
       alpaka::memset(queue, *out.counters, 0);
       ::ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff::buildClusterCpe(queue,

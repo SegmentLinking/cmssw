@@ -22,6 +22,7 @@
 #include "FWCore/Utilities/interface/ReusableObjectHolder.h"
 #include "FWCore/Utilities/interface/InputTag.h"
 #include "DataFormats/Portable/interface/alpaka/PortableCollection.h"
+#include "DataFormats/TrackingRecHitSoA/interface/alpaka/TrackingRecHitsSoACollection.h"
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/EDGetToken.h"
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/EDPutToken.h"
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/ESGetToken.h"
@@ -36,7 +37,6 @@
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 #include "RecoLocalTracker/Records/interface/PixelCPEFastParamsRecord.h"
 #include "RecoTracker/MkFit/interface/MkFitGeometry.h"
-#include "RecoTracker/MkFit/interface/MkFitClusterIndexToHit.h"
 #include "RecoTracker/MkFit/interface/MkFitSeedWrapper.h"
 #include "RecoTracker/MkFitCore/interface/Track.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
@@ -201,7 +201,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
   public:
     explicit MkFitAlpakaBuildProducer(edm::ParameterSet const& iConfig)
         : EDProducer<>(iConfig),
-          pixelHitsToken_{consumes(iConfig.getParameter<edm::InputTag>("pixelHits"))},
+          nPixelToken_{consumes(iConfig.getParameter<edm::InputTag>("nPixelHits"))},
           eohToken_{consumes(iConfig.getParameter<edm::InputTag>("eventOfHits"))},
           beamSpotToken_{consumes(iConfig.getParameter<edm::InputTag>("beamSpot"))},
           mkFitGeomToken_{esConsumes()},
@@ -236,8 +236,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         mfToken_ = esConsumes();
         seedFitCpe_ = iConfig.getParameter<bool>("seedFitCpe");
       }
+      if (auto const& soaTag = iConfig.getParameter<edm::InputTag>("pixelSoA");
+          seedFitCpe_ && !soaTag.label().empty()) {
+        soaRows_ = true;
+        pixelSoAToken_ = consumes(soaTag);
+      }
       if (seedFitCpe_) {
-        clusterCollToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClusters"));
         const auto src = iConfig.getParameter<std::string>("clusterSource");
         if (src != "auto" && src != "host" && src != "device" && src != "seeds")
           throw cms::Exception("Configuration")
@@ -246,6 +250,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           throw cms::Exception("Configuration") << "MkFitAlpakaBuildProducer: clusterSource seeds is for CPU backends";
         clusSeeds_ = src == "seeds" || (src == "auto" && mkfitdev::kCpuBackend);
         clusDevice_ = src == "device" || (src == "auto" && !mkfitdev::kCpuBackend);
+        if (soaRows_ && !clusDevice_ && !mkfitdev::kCpuBackend)
+          throw cms::Exception("Configuration")
+              << "MkFitAlpakaBuildProducer: with pixelSoA a GPU backend needs clusterSource device or auto";
+        if (!(soaRows_ && clusDevice_))  // the SoA rows on the device need no legacy clusters
+          clusterCollToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClusters"));
         if (clusDevice_) {
           digisToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClustersSoA"));
           clustersSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClustersSoA"));
@@ -295,7 +304,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "final fit's device PixelCPEGeneric; false = the EventOfHits pixel hits");
       desc.add<std::string>("cpeTables", "MkFitAlpakaFitCpe")->setComment("seedFitCpe: the device CPE tables");
       desc.add<edm::InputTag>("pixelClusters", edm::InputTag("hltSiPixelClusters"))
-          ->setComment("seedFitCpe: the clusters of the pixel rechits (mkFit pixel hit row = cluster key)");
+          ->setComment(
+              "seedFitCpe: the clusters of the pixel rechits (mkFit pixel hit row = cluster key unless pixelSoA)");
+      desc.add<edm::InputTag>("pixelSoA", edm::InputTag(""))
+          ->setComment(
+              "seedFitCpe: the pixel rechit SoA when the EventOfHits' pixel rows are in its order (EventOfHits "
+              "pixelRowsFromSoA); empty: the rows are the legacy cluster keys");
       desc.add<std::string>("clusterSource", "auto")
           ->setComment(
               "seedFitCpe: CPE cluster quantities: auto (device on GPU, seeds on CPU) | device (from the pixel "
@@ -307,8 +321,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "SiPixelClustersSoACollection)");
       desc.add("statusInputs", std::vector<edm::InputTag>{})
           ->setComment("device status products of the modules upstream, added to this module's status product");
-      desc.add("pixelHits", edm::InputTag{"hltMkFitSiPixelHits"})
-          ->setComment("MkFitClusterIndexToHit, only for nPixel (strip hit row base)");
+      desc.add("nPixelHits", edm::InputTag{"hltMkFitEventOfHits", "nPixel"})
+          ->setComment("the EventOfHits' pixel row count (strip hit row base)");
       desc.add("eventOfHits", edm::InputTag{"hltMkFitEventOfHits"})->setComment("device EventOfHits product");
       desc.add("beamSpot", edm::InputTag{"hltOnlineBeamSpot"})
           ->setComment(
@@ -342,7 +356,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       iEvent.emplace(queueToken_, mkfitdev::queueHandle(queue));
       static const mkfit::TrackVec kNoSeeds;
       const auto& seedsIn = deviceSeeds_ ? kNoSeeds : iEvent.get(seedsToken_).seeds();
-      const uint32_t nPixel = iEvent.get(pixelHitsToken_).hits().size();  // = HitVec size (convertHits)
+      const uint32_t nPixel = iEvent.get(nPixelToken_);  // the EventOfHits' pixel rows (strip row base)
       const auto& esD = iSetup.getData(esToken_);
       const ::mkfitdev::ESView esView = esD.view();
       const int nSeeds = deviceSeeds_ ? int(iEvent.get(pixelOfSeedToken_).size()) : int(seedsIn.size());
@@ -387,7 +401,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       if (uint32_t(ev.hits().metadata().size()) < nPixel)
         throw cms::Exception("Configuration") << "MkFitAlpakaBuildProducer: the EventOfHits has "
                                               << ev.hits().metadata().size() << " hit rows, fewer than the " << nPixel
-                                              << " pixel rows of pixelHits; both must come from the same pixel rechits";
+                                              << " pixel rows of nPixelHits; both must come from the same EventOfHits";
       ::mkfitdev::lstseeds::PixelSeedRows pixelRows;  // the pixel seed of each seed row (pLS, pT3, pT5)
       mkfitdev::cpe::ClusterCpeRows seedClus;         // the CPE cluster quantities of the seed fit (seedFitCpe)
       std::optional<cms::alpakatools::device_buffer<Device, int32_t[]>> pixelOfSeedD;
@@ -420,14 +434,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           std::vector<uint8_t> need;
           if (clusSeeds_)  // CPU backends: the seed rows above are complete (blocking queue)
             need = neededOnSeeds(esView, seedsD.const_view(), nSeeds, nPixel);
-          seedClus = mkfitdev::cpe::prepareClusterCpe(queue,
-                                                      *cpeES.host,
-                                                      iEvent.get(clusterCollToken_),
-                                                      nPixel,
-                                                      clusSeeds_ ? &need : nullptr,
-                                                      clusDevice_,
-                                                      clusDevice_ ? &iEvent.get(digisToken_) : nullptr,
-                                                      clusDevice_ ? &iEvent.get(clustersSoAToken_) : nullptr);
+          // SoA rows: the pixel rechit SoA's moduleStart and detectorIndex columns
+          std::optional<mkfitdev::cpe::SoARows> soa;
+          if (soaRows_) {
+            auto const& soaColl = iEvent.get(pixelSoAToken_);
+            if (soaColl.nHits() != nPixel)
+              throw cms::Exception("MkFitAlpakaBuildProducer")
+                  << "pixelSoA has " << soaColl.nHits() << " rows for " << nPixel << " EventOfHits pixel rows";
+            const auto soaView = soaColl.const_view();
+            soa.emplace(mkfitdev::cpe::SoARows{soaView.hitModules().metadata().addressOf_moduleStart(),
+                                               soaView.trackingHits().metadata().addressOf_detectorIndex()});
+          }
+          seedClus = mkfitdev::cpe::prepareClusterCpe(
+              queue,
+              *cpeES.host,
+              clusterCollToken_.isUninitialized() ? nullptr : &iEvent.get(clusterCollToken_),
+              nPixel,
+              clusSeeds_ ? &need : nullptr,
+              clusDevice_,
+              clusDevice_ ? &iEvent.get(digisToken_) : nullptr,
+              clusDevice_ ? &iEvent.get(clustersSoAToken_) : nullptr,
+              soa ? &*soa : nullptr);
           seedCpe = {cpeES.view(), seedClus.rows};
         }
         mkfitdev::lstseeds::fitLstSeeds(
@@ -593,9 +620,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       std::memcpy(&bits, &status, sizeof(bits));
       return bits;
     }();
-    const edm::EDGetTokenT<MkFitClusterIndexToHit> pixelHitsToken_;
+    const edm::EDGetTokenT<unsigned int> nPixelToken_;
     const device::EDGetToken<mkfitdev::EventOfHitsDeviceCollection> eohToken_;
-    const edm::EDGetTokenT<reco::BeamSpot> beamSpotToken_;  // EOH beam spot: backward-search gate, duplicate cleaner
+    const edm::EDGetTokenT<::reco::BeamSpot> beamSpotToken_;  // EOH beam spot: backward-search gate, duplicate cleaner
     const edm::ESGetToken<MkFitGeometry, TrackerRecoGeometryRecord> mkFitGeomToken_;
     const device::ESGetToken<::mkfitdev::ESData<Device>, TrackerRecoGeometryRecord> esToken_;
     const edm::ESGetToken<::mkfitdev::ESDataHost, TrackerRecoGeometryRecord> esHostToken_;
@@ -613,6 +640,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     edm::EDGetTokenT<std::vector<int>> pixelOfSeedToken_;
     bool seedFitCpe_ = false, clusDevice_ = false, clusSeeds_ = false;
     edm::EDGetTokenT<edmNew::DetSetVector<SiPixelCluster>> clusterCollToken_;
+    bool soaRows_ = false;  // pixelSoA set: mkFit pixel rows = pixel rechit SoA rows
+    device::EDGetToken<reco::TrackingRecHitsSoACollection> pixelSoAToken_;
     device::ESGetToken<::mkfitdev::cpe::CpeESData<Device>, PixelCPEFastParamsRecord> cpeToken_;
     device::EDGetToken<SiPixelDigisSoACollection> digisToken_;
     device::EDGetToken<SiPixelClustersSoACollection> clustersSoAToken_;

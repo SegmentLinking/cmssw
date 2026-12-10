@@ -30,7 +30,7 @@ def runScenario(scenario):
     endToEnd = {mkFitAlpaka.LST_INPUT_DEVICE: 'MkFitAlpakaLstInputProducer@alpaka',
                 mkFitAlpaka.MKFIT_SEEDS: 'MkFitAlpakaSeedHandoff@alpaka',
                 mkFitAlpaka.OUTCONV_STATES: 'MkFitAlpakaOutConvStateProducer@alpaka'}
-    replaced = (mkFitAlpaka.BUILD, mkFitAlpaka.FIT, mkFitAlpaka.PIX_HITS, mkFitAlpaka.CA_OT)
+    replaced = (mkFitAlpaka.BUILD, mkFitAlpaka.FIT, mkFitAlpaka.CA_OT)
     # menu modules that leave the sequences (made on demand only for a remaining validation reader)
     unscheduled = (mkFitAlpaka.LST_INPUT, mkFitAlpaka.PIXEL_SEEDS, mkFitAlpaka.LST_SEEDS, mkFitAlpaka.OT_RECHITS)
     failures = []
@@ -68,6 +68,16 @@ def runScenario(scenario):
               '%s: device seeds, the status of the LST input and the hand-off in the build status' % what)
         check(process.hltLST.lstInput.getModuleLabel() == mkFitAlpaka.LST_INPUT_DEVICE,
               '%s: LST reads the device LST input' % what)
+        # EventOfHits pixel rows in pixel rechit SoA order, the host map of the rows (unscheduled), the device CPE from
+        # the SoA
+        eoh = getattr(process, mkFitAlpaka.EOH)
+        pix = getattr(process, mkFitAlpaka.PIX_HITS)
+        check(eoh.pixelRowsFromSoA.value() and pix.type_() == 'MkFitAlpakaPixelClusterIndexToHit'
+              and not inSequence(process, mkFitAlpaka.PIX_HITS)
+              and pix.pixelSoA.value() == eoh.pixelSoA.value() and eoh.pixelSoA.getModuleLabel() != ''
+              and all(getattr(process, label).pixelSoA.value() == eoh.pixelSoA.value()
+                      for label in (mkFitAlpaka.FIT_DEVICE, mkFitAlpaka.BUILD_DEVICE)),
+              '%s: EventOfHits pixel rows in SoA order, %s the host map of its rows' % (what, mkFitAlpaka.PIX_HITS))
 
     def creatorSettings(module):
         return (module.seedCreatorMinOneOverPtError.value(), module.seedCreatorOriginTransverseErrorMultiplier.value(),

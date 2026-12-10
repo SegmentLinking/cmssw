@@ -61,6 +61,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
                        ::mkfitdev::cpe::ClusterCpe* out,
                        ::mkfitdev::handoff::ClusterCpeCounters* counters);
 
+  // refs [nRows] (device memory) of the mkFit pixel rows in pixel rechit SoA order (the EventOfHits' pixelRowsFromSoA):
+  // row j -> (detectorIndex[j], j - moduleStart[detectorIndex[j]]), no host input; detectorIndex [nRows] and
+  // moduleStart [modules + 1] are the pixel rechit SoA columns (device memory). Asynchronous in `queue`.
+  void buildClusterRefsFromHits(Queue& queue,
+                                const uint16_t* detectorIndex,
+                                const uint32_t* moduleStart,
+                                uint32_t nRows,
+                                ::mkfitdev::handoff::ClusterRef* refs);
+
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff
 
 #endif
