@@ -33,7 +33,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                    ::mkfitdev::CandHotsSoA::View hots,
                    ::mkfitdev::HotPoolLayout const& hotPool,
                    ::mkfitdev::HitSoA::ConstView hits,
-                   ::mkfitdev::LayerSoA::ConstView layers) {
+                   ::mkfitdev::LayerSoA::ConstView layers,
+                   bool presorted) {
     if (capacity <= 0)
       return;
     const int blocks = cms::alpakatools::divide_up_by(capacity, kThreads);
@@ -45,7 +46,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
     alpaka::memset(queue, binFill, 0);
     const auto wd = cms::alpakatools::make_workdiv<Acc1D>(blocks, kThreads);
     const auto wd1 = cms::alpakatools::make_workdiv<Acc1D>(1, kScanBlock);
-    alpaka::exec<Acc1D>(queue, wd, KernelSeedPrepare{}, seeds, limits, binCount.data(), hits, layers);
+    alpaka::exec<Acc1D>(queue, wd, KernelSeedPrepare{}, seeds, limits, binCount.data(), hits, layers, presorted);
     alpaka::exec<Acc1D>(queue, wd1, KernelSeedScan{}, seeds, binCount.data(), binStart.data(), seedCands, hotPool);
     alpaka::exec<Acc1D>(queue,
                         wd,

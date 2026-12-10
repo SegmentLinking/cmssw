@@ -72,7 +72,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                                   SeedPartitionLimits lim,
                                   int32_t* __restrict__ binCount,
                                   HitSoA::ConstView hits,
-                                  LayerSoA::ConstView layers) const {
+                                  LayerSoA::ConstView layers,
+                                  bool presorted) const {
       const int32_t n = seeds.nSeeds();
       for (int32_t i : cms::alpakatools::uniform_elements(acc, n)) {
         const int nh = seeds[i].nHits();
@@ -100,7 +101,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
         }
         const float phi = ::mkfitdev::getPhi(hx, hy);      // Hit::phi()
         const float eta = ::mkfitdev::getEta(hx, hy, hz);  // Hit::eta()
-        const uint32_t key = seedBinnorKey(phi, eta);
+        // presorted: a key that grows with the input row, so that the rank in the region is the input order
+        const uint32_t key = presorted ? seedPresortedKey(i, n) : seedBinnorKey(phi, eta);
         seeds[i].region() = reg;
         seeds[i].key() = key;
         alpaka::atomicAdd(acc, &binCount[seedCountBin(reg, key)], 1, alpaka::hierarchy::Blocks{});

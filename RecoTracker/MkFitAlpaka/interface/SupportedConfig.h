@@ -13,6 +13,8 @@ namespace mkfitdev {
   struct BuildModuleConfig {
     bool seedCleaning = true;      // runs the IterationConfig seed cleaner if one is set (none ported)
     bool removeDuplicates = true;  // runs the IterationConfig duplicate cleaner if one is set
+    // iterationConfig given: its seed cleaner and seed-hit sorting run on the host before the upload
+    bool hostSeedPreparation = false;
   };
 
   // ES level. layers = the ES layer table (host view), for has_charge.

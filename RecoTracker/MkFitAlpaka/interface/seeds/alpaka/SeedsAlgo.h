@@ -19,6 +19,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
   // seed_post_cleaning + import_seeds + insertSeed: 'seeds' rows [0, nSeeds) hold the input (capacity = its rows);
   // writes the import results and the initial CombCandidate rows [0, nKept) (cands capacity >= seeds'; hotPool).
   // hits, layers = the device EventOfHits the seed hits point into: a seed with a hit that is not in it is rejected.
+  // presorted: the input order is kept within each region (MkBuilder::import_seeds with seeds_sorted, after the seed
+  // cleaner), instead of the phi-eta binnor order.
   void importSeeds(Queue& queue,
                    ::mkfitdev::SeedSoAView seeds,
                    int32_t capacity,
@@ -28,7 +30,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::seeds {
                    ::mkfitdev::CandHotsSoA::View hots,
                    ::mkfitdev::HotPoolLayout const& hotPool,
                    ::mkfitdev::HitSoA::ConstView hits,
-                   ::mkfitdev::LayerSoA::ConstView layers);
+                   ::mkfitdev::LayerSoA::ConstView layers,
+                   bool presorted = false);
 
   // export_best_comb_cands(remove_missing_hits = true): front candidate of every seed row s < *nSeedsDev (device) with
   // candidates, in seed order; brokenChains (optional, device) counts exported inconsistent HoT chains, must stay 0.

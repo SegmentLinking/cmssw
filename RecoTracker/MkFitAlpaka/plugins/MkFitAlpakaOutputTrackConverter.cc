@@ -223,9 +223,9 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
   const int nCand = tracks.metadata().size() == 0 ? 0 : tracks.nTracks();
 
   const auto hseeds = iEvent.getHandle(seedToken_);
-  // The TrackSoA has one row per mkFit seed and MkFitSeedConverter makes one mkFit seed per TrajectorySeed (or none):
-  // the track labels index the seed collection.
-  if (tracks.metadata().size() != 0 && static_cast<std::size_t>(tracks.metadata().size()) != hseeds->size())
+  // The TrackSoA has one row per mkFit seed (after the host seed cleaning, if the build module runs it) and
+  // MkFitSeedConverter makes one mkFit seed per TrajectorySeed (or none): the track labels index the seed collection.
+  if (static_cast<std::size_t>(tracks.metadata().size()) > hseeds->size())
     throw cms::Exception("Configuration")
         << "MkFitAlpakaOutputTrackConverter: the TrackSoA has " << tracks.metadata().size() << " rows but seeds has "
         << hseeds->size() << " seeds; seeds must be the TrajectorySeed collection the mkFit seeds were made from";
@@ -462,6 +462,9 @@ void MkFitAlpakaOutputTrackConverter::produce(edm::StreamID, edm::Event& iEvent,
             *thit.det(),
             thit.firstClusterRef().cluster_phase2OT()));
     }
+    if (row.label() < 0 || static_cast<std::size_t>(row.label()) >= hseeds->size())
+      throw cms::Exception("LogicError") << "MkFitAlpakaOutputTrackConverter: track label " << row.label()
+                                         << " is not an index of the " << hseeds->size() << " seeds";
     const edm::RefToBase<TrajectorySeed> seedRef(hseeds, row.label());
     if (hitStates) {
       // as TrackProducer (KfTrackProducerBase::putInEvt): inner and outer state, a local state and a chi2 per hit

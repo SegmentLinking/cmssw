@@ -48,6 +48,9 @@
 #include "RecoTracker/MkFitAlpaka/plugins/MkFitAlpakaSeedState.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/bkfit/BkFitTypes.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitCore/interface/BeamSpot.h"
+#include "RecoTracker/MkFitCore/interface/IterationConfig.h"
+#include "RecoTracker/MkFitCore/interface/Track.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
 
 #include "RecoTracker/MkFitAlpaka/interface/alpaka/Backend.h"
@@ -175,19 +178,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       }
     };
 
-    // The seed states from the TrajectorySeeds, one per mkFit seed in order, as MkFitSeedConverter makes them (the
-    // starting state on the surface of the last hit, its curvilinear errors converted to CCS), not from mkfit::Track.
+    // The seed states from the TrajectorySeeds, one per mkFit seed, as MkFitSeedConverter makes them (the starting
+    // state on the surface of the last hit, its curvilinear errors converted to CCS), not from mkfit::Track. The label
+    // of a mkFit seed is the index of its TrajectorySeed: the seed cleaner removes and reorders mkFit seeds.
     std::vector<::mkfitdev::SeedTrackState> seedStates(mkfit::TrackVec const& in,
                                                        edm::View<TrajectorySeed> const& trajectorySeeds,
                                                        TrackerGeometry const& geometry,
                                                        MagneticField const& field) {
-      if (in.size() != trajectorySeeds.size())
-        throw cms::Exception("Configuration")
-            << "MkFitAlpakaBuildProducer: " << in.size() << " mkFit seeds but " << trajectorySeeds.size()
-            << " trajectorySeeds, which must be the TrajectorySeeds the mkFit seeds were made from";
       std::vector<::mkfitdev::SeedTrackState> states(in.size());
       for (std::size_t i = 0; i < in.size(); ++i) {
-        auto const& seed = trajectorySeeds[i];
+        const int label = in[i].label();
+        if (label < 0 || std::size_t(label) >= trajectorySeeds.size())
+          throw cms::Exception("Configuration")
+              << "MkFitAlpakaBuildProducer: mkFit seed " << i << " has label " << label << " outside the "
+              << trajectorySeeds.size()
+              << " trajectorySeeds, which must be the TrajectorySeeds the mkFit seeds were made from";
+        auto const& seed = trajectorySeeds[label];
         // the surface from the geometry: a hit read from a file has no det (TrackingRecHit::m_det is transient)
         auto const& surface = geometry.idToDet((seed.recHits().end() - 1)->geographicalId())->surface();
         ::mkfitdev::seedStateInCCS(
@@ -219,6 +225,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           queueToken_{produces("queue")} {
       moduleCfg_.seedCleaning = iConfig.getParameter<bool>("seedCleaning");
       moduleCfg_.removeDuplicates = removeDuplicates_;
+      if (auto const& tag = iConfig.getParameter<edm::ESInputTag>("iterationConfig"); !tag.data().empty()) {
+        iterConfigToken_ = esConsumes(tag);
+        moduleCfg_.hostSeedPreparation = true;
+      }
       // the int16_t bookkeeping columns of SeedCandsSoA (lastHitIdxBeforeBkw, ...) index the pool
       if (hotPool_.perSeed < 1 || hotPool_.perSeed > std::numeric_limits<int16_t>::max())
         throw cms::Exception("Configuration")
@@ -238,6 +248,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add("seeds", edm::InputTag{"hltInitialStepMkFitSeeds"});
       desc.add("trajectorySeeds", edm::InputTag{"hltInitialStepTrajectorySeedsLST"})
           ->setComment("the TrajectorySeeds the mkFit seeds were made from (MkFitSeedConverter): the seed states");
+      desc.add("iterationConfig", edm::ESInputTag{"", ""})
+          ->setComment(
+              "the mkfit::IterationConfig of esData (ComponentName of its ESProducer): its seed cleaner (with "
+              "seedCleaning) and seed-hit sorting run on the host before the upload; empty: neither");
       desc.add("eventOfHits", edm::InputTag{"hltMkFitAlpakaEventOfHits"})->setComment("device EventOfHits product");
       desc.add("beamSpot", edm::InputTag{"hltOnlineBeamSpot"})
           ->setComment(
@@ -268,7 +282,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       auto& queue = iEvent.queue();
       // the TrackSoA is deleted early: its reader orders this queue after its reads
       iEvent.emplace(queueToken_, mkfitdev::queueHandle(queue));
-      const auto& seedsIn = iEvent.get(seedsToken_).seeds();
+      const auto& seedsRaw = iEvent.get(seedsToken_).seeds();
+      mkfit::TrackVec seedsPrepared;  // iterationConfig set: the cleaned and sorted copy
+      bool seedsPresorted = false;
+      if (iterConfigToken_.isInitialized() && !seedsRaw.empty())
+        seedsPresorted = prepareHostSeeds(iEvent, iSetup, seedsRaw, seedsPrepared);
+      const auto& seedsIn = seedsPresorted || !seedsPrepared.empty() ? seedsPrepared : seedsRaw;
       const auto& esD = iSetup.getData(esToken_);
       const auto& esH = iSetup.getData(esHostToken_);
       const int nSeeds = int(seedsIn.size());
@@ -311,7 +330,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                    buffers.hots.view(),
                                    hotPool_.layout(nSeeds),
                                    ev.hits(),
-                                   ev.layers());
+                                   ev.layers(),
+                                   seedsPresorted);
       buffers.nRowsDev = &seedsD.view().nKept();
 
       // 2. event inputs of the engine kernels
@@ -393,10 +413,42 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     }
 
   private:
+    // MkFitCore run_OneIteration on the host seeds: the seed cleaner (seedCleaning && m_seed_cleaner; it keeps the
+    // seeds in its phi-eta order, so the import takes them as sorted) and the seed-hit sorting. Returns true if the
+    // seeds were cleaned (the device import then keeps their order, MkBuilder::import_seeds with seeds_sorted).
+    bool prepareHostSeeds(device::Event const& iEvent,
+                          device::EventSetup const& iSetup,
+                          mkfit::TrackVec const& in,
+                          mkfit::TrackVec& out) const {
+      const auto& itconf = iSetup.getData(iterConfigToken_);
+      const auto& cfg = iSetup.getData(esHostToken_).hostConfigValue();
+      // the IterationConfig must be the one of the ES product
+      if (itconf.m_requires_seed_hit_sorting != cfg.requires_seed_hit_sorting ||
+          bool(itconf.m_seed_cleaner) != (cfg.seed_cleaner != ::mkfitdev::SeedCleaner::None))
+        throw cms::Exception("Configuration")
+            << "MkFitAlpakaBuildProducer: iterationConfig differs from the IterationConfig of esData (seed cleaner / "
+               "seed-hit sorting)";
+      const bool clean = moduleCfg_.seedCleaning && bool(itconf.m_seed_cleaner);
+      if (!clean && !itconf.m_requires_seed_hit_sorting)
+        return false;
+      out = in;
+      if (clean) {
+        const auto& bs = iEvent.get(beamSpotToken_);
+        const mkfit::BeamSpot mkfBs(
+            bs.x0(), bs.y0(), bs.z0(), bs.sigmaZ(), bs.BeamWidthX(), bs.BeamWidthY(), bs.dxdz(), bs.dydz());
+        itconf.m_seed_cleaner(out, itconf, mkfBs);
+      }
+      if (itconf.m_requires_seed_hit_sorting)
+        for (auto& seed : out)
+          seed.sortHitsByLayer();
+      return clean;
+    }
+
     const edm::EDGetTokenT<MkFitSeedWrapper> seedsToken_;
     const edm::EDGetTokenT<edm::View<TrajectorySeed>> trajectorySeedsToken_;
     const device::EDGetToken<mkfitdev::EventOfHitsDeviceCollection> eohToken_;
     const edm::EDGetTokenT<reco::BeamSpot> beamSpotToken_;  // EOH beam spot: backward-search gate, duplicate cleaner
+    edm::ESGetToken<mkfit::IterationConfig, TrackerRecoGeometryRecord> iterConfigToken_;  // host seed preparation
     const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> mfToken_;
     const edm::ESGetToken<TrackerGeometry, TrackerDigiGeometryRecord> trackerGeomToken_;
     const device::ESGetToken<::mkfitdev::ESData<Device>, TrackerRecoGeometryRecord> esToken_;

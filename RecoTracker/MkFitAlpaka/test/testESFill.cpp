@@ -313,6 +313,20 @@ int main() {
   }
 
   {
+    // the seed-hit sorting of an iteration runs on the host: refused in a build module without it
+    mkfit::IterationConfig sorting;
+    makeConfig(sorting, 2, kNLayers);
+    sorting.m_requires_seed_hit_sorting = true;
+    auto esSorting = mkfitdev::fillESDataHost(ti, sorting);
+    check(buildConfigViolations(*es).find("requires_seed_hit_sorting") == std::string::npos,
+          "an iteration without seed-hit sorting accepted");
+    check(buildConfigViolations(*esSorting).find("requires_seed_hit_sorting") != std::string::npos,
+          "seed-hit sorting refused without the host seed preparation");
+    check(buildConfigViolations(*esSorting, {.hostSeedPreparation = true}).find("requires_seed_hit_sorting") ==
+              std::string::npos,
+          "seed-hit sorting accepted with the host seed preparation");
+  }
+  {
     // the v2p2 tunings (IterationConfig::m_v2p2), every member set away from its default
     mkfit::IterationConfig tuned;
     makeConfig(tuned, 2, kNLayers);
