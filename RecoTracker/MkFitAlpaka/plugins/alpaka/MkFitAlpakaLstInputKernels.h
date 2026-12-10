@@ -63,6 +63,7 @@ namespace mkfitdev::lstin {
     kCountTooManyHits,  // fit inputs not built: more than kMaxPixSeedHits hits (no pLS)
     kCountNoRow,        // fit inputs not built: a hit without a key or beyond the mkFit hit rows (no pLS)
     kCountNoLayer,      // fit inputs not built: a hit without an mkFit layer (no pLS)
+    kCountIndexed,      // pixel tracks numbered on the device (launchPixelTrackIndex; = the pixel-track count)
     kNCounts
   };
 
@@ -86,7 +87,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
                        uint32_t* counts);
 
   // per EDM pixel track (row seedOfTrack[t]) the device creator's state on the last hit and its seed hits, for the build
-  // module and the seed hand-off; rows of failed or absent tracks keep charge 0
+  // module and the seed hand-off; rows of failed or absent tracks keep charge 0. nTracks = nStates (the pixel-track
+  // count: the range of the LST pixel seed index, read by the seed hand-off; also for maxTracks = 0)
   void launchPixSeedStates(Queue& queue,
                            ::mkfitdev::TrackSoAView states,
                            int32_t nStates,
@@ -94,6 +96,26 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin {
                            int32_t const* seedOfTrack,
                            ::mkfitdev::lstseeds::PixSeedOut const* kf,
                            ::mkfitdev::lstseeds::PixSeedIn const* in);
+
+  // the pixel-track counts without the legacy pixel tracks: counts[0] = the SoA's nTracks (at most capacity), counts[1]
+  // += the tracks PixelTrackProducerFromSoAAlpaka converts (quality >= minQuality and a finite converted track; its
+  // minNumberOfHits <= 3, minNumberOfPixelHits 0 and no requireQuadsFromConsecutiveLayers)
+  void launchPixelTrackCount(
+      Queue& queue, ::reco::TrackBlocksConstView tracks, uint32_t capacity, int minQuality, uint32_t* counts);
+
+  // the legacy pixel-track index of every SoA track t < nT without the legacy collection: seedOf[t] = the rank of the
+  // track in descending pT among the converted ones (PixelTrackProducerFromSoAAlpaka's sort; equal pT by SoA index, where
+  // std::sort leaves the order unspecified: such pairs can be swapped w.r.t. the legacy collection; the device consumers
+  // use the index only as a label), -1 for the others; *nSelected = their number. scratch: pixelTrackIndexScratchSize(nT)
+  // device words
+  uint32_t pixelTrackIndexScratchSize(uint32_t nT);
+  void launchPixelTrackIndex(Queue& queue,
+                             ::reco::TrackBlocksConstView tracks,
+                             uint32_t nT,
+                             int minQuality,
+                             int32_t* seedOf,
+                             uint32_t* scratch,
+                             uint32_t* nSelected);
 
   // pass 1: per-track pLS + a deterministic scan (pLS index and pseudo-hit offset per track); counts on the device
   void launchPLS(Queue& queue,
