@@ -64,6 +64,8 @@ The offsets currently in use are:
 * 0.717: LST+mkFit tracking (Phase-2 only), all iterations including JetCore, full reco, on GPU (if available)
 * 0.71601: 0.716 with the all-Alpaka mkFit chain of the LST step (`trackingMkFitAlpaka`), on CPU
 * 0.71701: 0.717 with the all-Alpaka mkFit chain of the LST step (`trackingMkFitAlpaka`), on GPU (if available)
+* 0.71602: 0.71601 with the mkFit seeder as the pixel seeds of the LST step (`phase2MkSeeder`), on CPU
+* 0.71702: 0.71701 with the mkFit seeder as the pixel seeds of the LST step (`phase2MkSeeder`), on GPU (if available)
 * 0.75: HLT phase-2 timing menu
 * 0.7501: HLT phase-2 tracking-only menu
 * 0.750101: HLT phase-2 tracking-only menu, the mkFit seeder (alpaka) for the pixel seeds of the initialStep and the pixel tracks (`phase2MkSeeder`)

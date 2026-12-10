@@ -538,3 +538,10 @@ _phase2LSTmkFitFit.toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTask_m
 from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
 from RecoTracker.MkFitAlpaka.mkFitAlpakaOffline import customizeHighPtTripletStepForMkFitAlpaka as _customizeMkFitAlpaka
 modifyHighPtTripletStepForMkFitAlpaka_ = (_phase2LSTmkFitFit & trackingMkFitAlpaka).makeProcessModifier(_customizeMkFitAlpaka)
+
+# ... and with phase2MkSeeder: the mkFit seeder's seeds (on the device EventOfHits of the chain above) as the LST pixel
+# seeds, in place of the legacy initialStep + highPtTripletStep seeds (host-wired: TrajectorySeeds under
+# highPtTripletStepSeedsPixelsOnly); applied after the modifier above
+from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
+from RecoTracker.MkSeederAlpaka.mkSeederOffline import customizeHighPtTripletStepForMkSeeder as _customizeMkSeeder
+modifyHighPtTripletStepForMkSeeder_ = (_phase2LSTmkFitFit & trackingMkFitAlpaka & phase2MkSeeder).makeProcessModifier(_customizeMkSeeder)

@@ -25,6 +25,8 @@ from Configuration.ProcessModifiers.hltClusterSplitting_cff import hltClusterSpl
 from Configuration.Eras.Modifier_trackingPhase2PU140_cff import trackingPhase2PU140
 from Configuration.ProcessModifiers.seedingLST_cff import seedingLST
 from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
+from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
 ### First define the stuff for the standard validation sequence
 ## Track selectors
 for _eraName, _postfix, _era in _cfg.allEras():
@@ -39,6 +41,9 @@ for _eraName, _postfix, _era in _cfg.allEras():
     locals()["_seedProducers"+_postfix] = _cfg.seedProducers(_postfix)
     if seedingLST._isChosen():
         locals()["_seedProducers"+_postfix] = _cfg.seedProducers(_postfix) + ["highPtTripletStepSeedsPixelsWithLST"] + ["highPtTripletStepSeedsPixelsOnly"]
+        # the mkFit seeder in the offline LST step (phase2MkSeeder with trackingMkFitAlpaka): no legacy highPtTriplet seeds
+        if _eraName == "trackingPhase2PU140" and phase2MkSeeder._isChosen() and trackingMkFitAlpaka._isChosen():
+            locals()["_seedProducers"+_postfix].remove("highPtTripletStepSeeds")
     locals()["_trackProducers"+_postfix] = _cfg.trackProducers(_postfix)
 
     if _eraName != "trackingPhase2PU140":

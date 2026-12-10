@@ -687,6 +687,22 @@ upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].step3 = {
     '--procModifiers': upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka'
 }
 
+# 0.71601 / 0.71701 with the mkFit seeder (RecoTracker/MkSeederAlpaka, on the device EventOfHits) as the pixel seeds of the
+# LST step in place of the legacy initialStep + highPtTripletStep seeds, on CPU / on GPU (if available)
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnCPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'].suffix = '_lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'].offset = 0.71602
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnCPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka,phase2MkSeeder',
+    '--accelerators' : 'cpu'
+}
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnGPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'].suffix = '_lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'].offset = 0.71702
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka,phase2MkSeeder'
+}
+
 #DeepCore seeding for JetCore iteration workflow
 class UpgradeWorkflow_seedingDeepCore(UpgradeWorkflow):
     def setup_(self, step, stepName, stepDict, k, properties):
