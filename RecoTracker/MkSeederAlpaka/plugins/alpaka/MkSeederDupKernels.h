@@ -66,20 +66,31 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::dup {
   ALPAKA_FN_ACC inline float maxPt(const TAcc &acc, const SeedHelixParameters &a, const SeedHelixParameters &b) {
     return 1.f / std::max(alpaka::math::abs(acc, a.qpt), alpaka::math::abs(acc, b.qpt));
   }
+  // a pair above dup_hpt_pt (> 0) whose larger |eta| is below dup_hpt_eta (0: any |eta|): the high-pT rules (windows,
+  // dup_hpt_shared, dup_hpt_relax); otherwise the rules below dup_hpt_pt (forward seeds of one particle from different
+  // layer sets differ by more than the high-pT phi0 and z0 windows at any pT)
+  template <typename TAcc>
+  ALPAKA_FN_ACC inline bool isHighPt(const TAcc &acc,
+                                     const DupParameters &C,
+                                     const SeedHelixParameters &a,
+                                     const SeedHelixParameters &b) {
+    return C.highPtThreshold > 0 && maxPt(acc, a, b) > C.highPtThreshold &&
+           (C.highPtMaxEta <= 0 ||
+            std::max(alpaka::math::abs(acc, a.eta), alpaka::math::abs(acc, b.eta)) < C.highPtMaxEta);
+  }
   template <typename TAcc>
   ALPAKA_FN_ACC inline bool compat(const TAcc &acc,
                                    const DupParameters &C,
                                    const SeedHelixParameters &a,
                                    const SeedHelixParameters &b) {
-    if (C.highPtThreshold > 0) {
+    if (isHighPt(acc, C, a, b)) {
       const float pt = maxPt(acc, a, b);
-      if (pt > C.highPtThreshold)
-        return compatW(acc,
-                       a,
-                       b,
-                       C.highPtMaxSigma2 > 0 ? C.highPtMaxSigma2 : C.maxSigma2,
-                       std::min(C.dphi, C.highPtMaxDPhi0 + C.highPtMaxDPhi1 / pt),
-                       std::min(C.dz, C.highPtMaxDz));
+      return compatW(acc,
+                     a,
+                     b,
+                     C.highPtMaxSigma2 > 0 ? C.highPtMaxSigma2 : C.maxSigma2,
+                     std::min(C.dphi, C.highPtMaxDPhi0 + C.highPtMaxDPhi1 / pt),
+                     std::min(C.dz, C.highPtMaxDz));
     }
     return compatW(acc, a, b, C.maxSigma2, C.dphi, C.dz);
   }
@@ -92,7 +103,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::dup {
                                        int nShared) {
     return C.manySharedMin > 0 && nShared >= C.manySharedMin &&
            std::max(alpaka::math::abs(acc, a.eta), alpaka::math::abs(acc, b.eta)) >= C.manySharedEta &&
-           !(C.highPtThreshold > 0 && maxPt(acc, a, b) > C.highPtThreshold);
+           !isHighPt(acc, C, a, b);
   }
   // compat() with the dup_msh windows for nShared shared hits; nShared < 0: the widest window of any count (the
   // blocking test before the shared hits are counted)
@@ -106,32 +117,30 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::dup {
       return compatW(acc, a, b, C.manySharedMaxSigma2, C.manySharedDphi, C.manySharedDz);
     return compat(acc, C, a, b);
   }
-  // dup_hpt_relax: the standard windows may apply to a high-pT pair (above dup_hpt_pt, below dup_hpt_relax_ptmax);
+  // dup_hpt_relax: the standard windows may apply to a high-pT pair (isHighPt, below dup_hpt_relax_ptmax);
   // below dup_hpt_pt the pair keeps its windows (the standard ones or the dup_msh ones)
   template <typename TAcc>
   ALPAKA_FN_ACC inline bool relaxable(const TAcc &acc,
                                       const DupParameters &C,
                                       const SeedHelixParameters &a,
                                       const SeedHelixParameters &b) {
-    if (C.highPtRelaxShared <= 0 || C.highPtThreshold <= 0)
+    if (C.highPtRelaxShared <= 0 || !isHighPt(acc, C, a, b))
       return false;
-    const float pt = maxPt(acc, a, b);
-    return pt > C.highPtThreshold && (C.highPtRelaxMaxPt <= 0 || pt < C.highPtRelaxMaxPt);
+    return C.highPtRelaxMaxPt <= 0 || maxPt(acc, a, b) < C.highPtRelaxMaxPt;
   }
   template <typename TAcc>
   ALPAKA_FN_ACC inline bool compatNs(const TAcc &acc,
                                      const DupParameters &C,
                                      const SeedHelixParameters &x,
                                      const SeedHelixParameters &y) {
-    if (C.highPtThreshold > 0) {
+    if (isHighPt(acc, C, x, y)) {
       const float pt = maxPt(acc, x, y);
-      if (pt > C.highPtThreshold)
-        return compatW(acc,
-                       x,
-                       y,
-                       C.noShareMaxSigma2,
-                       std::min(C.noShareDphi, C.highPtMaxDPhi0 + C.highPtMaxDPhi1 / pt),
-                       std::min(C.noShareDz, C.highPtMaxDz));
+      return compatW(acc,
+                     x,
+                     y,
+                     C.noShareMaxSigma2,
+                     std::min(C.noShareDphi, C.highPtMaxDPhi0 + C.highPtMaxDPhi1 / pt),
+                     std::min(C.noShareDz, C.highPtMaxDz));
     }
     return compatW(acc, x, y, C.noShareMaxSigma2, C.noShareDphi, C.noShareDz);
   }
@@ -448,8 +457,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::dup {
         return;
       const SeedHelixParameters b = loadHelix(v.seedHelices, j);
       // dup_hpt_shared: a high-pT pair needs that many shared hits that are not merged-cluster candidates
-      if (C.highPtShared > 0 && C.highPtThreshold > 0 && maxPt(acc, a, b) > C.highPtThreshold &&
-          sharedNotMerged < C.highPtShared)
+      if (C.highPtShared > 0 && isHighPt(acc, C, a, b) && sharedNotMerged < C.highPtShared)
         return;
       // dup_hpt_relax: enough shared hits that are not merged-cluster candidates: the standard windows
       const bool relax = relaxable(acc, C, a, b) && sharedNotMerged >= C.highPtRelaxShared;

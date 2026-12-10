@@ -207,7 +207,11 @@ namespace mkseeder {
     // particle's seeds from different layer sets share several hits but differ by more than dup_hpt_dz in z0 (forward)
     int dupHighPtRelaxSharedHits = 0;  // dup_hpt_relax
     float dupHighPtRelaxMaxPt = 0;     // dup_hpt_relax_ptmax, GeV (0: no limit): dup_hpt_relax only below it
-    int dupMergeMode = 0;              // dup_merge
+    // dup_hpt_eta (0: off): the high-pT rules (dup_hpt_* windows, dup_hpt_shared, dup_hpt_relax) only for a pair whose
+    // larger |eta| is below it; a more forward pair takes the rules below dup_hpt_pt (the same particle's forward seeds
+    // from different layer sets differ by more than dup_hpt_dz / dup_hpt_dphi0 at any pT: 1 TeV muon gun duplicates)
+    float dupHighPtMaxAbsEta = 0;  // dup_hpt_eta
+    int dupMergeMode = 0;          // dup_merge
     // optional (off by default): the merge's OT hits only when (bits of dup_merge_ot) 1: within
     // dup_merge_ot_sig sigma of the owner's circle and r-z line (the chain finder's OT confirmation sigmas), 2: a marked
     // OT1-3 P hit with a q/pT estimate compatible with the owner's (ps_curv), 4: the removed seed's score is at most
