@@ -532,3 +532,9 @@ _phase2LSTmkFitFit.toReplaceWith(highPtTripletStepTracks, _highPtTripletStepTrac
 _HighPtTripletStepTask_mkFitFit = HighPtTripletStepTask.copy()
 _HighPtTripletStepTask_mkFitFit.add(highPtTripletStepTrackCandidatesMkFitFit)
 _phase2LSTmkFitFit.toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTask_mkFitFit)
+
+# Phase 2 LST + mkFit with trackingMkFitAlpaka: the mkFit chain (hits, building, final fit, beam-line states) on the
+# device with Alpaka, from the host mkFit seeds (process modifier: the configuration without the modifier is unchanged)
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
+from RecoTracker.MkFitAlpaka.mkFitAlpakaOffline import customizeHighPtTripletStepForMkFitAlpaka as _customizeMkFitAlpaka
+modifyHighPtTripletStepForMkFitAlpaka_ = (_phase2LSTmkFitFit & trackingMkFitAlpaka).makeProcessModifier(_customizeMkFitAlpaka)
