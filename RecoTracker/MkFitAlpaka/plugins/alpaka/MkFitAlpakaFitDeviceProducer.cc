@@ -101,8 +101,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         if (src == "tracks" && !mkfitdev::kCpuBackend)
           throw cms::Exception("Configuration")
               << "MkFitAlpakaFitDeviceProducer: clusterSource tracks is for CPU backends";
+        // auto without a cluster SoA (pixelClustersSoA empty, e.g. offline): host values on GPU backends
+        const bool haveSoA = !iConfig.getParameter<edm::InputTag>("pixelClustersSoA").label().empty();
         clusTracks_ = src == "tracks" || (src == "auto" && mkfitdev::kCpuBackend);
-        clusDevice_ = src == "device" || (src == "auto" && !mkfitdev::kCpuBackend);
+        clusDevice_ = src == "device" || (src == "auto" && !mkfitdev::kCpuBackend && haveSoA);
         if (soaRows_ && !clusDevice_ && !mkfitdev::kCpuBackend)
           throw cms::Exception("Configuration")
               << "MkFitAlpakaFitDeviceProducer: with pixelSoA a GPU backend needs clusterSource device or auto";
@@ -158,7 +160,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "SoA) | tracks (CPU backends: host, hits on the selected tracks only) | host (all hits)");
       desc.add<edm::InputTag>("pixelClustersSoA", edm::InputTag("hltPhase2SiPixelClustersSoA"))
           ->setComment(
-              "producer of the pixel digi + cluster SoA (SiPixelDigisSoACollection, SiPixelClustersSoACollection)");
+              "producer of the pixel digi + cluster SoA (SiPixelDigisSoACollection, SiPixelClustersSoACollection); "
+              "empty: clusterSource auto takes the host values on GPU backends");
       descriptions.addWithDefaultLabel(desc);
     }
 
