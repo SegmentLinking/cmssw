@@ -7,7 +7,9 @@
 //   MkFitAlpakaPixelClusterIndexToHit's.
 // - false (the hit order of the RecoTracker/MkFit pixel hit converter, for menus that keep the host converters): in
 //   legacy cluster key order, from one host pass over the legacy pixel rechits and clusters (row permutation moduleStart
-//   + originalId and the legacy sizes; the legacy cluster order inside a module is not the SoA order).
+//   + originalId and the legacy sizes; the legacy cluster order inside a module is not the SoA order). Without a pixel
+//   rechit SoA (pixelSoA empty, e.g. offline reconstruction) the pixel columns come from the legacy pixel rechits on
+//   the host, one row per cluster key.
 // Instance "nPixel": the number of pixel rows (the strip row base of the HitSoA), on the host.
 #include <algorithm>
 #include <array>
@@ -102,6 +104,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     constexpr std::size_t kRawRowsGranule = 4096;        // rows
     constexpr std::size_t kProductBytesGranule = 65536;  // bytes
 
+    // pixel rechit columns from the legacy rechits (pixelSoA empty): row = cluster key, as the SoA columns
+    struct LegacyPixelColumns {
+      std::vector<float> xLocal, yLocal, xerrLocal, yerrLocal;  // the errors are the local variances, as in the SoA
+      std::vector<uint16_t> detectorIndex;
+      void resize(uint32_t n) {
+        xLocal.assign(n, 0.f);
+        yLocal.assign(n, 0.f);
+        xerrLocal.assign(n, 0.f);
+        yerrLocal.assign(n, 0.f);
+        detectorIndex.assign(n, 0);
+      }
+    };
+
     // per-event counts of the pixel cluster key -> SoA row guard
     struct RawGuard {
       uint32_t keyMismatch = 0;     // originalId row whose local position is not the legacy one (row found by position)
@@ -132,7 +147,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       if (rowsFromSoA_) {
         pixelSoADeviceToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelSoA"));
       } else {
-        pixelSoAToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelSoA"));
+        if (auto const& pixelSoATag = iConfig.getParameter<edm::InputTag>("pixelSoA"); !pixelSoATag.label().empty())
+          pixelSoAToken_ = consumes(pixelSoATag);
         pixelRecHitsToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelRecHits"));
         pixelClustersToken_ = consumes(iConfig.getParameter<edm::InputTag>("pixelClusters"));
       }
@@ -164,7 +180,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "in legacy cluster key order (the RecoTracker/MkFit pixel hit converter's), with a host pass over "
               "pixelRecHits / pixelClusters");
       desc.add("pixelSoA", edm::InputTag{"hltPhase2SiPixelRecHitsSoA"})
-          ->setComment("pixel rechit SoA (pixelRowsFromSoA: the device collection; else its host copy)");
+          ->setComment(
+              "pixel rechit SoA (pixelRowsFromSoA: the device collection; else its host copy, or empty: the pixel "
+              "columns from the legacy pixel rechits, row = cluster key)");
       desc.add("pixelRecHits", edm::InputTag{"hltSiPixelRecHits"})
           ->setComment(
               "legacy pixel rechits (cluster key -> SoA row, legacy cluster sizes); unused with pixelRowsFromSoA");
@@ -226,6 +244,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
       // raw host rows of the pixel hits (the OT rows come from the device OT rechit SoA)
       uint32_t nPix = 0, nStr = 0;
+      LegacyPixelColumns legacy;  // pixelSoA empty: the pixel columns of the legacy rechits
       std::optional<::mkfitdev::DeviceHitRawHostCollection> raw;
       const ::mkfitdev::DeviceHitRawHostCollection* rawRef = nullptr;  // raw or the pooled scratch (legacy order)
       if (rowsFromSoA_) {
@@ -261,13 +280,21 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         std::optional<MkFitClusterIndexToHit> indexToHit;
         if (produceIndexToHit_)
           indexToHit.emplace();
-        fillRaw(iEvent.get(pixelSoAToken_),
-                pixRH,
-                iEvent.getHandle(pixelClustersToken_),
-                nPix,
-                rawP->view(),
-                guard,
-                indexToHit ? &indexToHit->hits() : nullptr);
+        if (pixelSoAToken_.isUninitialized())
+          fillRawLegacy(pixRH,
+                        iEvent.getHandle(pixelClustersToken_),
+                        nPix,
+                        rawP->view(),
+                        legacy,
+                        indexToHit ? &indexToHit->hits() : nullptr);
+        else
+          fillRaw(iEvent.get(pixelSoAToken_),
+                  pixRH,
+                  iEvent.getHandle(pixelClustersToken_),
+                  nPix,
+                  rawP->view(),
+                  guard,
+                  indexToHit ? &indexToHit->hits() : nullptr);
         checkGuard(iEvent.id().event(), guard);
         if (indexToHit)
           iEvent.emplace(indexToHitToken_, std::move(*indexToHit));
@@ -294,7 +321,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       if (rowsFromSoA_)
         fillFromDeviceSoA(iEvent, iSetup, product, nPix, nStr, axes);
       else
-        fillFromDeviceInputs(iEvent, iSetup, product, *rawRef, nPix, nStr, axes);
+        fillFromDeviceInputs(iEvent, iSetup, product, *rawRef, nPix, nStr, axes, legacy);
       if (!otSoAQueueToken_.isUninitialized())
         mkfitdev::orderReleaseAfterReads(iEvent.queue(), iEvent.get(otSoAQueueToken_));
       // the EventOfHits is deleted early: its last reader orders this queue after its reads
@@ -382,6 +409,51 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       }
     }
 
+    // Host part of the device hit input without a pixel rechit SoA: the columns of the legacy pixel rechits at row = cluster
+    // key (the SoA columns' convention: local position, local variances, GeomDet::index()), srcRow = key.
+    static void fillRawLegacy(SiPixelRecHitCollection const& pixRH,
+                              edm::Handle<SiPixelClusterCollectionNew> const& pixCluH,
+                              uint32_t nPix,
+                              ::mkfitdev::DeviceHitRawSoA::View rawView,
+                              LegacyPixelColumns& cols,
+                              std::vector<TrackingRecHit const*>* indexToHit) {
+      const auto& pixClu = *pixCluH;
+      uint32_t* src = rawView.metadata().addressOf_srcRow();
+      uint32_t* spans = rawView.metadata().addressOf_spans();
+      for (uint32_t i = 0; i < nPix; ++i)
+        src[i] = ::mkfitdev::kNoHit;
+      cols.resize(nPix);
+      if (indexToHit && !pixRH.empty())
+        indexToHit->resize(nPix, nullptr);
+      for (const auto& ds : pixRH) {
+        if (ds.empty())
+          continue;
+        const uint32_t gind = ds.begin()->det()->index();
+        for (const auto& hit : ds) {
+          const auto ref = hit.firstClusterRef();
+          if (ref.id() != pixCluH.id())
+            throw cms::Exception("MkFitAlpakaEventOfHits") << "pixelClusters is not the collection of the rechits";
+          const uint32_t key = ref.index();
+          if (key >= nPix)
+            throw cms::Exception("MkFitAlpakaEventOfHits")
+                << "pixel cluster key " << key << " is not below " << nPix
+                << " (last rechit's key + 1 or the rechit count): the rechits are not in cluster-key order";
+          const auto& clu = pixClu.data()[key];
+          const auto lp = hit.localPosition();
+          const auto le = hit.localPositionError();
+          cols.xLocal[key] = lp.x();
+          cols.yLocal[key] = lp.y();
+          cols.xerrLocal[key] = le.xx();
+          cols.yerrLocal[key] = le.yy();
+          cols.detectorIndex[key] = uint16_t(gind);
+          src[key] = key;
+          spans[key] = uint32_t(clu.sizeX()) | (uint32_t(clu.sizeY()) << ::mkfitdev::kSpanYShift);
+          if (indexToHit)
+            (*indexToHit)[key] = &hit;
+        }
+      }
+    }
+
     // counters per job; the first event with a guard hit warns
     void checkGuard(unsigned long long evt, RawGuard const& guard) const {
       if (guard.keyMismatch == 0 && guard.positionSearch == 0)
@@ -425,24 +497,43 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                               ::mkfitdev::DeviceHitRawHostCollection const& raw,
                               uint32_t nPix,
                               uint32_t nStr,
-                              std::vector<::mkfitdev::LayerAxisInput> const& axes) const {
+                              std::vector<::mkfitdev::LayerAxisInput> const& axes,
+                              LegacyPixelColumns const& legacy) const {
       auto& queue = iEvent.queue();
       // per-module table: the ES product (one device copy per IOV)
       const ::mkfitdev::HitModuleDev* moduleTable = iSetup.getData(moduleTableToken_).data();
-      const auto& soa = iEvent.get(pixelSoAToken_);
-      const auto soaView = soa.const_view();
-      const auto hitsView = soaView.trackingHits();
-      const auto hitColumns = hitsView.metadata();  // refers to hitsView: keep the view alive
-      const uint32_t nSoa = soa.nHits();
+      // the pixel columns: the rechit SoA's, or the legacy rechits' (pixelSoA empty)
+      const float *colX, *colY, *colEX, *colEY;
+      const uint16_t* colDet;
+      uint32_t nSoa;
+      if (pixelSoAToken_.isUninitialized()) {
+        colX = legacy.xLocal.data();
+        colY = legacy.yLocal.data();
+        colEX = legacy.xerrLocal.data();
+        colEY = legacy.yerrLocal.data();
+        colDet = legacy.detectorIndex.data();
+        nSoa = nPix;
+      } else {
+        const auto& soa = iEvent.get(pixelSoAToken_);
+        const auto soaView = soa.const_view();
+        const auto hitsView = soaView.trackingHits();
+        const auto hitColumns = hitsView.metadata();  // refers to hitsView: keep the view alive
+        colX = hitColumns.addressOf_xLocal();
+        colY = hitColumns.addressOf_yLocal();
+        colEX = hitColumns.addressOf_xerrLocal();
+        colEY = hitColumns.addressOf_yerrLocal();
+        colDet = hitColumns.addressOf_detectorIndex();
+        nSoa = soa.nHits();
+      }
       mkfitdev::hits::DeviceHitInputs in{};
       in.nPixel = nPix;
       in.nStrip = nStr;
       if constexpr (mkfitdev::kCpuBackend) {
-        in.xLocal = hitColumns.addressOf_xLocal();
-        in.yLocal = hitColumns.addressOf_yLocal();
-        in.xerrLocal = hitColumns.addressOf_xerrLocal();
-        in.yerrLocal = hitColumns.addressOf_yerrLocal();
-        in.detectorIndex = hitColumns.addressOf_detectorIndex();
+        in.xLocal = colX;
+        in.yLocal = colY;
+        in.xerrLocal = colEX;
+        in.yerrLocal = colEY;
+        in.detectorIndex = colDet;
         in.modules = moduleTable;
         setRaw(in, raw.const_view());
         setOT(iEvent, in);
@@ -455,11 +546,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         auto dEX = cms::alpakatools::make_device_buffer<float[]>(queue, nSoa);
         auto dEY = cms::alpakatools::make_device_buffer<float[]>(queue, nSoa);
         auto dDet = cms::alpakatools::make_device_buffer<uint16_t[]>(queue, nSoa);
-        alpaka::memcpy(queue, dX, hostView(hitColumns.addressOf_xLocal(), nSoa));
-        alpaka::memcpy(queue, dY, hostView(hitColumns.addressOf_yLocal(), nSoa));
-        alpaka::memcpy(queue, dEX, hostView(hitColumns.addressOf_xerrLocal(), nSoa));
-        alpaka::memcpy(queue, dEY, hostView(hitColumns.addressOf_yerrLocal(), nSoa));
-        alpaka::memcpy(queue, dDet, hostView(hitColumns.addressOf_detectorIndex(), nSoa));
+        alpaka::memcpy(queue, dX, hostView(colX, nSoa));
+        alpaka::memcpy(queue, dY, hostView(colY, nSoa));
+        alpaka::memcpy(queue, dEX, hostView(colEX, nSoa));
+        alpaka::memcpy(queue, dEY, hostView(colEY, nSoa));
+        alpaka::memcpy(queue, dDet, hostView(colDet, nSoa));
         mkfitdev::hits::DeviceHitRawDeviceCollection rawD(queue, raw.view().metadata().size());
         alpaka::memcpy(queue, rawD.buffer(), raw.buffer());
         in.xLocal = dX.data();
