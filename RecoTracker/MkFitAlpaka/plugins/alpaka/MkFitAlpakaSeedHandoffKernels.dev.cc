@@ -45,6 +45,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
         };
         const uint32_t nPixel = mk.nPixel();
         const uint32_t nRows = mk.metadata().size();
+        // the pixel-track count: the legacy collection's size, or the pixel seed states' (one row per pixel track)
+        const int32_t nPixTracks = cfg.nPixTracks >= 0 ? cfg.nPixTracks : states.nTracks();
         // det table index of the hit (layer, index); -1: no mkFit row / layer / module
         auto detOf = [&](int layer, int index) -> int32_t {
           if (layer < 0 || layer >= cfg.nLayers || index < 0)
@@ -70,7 +72,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
           bool err = false;
           if (!isT5orT4) {
             e = int32_t(tcs.pixelSeedIndex()[r]);
-            if (tcs.pixelSeedIndex()[r] >= uint32_t(cfg.nPixTracks))
+            if (tcs.pixelSeedIndex()[r] >= uint32_t(nPixTracks))
               continue;  // no pixel seed: the TC is skipped (LSTOutputConverter throws)
             const int np = e < cfg.nStates ? states[e].nTotalHits() : 0;
             if (np < 2) {
@@ -106,6 +108,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
             q.nHot = nh;
             for (int k = 0; k < nh; ++k)
               q.hot[k] = hs[k].hot;
+            // the last hit's det and position (the pixel placeholder without the legacy pixel tracks)
+            q.det = nh > 0 ? hs[nh - 1].det : -1;
+            q.pos[0] = q.pos[1] = q.pos[2] = 0.f;
+            if (nh > 0) {
+              const int layer = hs[nh - 1].hot.layer;
+              const uint32_t row =
+                  layerIsPixel[layer] ? uint32_t(hs[nh - 1].hot.index) : nPixel + uint32_t(hs[nh - 1].hot.index);
+              q.pos[0] = mk[row].x();
+              q.pos[1] = mk[row].y();
+              q.pos[2] = mk[row].z();
+            }
             ri.kind = int8_t(kind);
           };
           auto writeHits = [&](ListHit const* hs, int nh) {
@@ -142,13 +155,39 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
               pixelSeed();
               continue;
             }
-            // the creator refit on the IT hits (host), which replaces the state and the hits; the row holds the pixel
-            // seed, LSTOutputConverter's fallback when the refit fails
+            // the creator refit on the IT hits, which replaces the state and the hits; the pixel seed is
+            // LSTOutputConverter's fallback when the refit fails
             ListHit it[kReqHits];
             int ni = 0;
             for (int k = 0; k < nPix && ni < kReqHits; ++k)
               if (!dets[list[k].det].isOT)
                 it[ni++] = list[k];
+            if (cfg.deviceRefit) {
+              if (ni < 2) {
+                // no creator seed from fewer than two hits (SeedFromConsecutiveHitsCreator): the pixel seed, if any
+                if (pixelSeedRow()) {
+                  ri.kind = kDevice;
+                } else {
+                  ri.pixTrack = -1;
+                  alpaka::atomicAdd(
+                      acc, &status->counter[::mkfitdev::kHandoffHostDrops], 1u, alpaka::hierarchy::Blocks{});
+                }
+                continue;
+              }
+              // the build module's LST seed fit makes the state (its pixel seed as the fallback: pixelTrackOfSeed)
+              writeHits(it, ni);
+              ri.pixTrack = e;
+              for (int k = 0; k < 6; ++k)
+                rows[r].params().v[k] = 0.f;
+              for (int k = 0; k < 21; ++k)
+                rows[r].errors().v[k] = 0.f;
+              for (int k = 0; k < 6; ++k)
+                rows[r].errors().v[k * (k + 1) / 2 + k] = 1.f;
+              rows[r].charge() = ::mkfitdev::lstseeds::kCreatorFitCharge;
+              ri.kind = kDevice;
+              continue;
+            }
+            // on the host: the row holds the pixel seed for the fallback
             if (!pixelSeedRow()) {
               writeHits(it, ni);
               ri.pixTrack = -1;

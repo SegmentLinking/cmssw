@@ -5,6 +5,10 @@
 # Without scheduled readers of the host hit wrappers, the device EventOfHits' pixel rows are in pixel rechit SoA order
 # (pixelRowsFromSoA: no legacy pixel input on the device path); hltMkFitSiPixelHits is then the host map of those rows
 # to the legacy pixel rechits (MkFitAlpakaPixelClusterIndexToHit, unscheduled: run for its host readers only).
+# The device LST input numbers the pixel tracks on the device as hltPhase2PixelTracks does (hltMkFitPixelTrackCount: the
+# host counts of the device pixel tracks) and the seed hand-off leaves the pure-pLS creator refits to the build module's
+# LST seed fit: the device path reads no product of the legacy pixel chain (hltSiPixelClusters -> hltSiPixelRecHits ->
+# hltMkFitSiPixelHits, hltPhase2PixelTracks); those run only for their other readers.
 import FWCore.ParameterSet.Config as cms
 from HeterogeneousCore.AlpakaCore.functions import makeSerialClone
 
@@ -28,6 +32,7 @@ PIXEL_TRACKS_CA = 'hltPhase2PixelTracksSoA'
 PIXEL_SEEDS = 'hltInitialStepSeeds'
 LST_INPUT = 'hltInputLST'
 LST_INPUT_DEVICE = 'hltInputLSTDevice'
+PIXEL_TRACK_COUNT = 'hltMkFitPixelTrackCount'
 LST_SEEDS = 'hltInitialStepTrajectorySeedsLST'
 MKFIT_SEEDS = 'hltInitialStepMkFitSeeds'
 OUTCONV_STATES = 'hltInitialStepOutConvStates'
@@ -669,6 +674,22 @@ def _lstInputDevice(process):
                          **_creatorSettings(process, seeds.SeedCreatorPSet, PIXEL_SEEDS))
     setattr(process, LST_INPUT_DEVICE, dev)
     eoh.producePixelSrcRows = cms.bool(True)
+    if getattr(eoh, 'pixelRowsFromSoA', cms.bool(False)).value():
+        # the EventOfHits' pixel rows are the SoA rows: pixelSrcRows is the exact identity, no legacy pixel rechits
+        dev.pixelRecHits = cms.InputTag('')
+    # the pixel tracks' index (seedIdx = the hltPhase2PixelTracks index) made on the device when the converter's
+    # selection is the one emulated (quality >= tight as the LST input's, every such finite track converted)
+    if (tracks.type_() == 'PixelTrackProducerFromSoAAlpaka' and tracks.trackSrc.value() == dev.pixelTracksSoA.value()
+            and getattr(tracks, 'minQuality', cms.string('loose')).value() == 'tight'
+            and getattr(tracks, 'minNumberOfHits', cms.int32(0)).value() <= 3
+            and getattr(tracks, 'minNumberOfPixelHits', cms.int32(0)).value() <= 0
+            and not getattr(tracks, 'requireQuadsFromConsecutiveLayers', cms.bool(False)).value()):
+        setattr(process, PIXEL_TRACK_COUNT, cms.EDProducer('MkFitAlpakaPixelTrackCountProducer@alpaka',
+                                                           pixelTracksSoA=dev.pixelTracksSoA,
+                                                           minQuality=cms.string('tight')))
+        process.hltMkFitAlpakaTask.add(getattr(process, PIXEL_TRACK_COUNT))
+        dev.pixelTracks = cms.InputTag('')
+        dev.pixelTrackCount = cms.InputTag(PIXEL_TRACK_COUNT)
     # read before LST: no scheduling on the mkFit seeds
     eoh.seeds = cms.InputTag('')
     seq = process.HLTInitialStepSequence
@@ -703,7 +724,10 @@ def _seedHandoff(process):
                              lstOutput=lstSeeds.lstOutput,
                              pixelSeedStates=build.pixelSeedStates,
                              eventOfHits=build.eventOfHits,
-                             pixelTracks=cms.InputTag('hltPhase2PixelTracks'),
+                             # no legacy pixel tracks: the count from pixelSeedStates, the pure-pLS creator refits by
+                             # the build module's LST seed fit (fallback: pixelTracks = hltPhase2PixelTracks, with
+                             # pixelHits = hltMkFitSiPixelHits for EventOfHits pixel rows in SoA order)
+                             pixelTracks=cms.InputTag(''),
                              otClusters=cms.InputTag(OT_CLUSTERS),
                              Phase2StripCPE=getattr(process, OT_RECHITS).Phase2StripCPE,
                              includeFourthHit=cms.bool(fourthHit),
@@ -711,9 +735,6 @@ def _seedHandoff(process):
                              maxITHitsToDropOTHitsPurePLS=lstSeeds.maxITHitsToDropOTHitsPurePLS,
                              SeedCreatorPSet=lstSeeds.SeedCreatorPSet.clone())
     setattr(process, MKFIT_SEEDS, handoff)
-    if getattr(getattr(process, EOH), 'pixelRowsFromSoA', cms.bool(False)).value():
-        # the host requests' pixel hits are matched through the map of the SoA-order rows to the legacy rechits
-        handoff.pixelHits = cms.InputTag(PIX_HITS)
     for name, value in _creatorSettings(process, lstSeeds.SeedCreatorPSet, LST_SEEDS).items():
         setattr(build, name, value)
     # the creator refits the pixel hits with the track angles (its TTRHBuilder): the device seed fit with the device

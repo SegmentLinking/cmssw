@@ -2,7 +2,10 @@
 #define RecoTracker_MkFitAlpaka_plugins_alpaka_MkFitAlpakaSeedHandoffKernels_h
 
 // The device seed hand-off: LST track candidates -> mkFit seed rows (TrackSoA as the carrier) with the per-TC body of
-// LSTOutputConverter; rows whose state needs CMSSW host objects (creator refit, placeholder states) go to the host.
+// LSTOutputConverter; rows whose state needs CMSSW host objects (placeholder states; with the legacy pixel tracks also
+// the dropOTHitsPurePLS creator refit) go to the host. Without the legacy pixel tracks (deviceRefit) the creator refit
+// of a dropOTHitsPurePLS pLS is left to the build module's LST seed fit (the device creator emulation, with its pixel
+// seed as the fallback when the fit fails, as LSTOutputConverter).
 
 #include <cstdint>
 
@@ -56,16 +59,21 @@ namespace mkfitdev::handoff {
     int32_t kind;  // RowKind
     int32_t nHot;  // hits below (refit: the IT hits in list order; state rows: the last hit)
     ::mkfitdev::HitOnTrack hot[kReqHits];
+    // state rows: the last hit's det table index (layerBase[layer] + detIDinLayer) and its EventOfHits global position,
+    // for the pixel placeholder state without the legacy pixel tracks
+    int32_t det;
+    float pos[3];
   };
 
   struct HandoffConfig {
-    int32_t nPixTracks;        // pixel tracks of the event (pixelSeedIndex range)
+    int32_t nPixTracks;        // pixel tracks of the event (pixelSeedIndex range); < 0: states.nTracks()
     int32_t nStates;           // rows of the pixelSeedStates product
     int32_t nLayers;           // mkFit layers
     int32_t includeFourthHit;  // as SeedGeneratorFromProtoTracksEDProducer
     int32_t dropOTHitsPurePLS;
     int32_t maxITHitsToDrop;
     int32_t maxHostRequests;  // capacity of the host request list
+    int32_t deviceRefit;      // the dropOTHitsPurePLS creator refits by the build module's LST seed fit (no host refit)
   };
 
   // a state made on the host for output row `row`
@@ -91,7 +99,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::handoff {
   using namespace ::mkfitdev::handoff;
 
   // one thread per TC row: its seed row in `rows` (uncompacted), info[r] and the host requests, from the TCs and the
-  // pixel seed states and hit lists of `states`; request overflows and error rows go to `status`
+  // pixel seed states and hit lists of `states` (and, with cfg.nPixTracks < 0, the pixel-track count in its nTracks);
+  // request overflows and error rows go to `status`
   void launchHandoffRows(Queue& queue,
                          ::lst::TrackCandidatesBaseConst tcs,
                          uint32_t tcCapacity,

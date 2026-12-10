@@ -1,5 +1,11 @@
 // The LST track candidates become the build module's device seed rows; acquire() copies back one small record per TC,
 // produce() makes the requested states with LSTOutputConverter's CMSSW objects and compacts the rows in TC order.
+// Pixel tracks: without 'pixelTracks' (default) nothing of the legacy pixel chain is read: the pixel-track count is the
+// pixel seed states' nTracks, the dropOTHitsPurePLS creator refits are left to the build module's LST seed fit (the
+// device creator emulation, with the pixel seed as its fallback), a pixel placeholder state is made from the EventOfHits
+// position and the geometry. With 'pixelTracks' (fallback): the legacy count, host refits with the SeedCreator on the
+// legacy pixel tracks' TrackingRecHits (matched through 'pixelHits' when the EventOfHits' pixel rows are not the
+// cluster keys).
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -156,7 +162,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           lstToken_(consumes(cfg.getParameter<edm::InputTag>("lstOutput"))),
           statesToken_(consumes(cfg.getParameter<edm::InputTag>("pixelSeedStates"))),
           eohToken_(consumes(cfg.getParameter<edm::InputTag>("eventOfHits"))),
-          pixelTracksToken_(consumes(cfg.getParameter<edm::InputTag>("pixelTracks"))),
           otClustersToken_(consumes(cfg.getParameter<edm::InputTag>("otClusters"))),
           otCpeToken_(esConsumes(cfg.getParameter<edm::ESInputTag>("Phase2StripCPE"))),
           mfToken_(esConsumes()),
@@ -178,8 +183,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                               << maxITHitsToDrop_ << " > the request capacity " << kReqHits;
       if (maxHostRequests_ < 1)
         throw cms::Exception("Configuration") << "MkFitAlpakaSeedHandoff: maxHostRequests must be at least 1";
-      if (auto const& t = cfg.getParameter<edm::InputTag>("pixelHits"); !t.label().empty())
-        pixelHitsToken_ = consumes(t);
+      if (auto const& t = cfg.getParameter<edm::InputTag>("pixelTracks"); !t.label().empty()) {
+        pixelTracksToken_ = consumes(t);
+        if (auto const& h = cfg.getParameter<edm::InputTag>("pixelHits"); !h.label().empty())
+          pixelHitsToken_ = consumes(h);
+      }
     }
 
     static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
@@ -188,13 +196,18 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<edm::InputTag>("pixelSeedStates", edm::InputTag("hltInputLSTDevice", "pixelSeedStates"))
           ->setComment("device pLS states + pixel seed hit lists per pixel track (hltInputLSTDevice)");
       desc.add<edm::InputTag>("eventOfHits", edm::InputTag("hltMkFitEventOfHits"));
-      desc.add<edm::InputTag>("pixelTracks", edm::InputTag("hltPhase2PixelTracks"));
+      desc.add<edm::InputTag>("pixelTracks", edm::InputTag(""))
+          ->setComment(
+              "fallback: the legacy pixel tracks (their count; the dropOTHitsPurePLS creator refits and the pixel "
+              "placeholder states on the host from their TrackingRecHits). Empty: no legacy pixel input (the count "
+              "from pixelSeedStates' nTracks, the refits by the build module's LST seed fit, the placeholders from the "
+              "EventOfHits)");
       desc.add<edm::InputTag>("otClusters", edm::InputTag("hltSiPhase2Clusters"));
       desc.add<edm::InputTag>("pixelHits", edm::InputTag(""))
           ->setComment(
               "the map of the EventOfHits' pixel rows to the legacy pixel rechits when the rows are not the cluster "
               "keys (EventOfHits pixelRowsFromSoA): the host requests' pixel hits are matched by the rows' clusters; "
-              "empty: rows = cluster keys");
+              "empty: rows = cluster keys. Read only with pixelTracks");
       desc.add<edm::ESInputTag>("Phase2StripCPE", edm::ESInputTag("phase2StripCPEESProducer", "Phase2StripCPE"));
       desc.add<bool>("includeFourthHit", true);
       desc.add<bool>("dropOTHitsPurePLS", true);
@@ -222,7 +235,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       cap_ = uint32_t(tcs.const_view().metadata().size());
       DevTables const& devTables = tables(queue, iSetup);
       HandoffConfig cfg{};
-      cfg.nPixTracks = int32_t(iEvent.get(pixelTracksToken_).size());
+      const bool legacy = !pixelTracksToken_.isUninitialized();
+      cfg.nPixTracks = legacy ? int32_t(iEvent.get(pixelTracksToken_).size()) : -1;
+      cfg.deviceRefit = !legacy;
       cfg.nStates = int32_t(states.const_view().metadata().size());
       cfg.nLayers = devTables.nLayers;
       cfg.includeFourthHit = includeFourthHit_;
@@ -277,7 +292,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         mkFitGeom_ = &iSetup.getData(mkFitGeomToken_);
         auto const& mf = iSetup.getData(mfToken_);
         auto const& geom = iSetup.getData(tGeomToken_);
-        auto const& pixelTracks = iEvent.get(pixelTracksToken_);
+        static const reco::TrackCollection kNoTracks;
+        const bool legacy = !pixelTracksToken_.isUninitialized();
+        auto const& pixelTracks = legacy ? iEvent.get(pixelTracksToken_) : kNoTracks;
         pixelRowHits_ = pixelHitsToken_.isUninitialized() ? nullptr : &iEvent.get(pixelHitsToken_).hits();
         std::optional<Phase2TrackerRecHitOnDemand> otOnDemand;
         for (int32_t q = 0; q < nReq; ++q) {
@@ -292,6 +309,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
             const auto hit = otOnDemand->make(uint32_t(r.hot[0].index));
             convert(placeholder(hit.localPosition(), hit.geographicalId().rawId()), &hit.det()->surface(), mf, hs);
             ok = true;
+          } else if (!legacy && r.kind == kHostPixState) {
+            // the placeholder on the last hit's module at its EventOfHits position (no legacy pixel rechit)
+            if (auto const* det = pixelDet(r, geom)) {
+              const auto lp = det->surface().toLocal(GlobalPoint(r.pos[0], r.pos[1], r.pos[2]));
+              convert(placeholder(LocalPoint(lp.x(), lp.y()), det->geographicalId().rawId()), &det->surface(), mf, hs);
+              ok = true;
+            }
           } else if (r.e >= 0 && size_t(r.e) < pixelTracks.size()) {
             auto const hits = trackHits(pixelTracks[r.e], r, geom);
             if (int(hits.size()) == r.nHot) {
@@ -438,6 +462,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       return out;
     }
     int mkFitLayer(DetId id) const { return mkFitGeom_ ? mkFitGeom_->mkFitLayerNumber(id) : -1; }
+    // the module of a state request's last hit (det table index = the mkFit layer's first row + short id in the layer)
+    GeomDet const* pixelDet(HostReq const& r, TrackerGeometry const& geom) const {
+      if (r.nHot < 1 || r.det < 0 || !mkFitGeom_)
+        return nullptr;
+      auto const& ti = mkFitGeom_->trackerInfo();
+      const int layer = r.hot[r.nHot - 1].layer;
+      if (layer < 0 || layer >= ti.n_layers())
+        return nullptr;
+      int base = 0;
+      for (int l = 0; l < layer; ++l)
+        base += ti[l].n_modules();
+      const int sid = r.det - base;
+      if (sid < 0 || sid >= ti[layer].n_modules())
+        return nullptr;
+      return geom.idToDet(DetId(ti[layer].module_info(sid).detid));
+    }
     // the cluster key of an mkFit hit index (pixel: the key of the row's legacy rechit with pixelHits)
     uint32_t clusterKey(BaseTrackerRecHit const& b, int index) const {
       if (!pixelRowHits_ || !b.firstClusterRef().isPixel())
@@ -480,7 +520,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const device::EDGetToken<lst::TrackCandidatesBaseDeviceCollection> lstToken_;
     const device::EDGetToken<mkfitdev::TrackSoADeviceCollection> statesToken_;
     const device::EDGetToken<mkfitdev::EventOfHitsDeviceCollection> eohToken_;
-    const edm::EDGetTokenT<reco::TrackCollection> pixelTracksToken_;
+    edm::EDGetTokenT<reco::TrackCollection> pixelTracksToken_;  // fallback only
     const edm::EDGetTokenT<Phase2TrackerCluster1DCollectionNew> otClustersToken_;
     edm::EDGetTokenT<MkFitClusterIndexToHit> pixelHitsToken_;
     std::vector<TrackingRecHit const*> const* pixelRowHits_ = nullptr;  // this event's (produce)

@@ -68,8 +68,8 @@ def runScenario(scenario):
               '%s: device seeds, the status of the LST input and the hand-off in the build status' % what)
         check(process.hltLST.lstInput.getModuleLabel() == mkFitAlpaka.LST_INPUT_DEVICE,
               '%s: LST reads the device LST input' % what)
-        # EventOfHits pixel rows in pixel rechit SoA order, the host map of the rows (unscheduled), the device CPE from
-        # the SoA
+        # the legacy pixel chain off the device path: EventOfHits pixel rows in pixel rechit SoA order, the host map of
+        # the rows (unscheduled), the device CPE from the SoA, no legacy pixel input of the LST input and the hand-off
         eoh = getattr(process, mkFitAlpaka.EOH)
         pix = getattr(process, mkFitAlpaka.PIX_HITS)
         check(eoh.pixelRowsFromSoA.value() and pix.type_() == 'MkFitAlpakaPixelClusterIndexToHit'
@@ -78,6 +78,18 @@ def runScenario(scenario):
               and all(getattr(process, label).pixelSoA.value() == eoh.pixelSoA.value()
                       for label in (mkFitAlpaka.FIT_DEVICE, mkFitAlpaka.BUILD_DEVICE)),
               '%s: EventOfHits pixel rows in SoA order, %s the host map of its rows' % (what, mkFitAlpaka.PIX_HITS))
+        lstInput = getattr(process, mkFitAlpaka.LST_INPUT_DEVICE)
+        handoff = getattr(process, mkFitAlpaka.MKFIT_SEEDS)
+        lstInputLegacy = [name for name in ('pixelRecHits', 'pixelTracks')
+                          if hasattr(lstInput, name) and getattr(lstInput, name).getModuleLabel() != '']
+        if hasattr(lstInput, 'pixelTracksSoA'):  # the pixel-track CA: the device index from the device counts
+            count = getattr(process, mkFitAlpaka.PIXEL_TRACK_COUNT, None)
+            if lstInput.pixelTrackCount.getModuleLabel() != mkFitAlpaka.PIXEL_TRACK_COUNT or count is None or \
+                    count.type_() != 'MkFitAlpakaPixelTrackCountProducer@alpaka':
+                lstInputLegacy.append('pixelTrackCount')
+        check(not lstInputLegacy and handoff.pixelTracks.getModuleLabel() == '',
+              '%s: no legacy pixel input of the LST input (%s) and the hand-off (%s)'
+              % (what, lstInputLegacy, handoff.pixelTracks.getModuleLabel()))
 
     def creatorSettings(module):
         return (module.seedCreatorMinOneOverPtError.value(), module.seedCreatorOriginTransverseErrorMultiplier.value(),

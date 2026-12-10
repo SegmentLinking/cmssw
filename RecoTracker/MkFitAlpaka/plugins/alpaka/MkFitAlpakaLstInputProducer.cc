@@ -5,6 +5,11 @@
 // the rows' states are taken as the seed creator's output (+ the beam-line PCA), the pLS rules are those of the pixel
 // tracks, the pixel-track inputs are not read and 'pixelSeedStates' is a copy of the rows. Optional
 // pixelSeedsPLSStates: per row another state for the pLS (e.g. at the last pixel hit of a seed ending on an OT hit).
+// Pixel tracks: seedIdx = the edm pixel track index, numbered on the device as PixelTrackProducerFromSoAAlpaka numbers
+// its tracks (descending pT of the converted ones; the counts from 'pixelTrackCount', MkFitAlpakaPixelTrackCountProducer),
+// or (fallback, 'pixelTracks') from its SoA->edm map. The pixel SoA row -> cluster key map: the inverse of the device
+// EventOfHits' 'pixelSrcRows' (the identity with its pixelRowsFromSoA), or (fallback, 'pixelRecHits') a host pass over
+// the legacy pixel rechits; without the fallbacks no product of the legacy pixel chain is read.
 #include <Eigen/Core>  // before any SoA header (Eigen columns of TracksSoA)
 #include <algorithm>
 #include <memory>
@@ -18,6 +23,7 @@
 #include "DataFormats/TrackerRecHit2D/interface/SiPixelRecHitCollection.h"
 #include "DataFormats/Phase2TrackerCluster/interface/Phase2TrackerCluster1D.h"
 #include "DataFormats/SiPixelCluster/interface/SiPixelCluster.h"
+#include "FWCore/MessageLogger/interface/MessageLogger.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
@@ -60,6 +66,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         : SynchronizingEDProducer<>(cfg),
           ptCut_(cfg.getParameter<double>("ptCut")),
           seedsMode_(!cfg.getParameter<edm::InputTag>("pixelSeeds").label().empty()),
+          checkIndex_(cfg.getParameter<bool>("checkPixelTrackIndex")),
           otCluToken_(consumes(cfg.getParameter<edm::InputTag>("otClusters"))),
           bsToken_(consumes(cfg.getParameter<edm::InputTag>("beamSpot"))),
           outToken_(produces()),
@@ -81,18 +88,33 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         }
         return;
       }
-      // the pixel-track (CA) inputs
-      pixToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelRecHits"));
-      pixCluToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelClusters"));
-      pixHMSToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelRecHits"));
+      // the pixel-track (CA) inputs; the legacy pixel rechits / clusters (pixelRecHits not empty) only for the SoA
+      // row -> cluster key map when pixelSrcRows is not given or empty
+      if (auto const& t = cfg.getParameter<edm::InputTag>("pixelSrcRows"); !t.label().empty())
+        srcRowsToken_ = consumes(t);
+      if (auto const& t = cfg.getParameter<edm::InputTag>("pixelRecHits"); !t.label().empty()) {
+        pixToken_ = consumes(t);
+        pixCluToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelClusters"));
+        pixHMSToken_ = consumes(t);
+      } else if (srcRowsToken_.isUninitialized()) {
+        throw cms::Exception("Configuration") << "MkFitAlpakaLstInput: neither pixelSrcRows nor pixelRecHits";
+      }
       otHMSToken_ = consumes(cfg.getParameter<edm::InputTag>("otRecHitsSoA"));
       mfToken_ = esConsumes();
       eohToken_ = consumes(cfg.getParameter<edm::InputTag>("eventOfHits"));
       tracksDevToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelTracksSoA"));
-      indToEdmToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelTracks"));
-      recoTracksToken_ = consumes(cfg.getParameter<edm::InputTag>("pixelTracks"));
-      if (auto const t = cfg.getParameter<edm::InputTag>("pixelSrcRows"); !t.label().empty())
-        srcRowsToken_ = consumes(t);
+      if (auto const& t = cfg.getParameter<edm::InputTag>("pixelTracks"); !t.label().empty()) {
+        indToEdmToken_ = consumes(t);
+        recoTracksToken_ = consumes(t);
+      }
+      if (auto const& c = cfg.getParameter<edm::InputTag>("pixelTrackCount");
+          !c.label().empty() && (indToEdmToken_.isUninitialized() || checkIndex_))
+        countToken_ = consumes(c);
+      if (indToEdmToken_.isUninitialized() && countToken_.isUninitialized())
+        throw cms::Exception("Configuration") << "MkFitAlpakaLstInput: neither pixelTracks nor pixelTrackCount";
+      if (checkIndex_ && (indToEdmToken_.isUninitialized() || countToken_.isUninitialized()))
+        throw cms::Exception("Configuration")
+            << "MkFitAlpakaLstInput: checkPixelTrackIndex needs pixelTracks and pixelTrackCount";
       keyStartToken_ = consumes(cfg.getParameter<edm::InputTag>("otCAKeyStart"));
     }
 
@@ -100,7 +122,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       edm::ParameterSetDescription desc;
       desc.add<double>("ptCut", 0.8);
       desc.add<edm::InputTag>("pixelTracks", edm::InputTag("hltPhase2PixelTracks"))
-          ->setComment("seedIdx = index in these edm pixel tracks (their SoA->edm map)");
+          ->setComment(
+              "fallback: seedIdx = index in these edm pixel tracks (their SoA->edm map). Empty: the index is made on "
+              "the device (pixelTrackCount)");
+      desc.add<edm::InputTag>("pixelTrackCount", edm::InputTag(""))
+          ->setComment(
+              "without pixelTracks: {SoA nTracks, converted tracks} of pixelTracksSoA (the same minQuality; "
+              "MkFitAlpakaPixelTrackCountProducer); seedIdx = the descending-pT rank among the converted tracks, as "
+              "PixelTrackProducerFromSoAAlpaka (minNumberOfHits <= 3, minNumberOfPixelHits 0, no "
+              "requireQuadsFromConsecutiveLayers)");
+      desc.add<bool>("checkPixelTrackIndex", false)
+          ->setComment(
+              "validation: with pixelTracks and pixelTrackCount, the device index is used and compared with "
+              "pixelTracks' map (LogError per event with differences)");
       desc.add<edm::InputTag>("otSoA", edm::InputTag("hltMkFitAlpakaOTRecHits"))
           ->setComment("OT hits from this device OT rechit SoA (MkFitAlpakaOTRecHitsProducer)");
       desc.add<edm::InputTag>("otSoAQueue", edm::InputTag(""))
@@ -111,18 +145,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment("device EventOfHits (hits)");
       desc.add<edm::ESInputTag>("esData", edm::ESInputTag("", "hltMkFitAlpakaES"))
           ->setComment("MkFitAlpaka ES product");
-      desc.add<edm::InputTag>("pixelRecHits", edm::InputTag("hltSiPixelRecHits"));
+      desc.add<edm::InputTag>("pixelRecHits", edm::InputTag("hltSiPixelRecHits"))
+          ->setComment(
+              "fallback: the legacy pixel rechits (and their hitsModuleStart) for the host pass when pixelSrcRows is "
+              "not given or empty; empty tag: not read (pixelSrcRows exact, e.g. the identity of the EventOfHits' "
+              "SoA-order rows)");
       desc.add<edm::InputTag>("otClusters", edm::InputTag("hltSiPhase2Clusters"))
           ->setComment("the clusters of the OT rechits");
       desc.add<edm::InputTag>("pixelClusters", edm::InputTag("hltSiPixelClusters"))
-          ->setComment("the clusters of the pixel rechits");
+          ->setComment("the clusters of the pixel rechits (with pixelRecHits)");
       desc.add<edm::InputTag>("otCAKeyStart", edm::InputTag("hltMkFitAlpakaOTRecHits", "caKeyStart"))
           ->setComment(
               "the first OT cluster key per P module from the producer of otRecHitsSoA: the CA-row -> key map");
       desc.add<edm::InputTag>("pixelSrcRows", edm::InputTag(""))
           ->setComment(
               "the device EventOfHits' pixel key -> SoA row map (producePixelSrcRows), inverted here instead of the "
-              "host pass over the pixel rechits; empty tag or empty map: the host pass");
+              "host pass over the legacy pixel rechits (empty tag or empty map: the host pass, which needs "
+              "pixelRecHits)");
       desc.add<edm::InputTag>("otRecHitsSoA", edm::InputTag("hltMkFitAlpakaOTRecHits", "ca"))
           ->setComment("the module starts of the CA OT hits (the pixel and OT rechits of the pixel tracks)");
       desc.add<edm::InputTag>("pixelTracksSoA", edm::InputTag("hltPhase2PixelTrackTorchHighPuritySelector"));
@@ -155,12 +194,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         return;
       }
       auto& queue = iEvent.queue();
-      auto const& pixHits = iEvent.get(pixToken_);
-      auto const& pixHMS = iEvent.get(pixHMSToken_);
       auto const& otHMS = iEvent.get(otHMSToken_);
       auto const& bs = iEvent.get(bsToken_);
       auto const& otClu = iEvent.get(otCluToken_);
-      auto const& pixClu = iEvent.get(pixCluToken_);
 
       // ---- host staging: OT-SoA row -> legacy OT index, pixel SoA row -> legacy cluster key (as
       //      PixelTrackProducerFromSoAAlpaka's hitmap, inverted)
@@ -192,14 +228,21 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         }
       }
       // pixel SoA row -> cluster key: the inverse of the device EventOfHits' key -> row map when it is exact (the same
-      // moduleStart[det] + originalId of the same rechits and clusters), else the host pass over the pixel rechits
+      // moduleStart[det] + originalId of the same rechits and clusters; the identity with the EventOfHits' pixel rows in
+      // SoA order), else the host pass over the legacy pixel rechits
       std::vector<uint32_t> const* srcRows = srcRowsToken_.isUninitialized() ? nullptr : &iEvent.get(srcRowsToken_);
-      if (srcRows && !srcRows->empty()) {
-        const uint32_t nKeys = srcRows->size();
+      if ((srcRows && !srcRows->empty()) || pixToken_.isUninitialized()) {
+        const uint32_t nKeys = srcRows ? srcRows->size() : 0;
+        if (nKeys == 0 && nPixelSoA > 0)
+          throw cms::Exception("MkFitAlpakaLstInput")
+              << "empty pixelSrcRows for " << nPixelSoA << " pixel rechits and no pixelRecHits for the host pass";
         for (uint32_t k = 0; k < nKeys; ++k)
           if (const uint32_t soa = (*srcRows)[k]; soa < nPixelSoA)
             pixKey[soa] = k;
       } else {
+        auto const& pixHits = iEvent.get(pixToken_);
+        auto const& pixHMS = iEvent.get(pixHMSToken_);
+        auto const& pixClu = iEvent.get(pixCluToken_);
         for (auto const& ds : pixHits) {
           if (ds.empty())
             continue;
@@ -230,19 +273,24 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       alpaka::memcpy(queue, *dOtKey_, *hOtKey_);
       alpaka::memcpy(queue, *dPixKey_, *hPixKey_);
 
-      // ---- SoA track -> edm track index (PixelTrackProducerFromSoAAlpaka's map); the kernels stop at its size
+      // ---- SoA track -> edm track index: PixelTrackProducerFromSoAAlpaka's map (fallback), or made on the device with
+      //      the same numbering; the kernels stop at the map's size (the SoA's nTracks)
       const ::reco::TrackBlocksConstView tracksView = iEvent.get(tracksDevToken_).const_view();
-      {
-        auto const& i2e = iEvent.get(indToEdmToken_);
-        nStates_ = int32_t(iEvent.get(recoTracksToken_).size());
-        const uint32_t n = std::max<uint32_t>(i2e.size(), 1);
-        hSeedOf_.emplace(cms::alpakatools::make_host_buffer<int32_t[]>(queue, n));
-        for (uint32_t t = 0; t < n; ++t)
-          hSeedOf_->data()[t] = (t < i2e.size() && i2e[t] < uint32_t(nStates_)) ? int32_t(i2e[t]) : -1;
-        dSeedOf_.emplace(cms::alpakatools::make_device_buffer<int32_t[]>(queue, n));
-        alpaka::memcpy(queue, *dSeedOf_, *hSeedOf_);
-        maxTracks_ = std::min<uint32_t>(tracksView.tracks().metadata().size(), n);
+      std::vector<uint32_t> const* i2e = indToEdmToken_.isUninitialized() ? nullptr : &iEvent.get(indToEdmToken_);
+      std::vector<unsigned int> const* cnt = countToken_.isUninitialized() ? nullptr : &iEvent.get(countToken_);
+      checkI2E_ = nullptr;
+      if (checkIndex_) {
+        // validation: the device index is used, the legacy map kept for the comparison in produce
+        checkI2E_ = i2e;
+        checkNTrk_ = iEvent.get(recoTracksToken_).size();
+        i2e = nullptr;
       }
+      if (cnt && cnt->size() != 2)
+        throw cms::Exception("MkFitAlpakaLstInput") << "pixelTrackCount has " << cnt->size() << " entries, expected 2";
+      const uint32_t capacity = tracksView.tracks().metadata().size();
+      const uint32_t nMap = i2e ? uint32_t(i2e->size()) : std::min<uint32_t>((*cnt)[0], capacity);
+      nSeedMap_ = std::max<uint32_t>(nMap, 1);
+      maxTracks_ = std::min<uint32_t>(capacity, nSeedMap_);
       const uint32_t nChunks = cms::alpakatools::divide_up_by(maxTracks_, ::mkfitdev::lstin::kScanChunk);
       const uint32_t bufTracks = std::max<uint32_t>(maxTracks_, 1);
       dScratch_.emplace(cms::alpakatools::make_device_buffer<PLS[]>(queue, bufTracks));
@@ -251,6 +299,32 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       const uint32_t nCounts = ::mkfitdev::lstin::kNCounts + 2 * nChunks;
       dCounts_.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue, nCounts));
       alpaka::memset(queue, *dCounts_, 0);
+      dSeedOf_.emplace(cms::alpakatools::make_device_buffer<int32_t[]>(queue, nSeedMap_));
+      if (i2e) {
+        nStates_ = int32_t(iEvent.get(recoTracksToken_).size());
+        hSeedOf_.emplace(cms::alpakatools::make_host_buffer<int32_t[]>(queue, nSeedMap_));
+        for (uint32_t t = 0; t < nSeedMap_; ++t)
+          hSeedOf_->data()[t] = (t < i2e->size() && (*i2e)[t] < uint32_t(nStates_)) ? int32_t((*i2e)[t]) : -1;
+        alpaka::memcpy(queue, *dSeedOf_, *hSeedOf_);
+      } else {
+        // the same index made on the device: the descending-pT rank of the converted tracks (kCountIndexed: their
+        // number)
+        dIndexScratch_.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(
+            queue, ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin::pixelTrackIndexScratchSize(nMap)));
+        ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstin::launchPixelTrackIndex(
+            queue,
+            tracksView,
+            nMap,
+            static_cast<int>(pixelTrack::Quality::tight),
+            dSeedOf_->data(),
+            dIndexScratch_->data(),
+            dCounts_->data() + ::mkfitdev::lstin::kCountIndexed);
+        nStates_ = int32_t((*cnt)[1]);
+        if (checkIndex_) {
+          hSeedOf_.emplace(cms::alpakatools::make_host_buffer<int32_t[]>(queue, nSeedMap_));
+          alpaka::memcpy(queue, *hSeedOf_, *dSeedOf_);
+        }
+      }
 
       // ---- the device creator on the pixel-track hits, its state at the beam-line PCA
       auto const ev = iEvent.get(eohToken_).const_view();
@@ -383,6 +457,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     void produce(device::Event& iEvent, device::EventSetup const& iSetup) override {
       auto& queue = iEvent.queue();
       uint32_t const* hCounts = hCounts_->data();
+      if (!seedsMode_ && checkIndex_) {
+        uint32_t nDiff = 0, nT = 0;
+        auto const& i2e = *checkI2E_;
+        for (uint32_t t = 0; t < nSeedMap_; ++t) {
+          const int32_t legacy = (t < i2e.size() && i2e[t] < checkNTrk_) ? int32_t(i2e[t]) : -1;
+          nT += legacy >= 0;
+          nDiff += legacy != hSeedOf_->data()[t];
+        }
+        nCheckEv_ += 1;
+        nCheckDiffEv_ += nDiff > 0;
+        nCheckDiff_ += nDiff;
+        if (nDiff > 0 || nT != uint32_t(nStates_))
+          edm::LogError("MkFitAlpakaLstInput") << "checkPixelTrackIndex: event " << iEvent.id().event() << ": " << nDiff
+                                               << " SoA tracks with another index, legacy tracks " << nT << " ("
+                                               << checkNTrk_ << "), device " << nStates_;
+      }
+      if (!seedsMode_ && (indToEdmToken_.isUninitialized() || checkIndex_) &&
+          int32_t(hCounts[::mkfitdev::lstin::kCountIndexed]) != nStates_)
+        throw cms::Exception("MkFitAlpakaLstInput")
+            << "device pixel-track index: " << hCounts[::mkfitdev::lstin::kCountIndexed]
+            << " tracks numbered, pixelTrackCount " << nStates_;
       const uint32_t nPLSAll = hCounts[::mkfitdev::lstin::kCountPLS];
       const uint32_t nHitsIT = hCounts[::mkfitdev::lstin::kCountHitsIT];
       const uint32_t nPLS = std::min<uint32_t>(nPLSAll, ::lst::n_max_pixel_segments_per_module);
@@ -424,12 +519,25 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       hCounts_.reset();
       hSeedOf_.reset();
       dSeedOf_.reset();
+      dIndexScratch_.reset();
       dPixIn_.reset();
       dPixOut_.reset();
     }
 
+    void endStream() override {
+      if (checkIndex_)
+        edm::LogInfo("MkFitAlpakaLstInput")
+            << "checkPixelTrackIndex (stream): events " << nCheckEv_ << ", with differences " << nCheckDiffEv_
+            << ", SoA tracks with another index " << nCheckDiff_;
+    }
+
     const float ptCut_;
-    const bool seedsMode_;  // generic pixel seeds (pixelSeeds) instead of the pixel tracks
+    const bool seedsMode_;   // generic pixel seeds (pixelSeeds) instead of the pixel tracks
+    const bool checkIndex_;  // validation: device pixel-track index vs the legacy map
+    std::vector<uint32_t> const* checkI2E_ = nullptr;
+    uint32_t checkNTrk_ = 0;
+    unsigned long nCheckEv_ = 0, nCheckDiffEv_ = 0, nCheckDiff_ = 0;
+    edm::EDGetTokenT<std::vector<unsigned int>> countToken_;  // device numbering (without pixelTracks)
     device::EDGetToken<mkfitdev::TrackSoADeviceCollection> pixelSeedsToken_;
     device::EDGetToken<mkfitdev::TrackSoADeviceCollection> plsStatesToken_;  // optional, with pixelSeeds
     bool plsStates_ = false;
@@ -458,7 +566,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     ::mkfitdev::lstin::Params p_{};
     HBuf<int32_t[]> hSeedOf_;
     DBuf<int32_t[]> dSeedOf_;
-    uint32_t maxTracks_ = 0;
+    DBuf<uint32_t[]> dIndexScratch_;
+    uint32_t maxTracks_ = 0, nSeedMap_ = 1;
     int32_t nStates_ = 0;
     device::EDGetToken<mkfitdev::EventOfHitsDeviceCollection> eohToken_;
     device::EDPutToken<mkfitdev::TrackSoADeviceCollection> statesPutToken_;
