@@ -671,6 +671,21 @@ upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3 = {
     '--procModifiers': 'trackingLST,seedingLST,trackingMkFitHighPtTripletStep,jetCoreInPhase2,splitClustersInPhase2Pixel,trackingMkFitInitialStepPreSplitting'
 }
 
+# 0.716 / 0.717 with the mkFit chain of the LST step in Alpaka (RecoTracker/MkFitAlpaka), on CPU / on GPU (if available)
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnCPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'].suffix = '_lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'].offset = 0.71601
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnCPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitFit,trackingMkFitAlpaka',
+    '--accelerators' : 'cpu'
+}
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnGPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].suffix = '_lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].offset = 0.71701
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitFit,trackingMkFitAlpaka'
+}
+
 #DeepCore seeding for JetCore iteration workflow
 class UpgradeWorkflow_seedingDeepCore(UpgradeWorkflow):
     def setup_(self, step, stepName, stepDict, k, properties):

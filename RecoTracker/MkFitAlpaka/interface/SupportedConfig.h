@@ -1,8 +1,8 @@
 #ifndef RecoTracker_MkFitAlpaka_interface_SupportedConfig_h
 #define RecoTracker_MkFitAlpaka_interface_SupportedConfig_h
 
-// The configuration envelope the device chain is validated for (the Phase-2 HLT LST step): outside it the device would
-// run different code silently, so every entry point checks it and throws. Widen the check with the ported path.
+// The configuration envelope the device chain is validated for (the Phase-2 LST step, HLT and offline): outside it the
+// device would run different code silently, so every entry point checks it and throws. Widen the check with the ported path.
 
 #include "RecoTracker/MkFitAlpaka/interface/es/ESConfig.h"
 #include "RecoTracker/MkFitAlpaka/interface/es/ESLayouts.h"

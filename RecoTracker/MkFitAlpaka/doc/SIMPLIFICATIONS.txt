@@ -5,9 +5,10 @@ the modules and of the pixel CPE with those of the host modules; the other items
 Building
 - Hit masks (clustersToSkip) and the strip charge cut (passStripChargePCMfromTrack): the LST step has no mask and
   Phase-2 OT layers have no charge information.
-- Building routines other than v2p2 (cloneEngine, bestHit, standard), seed cleaning other than the LST step's,
-  backwardFitInCMSSW.
-- Seed hit sorting, recheckOverlap and backward_drop_seed_hits (the removal of seed hits).
+- Building routines other than v2p2 (cloneEngine, bestHit, standard), backwardFitInCMSSW.
+- Seed cleaning and seed hit sorting: the building module runs MkFitCore's on the host before the upload when it is
+  given the iteration config (iterationConfig, the offline LST step), otherwise a config that needs them is refused.
+- recheckOverlap and backward_drop_seed_hits (the removal of seed hits).
 - Hit selection V1 (useHitSelectionV2 false), a run without the backward search, backward_fit_to_pca, finding without
   propagation to the hit position, different minHitsQF for the two filters, maxCandsPerSeed above kMaxCandsPerSeed.
 - Filters, partitioners, scorers and duplicate cleaners other than the ones of the LST step's iteration config.
@@ -50,6 +51,7 @@ Final fit
 Hit input
 - The dead regions of the pixel quality DB are filled as by MkFitEventOfHitsProducer, but MkFinderV2p2 does not read
   them yet. Those of the strip quality DB are not filled, as in the Phase-2 configurations of MkFitEventOfHitsProducer.
+- Without a pixel rechit SoA (offline) the pixel rows are filled from the legacy pixel rechits on the host.
 - Only Phase-2 geometries.
 
 Fixed capacities (overflows are counted in the per-event status products of the building and of the final fit, and the

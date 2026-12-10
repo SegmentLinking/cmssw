@@ -22,7 +22,8 @@ CONFIGURATIONS = [(MENU, ()), (MENU, ('alpakaValidationHLT',)), (MENU, ('mtd_at_
                   ('HLTrigger.Configuration.HLT_75e33_timing_cff', ()),
                   ('HLTrigger.Configuration.HLT_75e33_trackingOnly_cff', ()),
                   ('HLTrigger.Configuration.HLT_NGTScouting_cff', ('ngtScouting',)),
-                  ('HLTrigger.Configuration.HLT_NGTScouting_cff', ('ngtScouting', 'trackingLST'))]
+                  ('HLTrigger.Configuration.HLT_NGTScouting_cff', ('ngtScouting', 'trackingLST')),
+                  (OFFLINE, OFFLINE_MODIFIERS)]
 
 # module in Alpaka -> the host module it stands for
 HLT_CHAIN = {'hltMkFitAlpakaOTRecHits': 'hltMkFitSiPhase2Hits',
