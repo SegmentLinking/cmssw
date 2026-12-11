@@ -59,6 +59,15 @@ int main(int argc, char **argv) {
       "N,nmatch", "N match for MTV-like matching", cxxopts::value<int>()->default_value("9"))(
       "p,ptCut", "Min pT cut In GeV", cxxopts::value<float>()->default_value("0.8"))(
       "c,clustSizeCut", "Max cluster size cut", cxxopts::value<uint16_t>()->default_value("16"))(
+      "originToleranceZ",
+      "Distance (cm) from the beam spot along the beam up to which track origins are accepted (0: off)",
+      cxxopts::value<float>()->default_value("60"))(
+      "originToleranceR",
+      "Transverse distance (cm) from the beam spot up to which track origins are accepted in the barrel",
+      cxxopts::value<float>()->default_value("0.1"))(
+      "originTolerancePtMin",
+      "Transverse momentum (GeV) above which the origin tolerance applies; 0 applies it at all pT",
+      cxxopts::value<float>()->default_value("2"))(
       "n,nevents", "N events to loop over", cxxopts::value<int>()->default_value("-1"))(
       "x,event_index", "specific event index to process", cxxopts::value<int>()->default_value("-1"))(
       "g,pdg_id", "The simhit pdgId match option", cxxopts::value<int>()->default_value("0"))(
@@ -168,6 +177,12 @@ int main(int argc, char **argv) {
   //_______________________________________________________________________________
   // --clustSizeCut
   ana.clustSizeCut = result["clustSizeCut"].as<uint16_t>();
+
+  //_______________________________________________________________________________
+  // --originToleranceZ, --originToleranceR, --originTolerancePtMin
+  ana.originToleranceZ = result["originToleranceZ"].as<float>();
+  ana.originToleranceR = result["originToleranceR"].as<float>();
+  ana.originTolerancePtMin = result["originTolerancePtMin"].as<float>();
 
   //_______________________________________________________________________________
   // --nmatch
@@ -326,6 +341,9 @@ int main(int argc, char **argv) {
   std::cout << " ana.n_events: " << ana.n_events << std::endl;
   std::cout << " ana.ptCut: " << ana.ptCut << std::endl;
   std::cout << " ana.clustSizeCut: " << ana.clustSizeCut << std::endl;
+  std::cout << " ana.originToleranceZ: " << ana.originToleranceZ << std::endl;
+  std::cout << " ana.originToleranceR: " << ana.originToleranceR << std::endl;
+  std::cout << " ana.originTolerancePtMin: " << ana.originTolerancePtMin << std::endl;
   std::cout << " ana.nsplit_jobs: " << ana.nsplit_jobs << std::endl;
   std::cout << " ana.job_index: " << ana.job_index << std::endl;
   std::cout << " ana.specific_event_index: " << ana.specific_event_index << std::endl;
@@ -444,7 +462,14 @@ void run_lst() {
   std::vector<LSTEvent *> events;
   std::vector<ALPAKA_ACCELERATOR_NAMESPACE::Queue *> event_queues;
   for (int s = 0; s < ana.streams; s++) {
-    LSTEvent *event = new LSTEvent(ana.verbose >= 2, ana.ptCut, ana.clustSizeCut, queues[s], &deviceESData);
+    LSTEvent *event = new LSTEvent(ana.verbose >= 2,
+                                   ana.ptCut,
+                                   ana.clustSizeCut,
+                                   queues[s],
+                                   &deviceESData,
+                                   ana.originToleranceZ,
+                                   ana.originToleranceR,
+                                   ana.originTolerancePtMin);
     event->setKeepHostCopies(ana.do_write_ntuple);  // the ntuple writer reads collections released during the event
     events.push_back(event);
     event_queues.push_back(&queues[s]);
