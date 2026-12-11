@@ -33,7 +33,7 @@ namespace lst {
   constexpr unsigned int kMaxPLSHitBitsInHitsSoA = 8;
 
   constexpr unsigned int max_blocks = 80;
-  constexpr unsigned int max_connected_modules = 40;
+  constexpr unsigned int max_connected_modules = lstgeometry::kMaxConnectedModules;
 
   constexpr unsigned int n_max_pixel_segments_per_module = 500000;
 
