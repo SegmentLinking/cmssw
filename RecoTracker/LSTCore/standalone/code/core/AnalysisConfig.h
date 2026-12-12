@@ -52,6 +52,11 @@ public:
   // cluster size cut
   uint16_t clustSizeCut;
 
+  // origin tolerance (as in LSTProducer)
+  float originToleranceZ;
+  float originToleranceR;
+  float originTolerancePtMin;
+
   // pdg id of the particles to compute efficincies on
   int pdg_id;
 

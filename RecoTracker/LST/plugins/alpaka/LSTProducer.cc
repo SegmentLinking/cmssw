@@ -30,6 +30,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ptCut_(config.getParameter<double>("ptCut")),
           ptCutStr_(lst::floatToStr(ptCut_, 1)),
           clustSizeCut_(static_cast<uint16_t>(config.getParameter<uint32_t>("clustSizeCut"))),
+          originToleranceZ_(config.getParameter<double>("originToleranceZ")),
+          originToleranceR_(config.getParameter<double>("originToleranceR")),
+          originTolerancePtMin_(config.getParameter<double>("originTolerancePtMin")),
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
@@ -46,6 +49,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               verbose_,
               ptCut_,
               clustSizeCut_,
+              originToleranceZ_,
+              originToleranceR_,
+              originTolerancePtMin_,
               &lstESDeviceData,
               &lstInputDC,
               nopLSDupClean_,
@@ -62,6 +68,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<bool>("verbose", false);
       desc.add<double>("ptCut", 0.8);
       desc.add<uint32_t>("clustSizeCut", 16);
+      desc.add<double>("originToleranceZ", 60.)
+          ->setComment(
+              "Distance (cm) from the beam spot along the beam up to which the endcap mini-doublet selection and "
+              "the selection of segments reaching the endcap accept track origins; 0 turns the tolerance off");
+      desc.add<double>("originToleranceR", 0.1)
+          ->setComment(
+              "Transverse distance (cm) from the beam spot up to which the barrel mini-doublet selection accepts "
+              "track origins");
+      desc.add<double>("originTolerancePtMin", 2.)
+          ->setComment(
+              "Transverse momentum (GeV) above which the origin tolerance applies: mini-doublets and segments that "
+              "need it must pass the pT-dependent cuts at this value; 0 or below the ptCut keeps the tolerance for all "
+              "candidates above the ptCut");
       desc.add<bool>("nopLSDupClean", false);
       desc.add<bool>("tcpLSTriplets", false);
       descriptions.addWithDefaultLabel(desc);
@@ -72,6 +91,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const double ptCut_;
     const std::string ptCutStr_;
     const uint16_t clustSizeCut_;
+    const double originToleranceZ_;
+    const double originToleranceR_;
+    const double originTolerancePtMin_;
     const bool nopLSDupClean_;
     const bool tcpLSTriplets_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
