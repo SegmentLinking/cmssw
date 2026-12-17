@@ -131,20 +131,17 @@ _HLTPhase2PixelTracksAndVerticesSequenceCAVectorHitsSerialSync = cms.Sequence(
 # (hltMkFitSeederSeedsClassified, for LST) and as tracks (hltPhase2PixelTracks, from the seeder's perigees) feed the
 # pixel vertices
 from ..sequences.HLTMkFitInputSequence_cfi import *
-from ..modules.hltMkFitSeederSeedsMkFitDevice_cfi import hltMkFitSeederSeedsMkFitDevice as _hltMkFitSeederSeedsMkFitDevice
-from ..modules.hltMkFitSeederSeedsMkFitDevice_cfi import hltMkFitSeederSeedsMkFitDeviceModifier
-from ..modules.hltMkFitSeederSeedsClassifiedDevice_cfi import hltMkFitSeederSeedsClassifiedDevice as _hltMkFitSeederSeedsClassifiedDevice
-from ..modules.hltMkFitSeederSeedsClassifiedDevice_cfi import hltMkFitSeederSeedsClassifiedDeviceModifier
-from ..modules.hltMkFitSeederSeedsClassified_cfi import hltMkFitSeederSeedsClassified as _hltMkFitSeederSeedsClassified
-from ..modules.hltMkFitSeederSeedsClassified_cfi import hltMkFitSeederSeedsClassifiedModifier
+from ..modules.hltMkFitSeederSeedsMkFitDevice_cfi import *
+from ..modules.hltMkFitSeederSeedsClassifiedDevice_cfi import *
+from ..modules.hltMkFitSeederSeedsClassified_cfi import *
 _HLTPhase2PixelTracksAndVerticesSequenceMkSeeder = cms.Sequence(
     HLTBeamSpotSequence
     +hltPhase2PixelFitterByHelixProjections # Currently needed by tracker muons
     +hltPhase2PixelTrackFilterByKinematics  # Currently needed by tracker muons
     +HLTMkFitInputSequence
-    +_hltMkFitSeederSeedsMkFitDevice
-    +_hltMkFitSeederSeedsClassifiedDevice
-    +_hltMkFitSeederSeedsClassified
+    +hltMkFitSeederSeedsMkFitDevice
+    +hltMkFitSeederSeedsClassifiedDevice
+    +hltMkFitSeederSeedsClassified
     +hltPhase2PixelTracks
     +HLTPhase2PixelVertexingSequence
 )
@@ -153,16 +150,15 @@ phase2MkSeeder.toReplaceWith(HLTPhase2PixelTracksAndVerticesSequence, _HLTPhase2
 
 # with trackingMkFitAlpaka (all-Alpaka initial step): the selected seeds stay on the device as the LST input's pixel
 # seeds (hltInitialStepPixelSeedsDevice, customizeHLTforMkFitAlpaka), the pixel tracks without TrajectorySeeds
-from ..modules.hltInitialStepPixelSeedsDevice_cfi import hltInitialStepPixelSeedsDevice as _hltInitialStepPixelSeedsDevice
-from ..modules.hltInitialStepPixelSeedsDevice_cfi import hltInitialStepPixelSeedsDeviceModifier
+from ..modules.hltInitialStepPixelSeedsDevice_cfi import *
 _HLTPhase2PixelTracksAndVerticesSequenceMkSeederDevice = cms.Sequence(
     HLTBeamSpotSequence
     +hltPhase2PixelFitterByHelixProjections # Currently needed by tracker muons
     +hltPhase2PixelTrackFilterByKinematics  # Currently needed by tracker muons
     +HLTMkFitInputSequence
-    +_hltMkFitSeederSeedsMkFitDevice
-    +_hltMkFitSeederSeedsClassifiedDevice
-    +_hltInitialStepPixelSeedsDevice
+    +hltMkFitSeederSeedsMkFitDevice
+    +hltMkFitSeederSeedsClassifiedDevice
+    +hltInitialStepPixelSeedsDevice
     +hltPhase2PixelTracks
     +HLTPhase2PixelVertexingSequence
 )

@@ -15,14 +15,3 @@ hltInitialStepPixelSeedsDevice = cms.EDProducer("MkSeederDevicePixelSeedsProduce
         backend = cms.untracked.string('')
     )
 )
-
-# the module is added to the process only under the modifiers (the menus without them are unchanged); the sequence
-# (HLTPhase2PixelTracksAndVerticesSequence) schedules it (labelled here: the paths are checked when they are loaded,
-# before the process modifier adds it)
-hltInitialStepPixelSeedsDevice.setLabel("hltInitialStepPixelSeedsDevice")
-from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
-from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
-def _addInitialStepPixelSeedsDevice(process):
-    process.hltInitialStepPixelSeedsDevice = hltInitialStepPixelSeedsDevice
-hltInitialStepPixelSeedsDeviceModifier = cms.ProcessModifier(phase2MkSeeder & trackingMkFitAlpaka,
-                                                             _addInitialStepPixelSeedsDevice)

@@ -15,12 +15,3 @@ hltMkFitSeederSeedsClassified = cms.EDProducer("MkSeederTrajectorySeedConverter"
     # the seeder's states are on the last hit's module plane: no propagation onto its surface
     propagateToSurface = cms.bool(False)
 )
-
-# the module is added to the process only under the modifier (the menu without it is unchanged); the sequence
-# (HLTPhase2PixelTracksAndVerticesSequence) schedules it (labelled here: the paths are checked when they are loaded,
-# before the process modifier adds it)
-hltMkFitSeederSeedsClassified.setLabel("hltMkFitSeederSeedsClassified")
-from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
-def _addMkFitSeederSeedsClassified(process):
-    process.hltMkFitSeederSeedsClassified = hltMkFitSeederSeedsClassified
-hltMkFitSeederSeedsClassifiedModifier = cms.ProcessModifier(phase2MkSeeder, _addMkFitSeederSeedsClassified)

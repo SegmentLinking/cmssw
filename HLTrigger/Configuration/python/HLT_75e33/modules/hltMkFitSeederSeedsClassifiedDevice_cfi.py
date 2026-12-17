@@ -16,10 +16,3 @@ hltMkFitSeederSeedsClassifiedDevice = cms.EDProducer("MkSeederSeedClassifier@alp
         backend = cms.untracked.string('')
     )
 )
-
-# added to the process only under the modifier (the menu without it is unchanged), as hltMkFitSeederSeedsMkFitDevice
-hltMkFitSeederSeedsClassifiedDevice.setLabel("hltMkFitSeederSeedsClassifiedDevice")
-from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
-def _addMkFitSeederSeedsClassifiedDevice(process):
-    process.hltMkFitSeederSeedsClassifiedDevice = hltMkFitSeederSeedsClassifiedDevice
-hltMkFitSeederSeedsClassifiedDeviceModifier = cms.ProcessModifier(phase2MkSeeder, _addMkFitSeederSeedsClassifiedDevice)
