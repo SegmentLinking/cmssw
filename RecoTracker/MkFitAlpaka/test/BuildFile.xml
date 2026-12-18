@@ -22,6 +22,32 @@
   <flags REM_ROCM_HOST_CXXFLAGS="-fopenmp-simd -fno-associative-math -fno-finite-math-only -fsigned-zeros"/>
 </bin>
 <test name="testMkFitAlpakaPropChain" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testPropChain.sh"/>
+<!-- per-hit smoothed states of the final fit compared with MkFitCore's on synthetic tracks, on every backend -->
+<bin file="testHitStatesMkFitCoreRef.cpp" name="testMkFitAlpakaHitStatesMkFitCoreRef">
+  <use name="alpaka"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <use name="RecoTracker/MkFitCore"/>
+  <flags NO_TESTRUN="1"/>
+  <!-- the MkFitCore headers carry "#pragma omp simd" -->
+  <flags CXXFLAGS="-fopenmp-simd"/>
+</bin>
+<bin file="alpaka/testHitStates.dev.cc" name="testMkFitAlpakaHitStates">
+  <use name="alpaka"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/SoATemplate"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <use name="RecoTracker/MkFitCore"/>
+  <flags ALPAKA_BACKENDS="1"/>
+  <flags NO_TESTRUN="1"/>
+  <!-- the smoother is instantiated here: the library's CPU-backend flags, keep in sync with ../BuildFile.xml -->
+  <flags USE_ALPAKA_SERIAL="ofast-flag&#9;"/>
+  <flags USE_ALPAKA_TBB="ofast-flag&#9;"/>
+  <flags CXXFLAGS="-fopenmp-simd -fno-associative-math -fno-finite-math-only -fsigned-zeros"/>
+  <flags REM_ROCM_HOST_CXXFLAGS="-fopenmp-simd -fno-associative-math -fno-finite-math-only -fsigned-zeros"/>
+</bin>
+<test name="testMkFitAlpakaHitStatesChain" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testHitStatesChain.sh"/>
 <!-- device EventOfHits (binning, hit extents, layer maxima, range queries) compared with MkFitCore's LayerOfHits
      on synthetic hits, on every backend -->
 <bin file="testEventOfHitsMkFitCoreRef.cpp" name="testMkFitAlpakaEventOfHitsMkFitCoreRef">
