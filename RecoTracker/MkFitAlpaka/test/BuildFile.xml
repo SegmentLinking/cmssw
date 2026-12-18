@@ -1,0 +1,33 @@
+<!-- propagation, Kalman update and final-fit step of MkFitAlpaka compared with MkFitCore on synthetic tracks, on every
+     backend -->
+<bin file="testPropMkFitCoreRef.cpp" name="testMkFitAlpakaPropMkFitCoreRef">
+  <use name="alpaka"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <use name="RecoTracker/MkFitCore"/>
+  <flags NO_TESTRUN="1"/>
+  <!-- the MkFitCore headers carry "#pragma omp simd" -->
+  <flags CXXFLAGS="-fopenmp-simd"/>
+</bin>
+<bin file="alpaka/testProp.dev.cc" name="testMkFitAlpakaProp">
+  <use name="alpaka"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <flags ALPAKA_BACKENDS="1"/>
+  <flags NO_TESTRUN="1"/>
+  <!-- prop kernels instantiated here: the library's CPU-backend flags, keep in sync with ../BuildFile.xml -->
+  <flags USE_ALPAKA_SERIAL="ofast-flag&#9;"/>
+  <flags USE_ALPAKA_TBB="ofast-flag&#9;"/>
+  <flags CXXFLAGS="-fopenmp-simd -fno-associative-math -fno-finite-math-only -fsigned-zeros"/>
+  <flags REM_ROCM_HOST_CXXFLAGS="-fopenmp-simd -fno-associative-math -fno-finite-math-only -fsigned-zeros"/>
+</bin>
+<test name="testMkFitAlpakaPropChain" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testPropChain.sh"/>
+<!-- the ES data fill on a synthetic geometry and configuration, including its error paths -->
+<bin file="testESFill.cpp" name="testMkFitAlpakaESFill">
+  <use name="alpaka"/>
+  <use name="FWCore/Utilities"/>
+  <use name="DataFormats/Portable"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/MkFitCore"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+</bin>
