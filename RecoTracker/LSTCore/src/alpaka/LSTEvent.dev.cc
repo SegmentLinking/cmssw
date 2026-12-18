@@ -867,14 +867,6 @@ void LSTEvent::compactPixelQuintuplets(Queue& queue) {
                    cms::alpakatools::make_device_view(queue, (*pixelQuintupletsDC_)->totOccupancyPixelQuintuplets()));
   alpaka::wait(queue);  // the compact size is needed on the host
   const unsigned int nPT5 = *nPT5_buf_h.data();
-  if (nPT5 == n_max_pixel_quintuplets) {
-    lstWarning(
-        "\
-          *********************************************************\n\
-          * Warning: Pixel quintuplets may be truncated.          *\n\
-          * You need to increase n_max_pixel_quintuplets.         *\n\
-          *********************************************************");
-  }
   if (objectsStatistics_ && *triedPT5_buf_h.data() > nPT5)
     lstWarning("pT5 cap reached: {} pixel quintuplets dropped (fixed cap, not a counting shortfall)",
                *triedPT5_buf_h.data() - nPT5);
