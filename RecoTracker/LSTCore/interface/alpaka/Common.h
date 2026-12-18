@@ -55,6 +55,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // Relative slack on a creation cut copied into a counting kernel, so that codegen differences can never make the
   // count reject a candidate that creation accepts.
   HOST_DEVICE_CONSTANT float kCountCutSlack = 1.001f;
+  // Margins of the trig-free bounds that decide a cut before its trig, so that they decide only where the exact cut
+  // does: relative (rounding of a bound and of the cut), absolute (a bound near zero), angle (atan2, stored phi).
+  HOST_DEVICE_CONSTANT float kFastBoundRelMargin = 1e-4f;
+  HOST_DEVICE_CONSTANT float kFastBoundAbsMargin = 1e-6f;
+  HOST_DEVICE_CONSTANT float kFastBoundAngleMargin = 1e-5f;
   HOST_DEVICE_CONSTANT float kDeltaZLum = 15.0;
   HOST_DEVICE_CONSTANT float kPixelPSZpitch = 0.15;
   HOST_DEVICE_CONSTANT float kStripPSZpitch = 2.4;
