@@ -175,3 +175,17 @@
   <flags ALPAKA_BACKENDS="1"/>
   <flags EDM_PLUGIN="1"/>
 </library>
+<!-- the early-delete branch names of customiseEarlyDeleteForMkFit against the class names of the products -->
+<bin file="alpaka/testEarlyDeleteNames.dev.cc" name="testMkFitAlpakaEarlyDeleteNames">
+  <use name="alpaka"/>
+  <use name="DataFormats/Common"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/MkFitAlpaka"/>
+  <flags ALPAKA_BACKENDS="1"/>
+  <flags NO_TESTRUN="1"/>
+</bin>
+<test name="testMkFitAlpakaEarlyDelete" command="${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testEarlyDeleteMkFitAlpaka.sh"/>
+<!-- the HLT_75e33 menus and the offline LST step with the procModifier trackingMkFitAlpaka compared with trackingMkFitFit
+     (configuration only) -->
+<test name="testMkFitAlpakaConfig" command="python3 ${LOCALTOP}/src/RecoTracker/MkFitAlpaka/test/testMkFitAlpakaConfig.py"/>

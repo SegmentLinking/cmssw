@@ -2281,6 +2281,11 @@ upgradeWFs['HLTTiming75e33CAVectorHits'].offset = 0.7533
 upgradeWFs['HLTTiming75e33CAVectorHits'].step2['--procModifiers'] = 'phase2CAVectorHits'
 upgradeWFs['HLTTiming75e33CAVectorHits'].step3['--procModifiers'] = 'phase2CAVectorHits'
 
+upgradeWFs['HLTTiming75e33MkFitAlpaka'] = deepcopy(upgradeWFs['HLTTiming75e33'])
+upgradeWFs['HLTTiming75e33MkFitAlpaka'].suffix = '_HLT75e33TimingMkFitAlpaka'
+upgradeWFs['HLTTiming75e33MkFitAlpaka'].offset = 0.7534
+upgradeWFs['HLTTiming75e33MkFitAlpaka'].step2['--procModifiers'] = 'trackingMkFitFit,trackingMkFitAlpaka'
+
 upgradeWFs['HLTTiming75e33TiclBarrel'] = deepcopy(upgradeWFs['HLTTiming75e33'])
 upgradeWFs['HLTTiming75e33TiclBarrel'].suffix = '_HLT75e33TimingTiclBarrel'
 upgradeWFs['HLTTiming75e33TiclBarrel'].offset = 0.756

@@ -5,6 +5,7 @@ from ..modules.hltPixelTracksSoAMonitorGPU_cfi import *
 from ..modules.hltPixelTracksSoACompareGPUvsCPU_cfi import *
 from ..modules.hltPixelTrackToTrackSerialSync_cfi import *
 from ..modules.hltInitialStepSeedsTrackToTrackSerialSync_cfi import *
+from ..modules.hltInitialStepTracksTrackToTrackSerialSync_cfi import *
 
 # Empty sequence as a placeholder to be filled when alpakaValidationHLT is active
 HLTDQMTrackReconstruction = cms.Sequence()
@@ -19,3 +20,12 @@ alpakaValidationHLT.toReplaceWith(HLTDQMTrackReconstruction,
         hltInitialStepSeedsTrackToTrackSerialSync
     )
 )
+
+# The tracks of the mkFit chain in Alpaka, the scouting menus have no mkFit step
+_HLTDQMTrackReconstructionMkFitAlpaka = HLTDQMTrackReconstruction.copy()
+_HLTDQMTrackReconstructionMkFitAlpaka += hltInitialStepTracksTrackToTrackSerialSync
+
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
+from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
+(alpakaValidationHLT & trackingMkFitAlpaka & ~ngtScouting).toReplaceWith(
+    HLTDQMTrackReconstruction, _HLTDQMTrackReconstructionMkFitAlpaka)

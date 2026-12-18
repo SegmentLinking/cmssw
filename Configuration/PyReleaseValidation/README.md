@@ -73,6 +73,7 @@ The offsets currently in use are:
 * 0.7531: HLT phase-2 timing menu LST building variant
 * 0.7532: HLT phase-2 timing menu mkFitFit variant
 * 0.7533: HLT phase-2 timing menu, vector-hit-based pixel CA (`phase2CAVectorHits`)
+* 0.7534: HLT phase-2 timing menu, mkFit hits, building and final fit in Alpaka (`trackingMkFitFit,trackingMkFitAlpaka`)
 * 0.756: HLT phase-2 timing menu ticl_barrel variant
 * 0.7561: HLT phase-2 timing menu ticlv5TrackLinkingGNN variant
 * 0.7562: HLT phase-2 timing menu mtd_at_hlt variant
