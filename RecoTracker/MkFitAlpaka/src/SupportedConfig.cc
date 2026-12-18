@@ -9,6 +9,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/SupportedConfig.h"
 #include "RecoTracker/MkFitAlpaka/interface/cands/CandTypes.h"
 #include "RecoTracker/MkFitAlpaka/interface/math/Config.h"
+#include "RecoTracker/MkFitAlpaka/interface/seeds/SeedSoA.h"
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2Params.h"
 
 namespace mkfitdev {
@@ -63,6 +64,7 @@ namespace mkfitdev {
       violations.require(cfg.backward_fit_max_outliers >= 0, "m_backward_fit_max_outliers must be >= 0");
       violations.require(cfg.backward_search_min_pixel_layers >= 0, "backwardSearchMinPixelLayers must be >= 0");
       violations.require(cfg.seed_partitioner == SeedPartitioner::Phase2_1, "seed_partitioner must be phase2:1");
+      violations.require(cfg.n_regions == kNSeedRegions, "the iteration must have the eta regions of phase2:1");
       // track scorers: the search and the post-backward-fit scores are trackScoreDefault; the final pick also takes
       // trackScoreV2p2Llh, in the final sort of either finder as in MkBuilder
       violations.require(cfg.default_track_scorer == TrackScorer::Default, "default_track_scorer must be 'default'");
