@@ -3,8 +3,9 @@
 // so that two runs (two commits, two backends) can be compared with diff.
 //
 // Hashed (all values at full float bits):
-//  - MkFitSeedWrapper: for every seed the state (parameters, errors, charge), chi2, score, label, hits (index, layer) and the
-//    seeder's quality records. Used for the main product and the "beamline" copy.
+//  - MkFitSeedWrapper: for every seed the state (parameters, errors, charge), chi2, score, label, hits (index, layer) and,
+//    with wrapperQuality, the seeder's quality records of the same seeds (the seeder's product: MkSeederSeedsSoA's
+//    quality block, the first n rows). Used for the main product and the "beamline" copy.
 //  - std::vector<float> / std::vector<int>: the raw values (the classified seeds' "scores" and "mkFitIndices").
 //  - the seeder's products (MkSeederProducer, on the host): the final seeds' perigees ("perigee"; "perigeeNoCov" without
 //    the covariance) and the classifier's features ("features": the v3 model's first 49 with the flags; "features5":
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,7 @@
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
+#include "FWCore/Utilities/interface/Exception.h"
 #include "FWCore/Utilities/interface/InputTag.h"
 #include "RecoTracker/MkFit/interface/MkFitSeedWrapper.h"
 #include "RecoTracker/MkFitCore/interface/Track.h"
@@ -70,7 +73,8 @@ namespace {
     uint64_t hash = 0;
   };
 
-  Result hashWrapper(MkFitSeedWrapper const& w) {
+  // q: the seeder's seeds of the wrapper (their quality block), or nullptr
+  Result hashWrapper(MkFitSeedWrapper const& w, mkseeder::MkSeederSeedsHostCollection const* q) {
     Hasher h;
     auto const& seeds = w.seeds();
     h.add<uint64_t>(seeds.size());
@@ -92,12 +96,15 @@ namespace {
         h.add<int>(s.getHitLyr(i));
       }
     }
-    auto const& q = w.quality();
-    h.add<uint64_t>(q.size());
-    for (auto const& x : q) {
-      h.add<float>(x.clean_score);
-      h.add<float>(x.fake_score);
-      h.add<int>(x.n_amb);
+    const size_t nq = q ? seeds.size() : 0;
+    h.add<uint64_t>(nq);
+    if (nq) {
+      auto const quality = q->const_view().quality();
+      for (size_t i = 0; i < nq; ++i) {
+        h.add<float>(quality.score(i));
+        h.add<float>(quality.fakeScore(i));
+        h.add<int>(quality.nAmbiguous(i));
+      }
     }
     return {seeds.size(), h.value()};
   }
@@ -229,6 +236,11 @@ private:
   void record(std::string const& product, std::string const& ev, Result const& r) const;
 
   Entries<MkFitSeedWrapper> wrappers_;
+  // per wrapper: the seeder's seeds whose quality to hash with it (an empty tag: none)
+  std::vector<std::optional<edm::EDGetTokenT<mkseeder::MkSeederSeedsHostCollection>>> wrapperQuality_;
+  mkseeder::MkSeederSeedsHostCollection const* quality(edm::Event const& iEvent, size_t k) const {
+    return wrapperQuality_[k] ? &iEvent.get(*wrapperQuality_[k]) : nullptr;
+  }
   Entries<std::vector<float>> floats_;
   Entries<std::vector<int>> ints_;
   Entries<TrajectorySeedCollection> seeds_;
@@ -241,7 +253,10 @@ private:
   unsigned int dumpEvents_;
   mutable std::ofstream dump_;
   mutable std::atomic<unsigned int> nDumped_{0};
-  void dump(std::string const& ev, std::string const& product, MkFitSeedWrapper const& w) const;
+  void dump(std::string const& ev,
+            std::string const& product,
+            MkFitSeedWrapper const& w,
+            mkseeder::MkSeederSeedsHostCollection const* q) const;
   void dump(std::string const& ev, std::string const& product, std::vector<float> const& v) const;
   void dump(std::string const& ev, std::string const& product, std::vector<int> const& v) const;
   void dump(std::string const& ev,
@@ -265,6 +280,13 @@ MkFitSeedWrapperHasher::MkFitSeedWrapperHasher(edm::ParameterSet const& iConfig)
       entries.emplace_back(name(tag), consumes(tag));
   };
   fill(wrappers_, "wrappers");
+  auto const qTags = iConfig.getParameter<std::vector<edm::InputTag>>("wrapperQuality");
+  if (!qTags.empty() && qTags.size() != wrappers_.size())
+    throw cms::Exception("Configuration") << "wrapperQuality: one tag per wrapper (or none)";
+  wrapperQuality_.resize(wrappers_.size());
+  for (size_t k = 0; k < qTags.size(); ++k)
+    if (!qTags[k].label().empty())
+      wrapperQuality_[k] = consumes(qTags[k]);
   fill(floats_, "floatVectors");
   fill(ints_, "intVectors");
   fill(seeds_, "trajectorySeeds");
@@ -297,7 +319,8 @@ void MkFitSeedWrapperHasher::analyze(edm::StreamID, edm::Event const& iEvent, ed
   auto const id = iEvent.id();
   std::string const ev =
       std::to_string(id.run()) + ":" + std::to_string(id.luminosityBlock()) + ":" + std::to_string(id.event());
-  run(iEvent, wrappers_, ev, [](auto const& x) { return hashWrapper(x); });
+  for (size_t k = 0; k < wrappers_.size(); ++k)
+    record(wrappers_[k].first, ev, hashWrapper(iEvent.get(wrappers_[k].second), quality(iEvent, k)));
   run(iEvent, floats_, ev, [](auto const& x) { return hashVector(x); });
   run(iEvent, ints_, ev, [](auto const& x) { return hashVector(x); });
   run(iEvent, seeds_, ev, [](auto const& x) { return hashSeeds(x); });
@@ -311,8 +334,8 @@ void MkFitSeedWrapperHasher::analyze(edm::StreamID, edm::Event const& iEvent, ed
   }
   if (dump_.is_open() && nDumped_++ < dumpEvents_) {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (auto const& [product, token] : wrappers_)
-      dump(ev, product, iEvent.get(token));
+    for (size_t k = 0; k < wrappers_.size(); ++k)
+      dump(ev, wrappers_[k].first, iEvent.get(wrappers_[k].second), quality(iEvent, k));
     for (auto const& [product, token] : floats_)
       dump(ev, product, iEvent.get(token));
     for (auto const& [product, token] : ints_)
@@ -341,9 +364,11 @@ void MkFitSeedWrapperHasher::analyze(edm::StreamID, edm::Event const& iEvent, ed
   }
 }
 
-void MkFitSeedWrapperHasher::dump(std::string const& ev, std::string const& product, MkFitSeedWrapper const& w) const {
+void MkFitSeedWrapperHasher::dump(std::string const& ev,
+                                  std::string const& product,
+                                  MkFitSeedWrapper const& w,
+                                  mkseeder::MkSeederSeedsHostCollection const* q) const {
   auto const& seeds = w.seeds();
-  auto const& q = w.quality();
   for (size_t i = 0; i < seeds.size(); ++i) {
     auto const& s = seeds[i];
     dump_ << ev << " " << product << " " << i << " label " << s.label() << " hits";
@@ -357,9 +382,12 @@ void MkFitSeedWrapperHasher::dump(std::string const& ev, std::string const& prod
       dump_ << " " << s.state().errors.Array()[k];
     dump_ << std::defaultfloat << "\n";
   }
-  for (size_t i = 0; i < q.size(); ++i)
-    dump_ << ev << " " << product << " quality " << i << std::hexfloat << " " << q[i].clean_score << " "
-          << q[i].fake_score << std::defaultfloat << " " << q[i].n_amb << "\n";
+  if (q) {
+    auto const quality = q->const_view().quality();
+    for (size_t i = 0; i < seeds.size(); ++i)
+      dump_ << ev << " " << product << " quality " << i << std::hexfloat << " " << quality.score(i) << " "
+            << quality.fakeScore(i) << std::defaultfloat << " " << int(quality.nAmbiguous(i)) << "\n";
+  }
 }
 
 void MkFitSeedWrapperHasher::dump(std::string const& ev,
@@ -408,6 +436,8 @@ void MkFitSeedWrapperHasher::endJob() {
 void MkFitSeedWrapperHasher::fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
   edm::ParameterSetDescription desc;
   desc.add<std::vector<edm::InputTag>>("wrappers", {})->setComment("MkFitSeedWrapper products");
+  desc.add<std::vector<edm::InputTag>>("wrapperQuality", {})
+      ->setComment("per wrapper: the MkSeederProducer whose seeds' quality to hash with it (empty: none)");
   desc.add<std::vector<edm::InputTag>>("floatVectors", {})->setComment("std::vector<float> products");
   desc.add<std::vector<edm::InputTag>>("intVectors", {})->setComment("std::vector<int> products");
   desc.add<std::vector<edm::InputTag>>("trajectorySeeds", {})->setComment("TrajectorySeedCollection products");

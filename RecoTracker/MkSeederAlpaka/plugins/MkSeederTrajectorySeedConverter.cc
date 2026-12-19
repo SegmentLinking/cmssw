@@ -1,9 +1,10 @@
 // MkSeederTrajectorySeedConverter: the seeds of MkSeederProducer that the seed classifier selected
 // (MkSeederSeedClassifier) as TrajectorySeeds: the
-// state at the last hit converted by mkfitconv::seedTsosOnLastHit(), clones of the hits' TrackingRecHits (by cluster
+// state at the last hit converted by seedTsosOnLastHit(), clones of the hits' TrackingRecHits (by cluster
 // index). Also put: the selected seeds' rows in the seeder's products ("mkFitIndices": their positions in the mkFit
 // seeds of MkSeederSeedConverter, for the pixel tracks) and the scores of all seeds ("scores").
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -22,14 +23,54 @@
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 #include "RecoTracker/MkFit/interface/MkFitClusterIndexToHit.h"
 #include "RecoTracker/MkFit/interface/MkFitGeometry.h"
-#include "RecoTracker/MkFit/interface/MkFitSeedStateConversion.h"
 #include "RecoTracker/MkFitCore/interface/Track.h"
 #include "RecoTracker/MkFitCore/interface/TrackerInfo.h"
 #include "RecoTracker/MkSeederAlpaka/interface/MkSeederSeedsHostCollection.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
 #include "TrackingTools/GeomPropagators/interface/Propagator.h"
 #include "TrackingTools/Records/interface/TrackingComponentsRecord.h"
+#include "TrackingTools/TrajectoryParametrization/interface/CurvilinearTrajectoryError.h"
+#include "TrackingTools/TrajectoryParametrization/interface/GlobalTrajectoryParameters.h"
+#include "TrackingTools/TrajectoryState/interface/FreeTrajectoryState.h"
+#include "TrackingTools/TrajectoryState/interface/TrajectoryStateOnSurface.h"
 #include "TrackingTools/TrajectoryState/interface/TrajectoryStateTransform.h"
+
+namespace {
+  // The seed's state at its last hit (mkFit CCS) as a curvilinear state, taken onto lastDet's surface (within 1 um of
+  // it and !propagateToSurface: as on it, else propagated along, then opposite to the momentum). false: the conversion
+  // failed (a covariance not positive definite, or no propagation); the converter drops such a seed.
+  bool seedTsosOnLastHit(const mkfit::Track &seed,
+                         const GeomDet &lastDet,
+                         const MagneticField &mf,
+                         const Propagator &along,
+                         const Propagator &opposite,
+                         bool propagateToSurface,
+                         TrajectoryStateOnSurface &out) {
+    constexpr float kOnSurfaceTolerance = 1e-4f;  // cm
+    auto state = seed.state();
+    state.convertFromCCSToGlbCurvilinear();
+    const auto &par = state.parameters;
+    AlgebraicSymMatrix55 cov;
+    for (int i = 0; i < 5; ++i)
+      for (int j = i; j < 5; ++j)
+        cov[i][j] = state.errors.At(i, j);
+    const FreeTrajectoryState fts(
+        GlobalTrajectoryParameters(
+            GlobalPoint(par[0], par[1], par[2]), GlobalVector(par[3], par[4], par[5]), state.charge, &mf),
+        CurvilinearTrajectoryError(cov));
+    if (!fts.curvilinearError().posDef())
+      return false;
+    const bool onSurface =
+        !propagateToSurface && std::abs(lastDet.surface().toLocal(fts.position()).z()) < kOnSurfaceTolerance;
+    auto tsos = onSurface ? TrajectoryStateOnSurface(fts, lastDet.surface()) : along.propagate(fts, lastDet.surface());
+    if (!tsos.isValid())
+      tsos = opposite.propagate(fts, lastDet.surface());
+    if (!tsos.isValid())
+      return false;
+    out = tsos;
+    return true;
+  }
+}  // namespace
 
 class MkSeederTrajectorySeedConverter : public edm::global::EDProducer<> {
 public:
@@ -59,9 +100,9 @@ public:
     desc.add<edm::InputTag>("mkFitStripHits", edm::InputTag{"hltMkFitSiPhase2Hits"})
         ->setComment("The outer-tracker hits' TrackingRecHits by cluster index");
     desc.add<edm::ESInputTag>("propagatorAlong", edm::ESInputTag{"", "hltESPAnalyticalPropagator"})
-        ->setComment("The propagators of the state conversion (mkfitconv::seedTsosOnLastHit)");
+        ->setComment("The propagators of the state conversion (seedTsosOnLastHit)");
     desc.add<edm::ESInputTag>("propagatorOpposite", edm::ESInputTag{"", "hltESPBwdAnalyticalPropagator"})
-        ->setComment("The propagators of the state conversion (mkfitconv::seedTsosOnLastHit)");
+        ->setComment("The propagators of the state conversion (seedTsosOnLastHit)");
     desc.add<bool>("propagateToSurface", false)->setComment("Propagate the state onto the last hit's module surface");
     descriptions.addWithDefaultLabel(desc);
   }
@@ -129,7 +170,7 @@ public:
       state.charge = states.charge(i);
       const mkfit::Track track(state, states.chi2(i), int(i), 0, nullptr);
       TrajectoryStateOnSurface tsos;
-      if (!mkfitconv::seedTsosOnLastHit(track, *lastDet, magneticField, along, opposite, propagateToSurface_, tsos)) {
+      if (!seedTsosOnLastHit(track, *lastDet, magneticField, along, opposite, propagateToSurface_, tsos)) {
         // the device found a state on the plane where the CMSSW propagation does not (float rounding): no seed
         ++nFailed;
         continue;

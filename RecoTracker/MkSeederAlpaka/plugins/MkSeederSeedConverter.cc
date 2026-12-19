@@ -1,5 +1,6 @@
 // MkSeederSeedConverter: the final seeds of MkSeederProducer (its event products, on the host) as mkFit's seeds,
-// mkFit's seeds of the seeder: the seeds with their quality, labelled by their position, and the same seeds with
+// mkFit's seeds of the seeder: the seeds labelled by their position (their quality stays in the seeder's product,
+// MkSeederSeedsSoA's quality block), and the same seeds with
 // their beam-line state ("beamline": the backward fit's state on the first hit's plane, MkSeederSeedsSoA.h; the seed's
 // own where the beam-line fit did not work). Not needed by the
 // HLT menu (the seed classifier and the pixel tracks read the seeder's products); for validation and the mkFit seeds'
@@ -136,20 +137,18 @@ void MkSeederSeedConverter::produce(edm::StreamID, edm::Event &iEvent, edm::Even
   const auto &seedsSoA = iEvent.get(seedsToken_);
   uint32_t n = iEvent.get(seedCountersToken_)->nOutput;
   mkfit::TrackVec seeds, blSeeds;
-  std::vector<mkfit::SeedQuality> quality;
   if (n > maxNSeeds_) {
     edm::LogError("TooManySeeds") << "Exceeded maximum number of seeds! maxNSeeds=" << maxNSeeds_ << " nSeed=" << n;
     n = 0;
   }
   if (n > 0) {
-    seeds.reserve(n), quality.reserve(n);
+    seeds.reserve(n);
     // the beam-line states (the seeds whose beam-line fit worked); the beam-line copy is made after the seeds (its
     // hits' arrays then follow the seeds', as a copy of the vector lays them out)
     std::vector<std::pair<uint32_t, mkfit::TrackState>> blStates;
     blStates.reserve(n);
     const auto view = seedsSoA.const_view();
     const SeedColumns columns(view);
-    const auto seedQuality = view.quality();
     auto tile = std::make_unique<SeedTile>();
     for (uint32_t i = 0; i < n; ++i) {
       const uint32_t j = i % kSeedTile;
@@ -163,7 +162,6 @@ void MkSeederSeedConverter::produce(edm::StreamID, edm::Event &iEvent, edm::Even
       seeds.back().setAlgorithm(mkfit::TrackBase::TrackAlgorithm(algo_));
       if (tile->hasBeamlineState[j])
         blStates.emplace_back(i, tile->state(j, true));
-      quality.push_back({seedQuality.score(i), seedQuality.fakeScore(i), seedQuality.nAmbiguous(i)});
     }
     // the beam-line copy: the beam-line state (if its fit worked, else the seed's). With MkSeederConfig
     // fitBeamlineAtFirstHit (the default) that state is on the plane of the seed's FIRST hit, not its last: a consumer
@@ -172,8 +170,8 @@ void MkSeederSeedConverter::produce(edm::StreamID, edm::Event &iEvent, edm::Even
     for (const auto &[i, state] : blStates)
       blSeeds[i].setState(state);
   }
-  iEvent.emplace(beamlinePutToken_, std::move(blSeeds), std::vector<mkfit::SeedQuality>(quality));
-  iEvent.emplace(seedsPutToken_, std::move(seeds), std::move(quality));
+  iEvent.emplace(beamlinePutToken_, std::move(blSeeds));
+  iEvent.emplace(seedsPutToken_, std::move(seeds));
 }
 
 DEFINE_FWK_MODULE(MkSeederSeedConverter);

@@ -14,6 +14,8 @@ def addHasher(process):
     )
     process.mkFitSeedHasher = cms.EDAnalyzer("MkFitSeedWrapperHasher",
         wrappers = cms.VInputTag("hltMkFitSeederSeedsMkFit", "hltMkFitSeederSeedsMkFit:beamline"),
+        # the seeds' quality (the seeder's product) with each
+        wrapperQuality = cms.VInputTag("hltMkFitSeederSeedsMkFitDevice", "hltMkFitSeederSeedsMkFitDevice"),
         floatVectors = cms.VInputTag("hltMkFitSeederSeedsClassified:scores"),
         intVectors = cms.VInputTag("hltMkFitSeederSeedsClassified:mkFitIndices"),
         trajectorySeeds = cms.VInputTag("hltMkFitSeederSeedsClassified"),

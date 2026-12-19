@@ -25,6 +25,7 @@
   <use name="RecoTracker/Record"/>
   <use name="TrackingTools/GeomPropagators"/>
   <use name="TrackingTools/Records"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
   <use name="TrackingTools/TrajectoryState"/>
   <flags EDM_PLUGIN="1"/>
 </library>
