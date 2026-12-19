@@ -44,6 +44,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
           const auto inputs = features.inputs(i);
           return thresholds.zFold && inputs(kLastHitZ) < inputs(kFirstHitZ) ? -1.f : 1.f;
         };
+        // a z-folded input in the mirror image; a missing value (kSeedFeatureNone) stays as it is
+        auto modelInput = [](int f, float v, float zs) {
+          return isZFolded(f) && v != ::mkseeder::kSeedFeatureNone ? zs * v : v;
+        };
         auto finish = [&](uint32_t i, double margin) {
           const auto inputs = features.inputs(i);
           const float score = 1. / (1. + alpaka::math::exp(acc, -margin));
@@ -69,7 +73,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
               const auto inputs = features.inputs(blk[b]);
               const float zs = zSign(blk[b]);
               for (int f = 0; f < nFeatures; ++f)
-                x[b][f] = isZFolded(f) ? zs * inputs(f) : inputs(f);
+                x[b][f] = modelInput(f, inputs(f), zs);
               margin[b] = baseMargin;
             }
             const float *thr = nodes.threshold().data();
@@ -120,7 +124,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
               for (int level = 0; level < depth; ++level) {
                 const uint32_t node = first + h;
                 const int f = nodes.feature(node);
-                const float x = isZFolded(f) ? zs * inputs(f) : inputs(f);
+                const float x = modelInput(f, inputs(f), zs);
                 const uint32_t right = isNaN(x) ? nodes.nanGoesRight(node) : uint32_t(!(x < nodes.threshold(node)));
                 h = 2 * h + 1 + right;
               }
