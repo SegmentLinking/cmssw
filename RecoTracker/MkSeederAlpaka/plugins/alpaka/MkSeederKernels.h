@@ -55,13 +55,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
   // a chain position's layer and crossing envelope (MkSeederChainPositionsSoA)
   using ChainPosition = ChainPositionsView::const_element;
 
+  // the bin conversions go through a 32-bit int (a float below 0, e.g. a phi edge just under the axis minimum, wraps
+  // to the last bins, as the AVX2 twin binRanges8 does; a float to uint16_t conversion of it is undefined)
   template <typename TAcc>
   ALPAKA_FN_ACC inline BinRange phiBinRangeFromEdges(const TAcc &acc, const LayerAxes &G, float lo, float hi) {
     lo = wrapPhiOnce(lo), hi = wrapPhiOnce(hi);
     const uint32_t m = ::mkseeder::kNPhiBins - 1;
-    const uint32_t b = ((uint32_t)(uint16_t)alpaka::math::floor(acc, (lo - G.phiAxisMin()) * G.phiAxisScale())) & m;
+    const uint32_t b =
+        ((uint32_t)(uint16_t)(int32_t)alpaka::math::floor(acc, (lo - G.phiAxisMin()) * G.phiAxisScale())) & m;
     const uint32_t e =
-        ((uint32_t)(uint16_t)alpaka::math::floor(acc, (hi - G.phiAxisMin()) * G.phiAxisScale()) + 1u) & m;
+        ((uint32_t)(uint16_t)(int32_t)alpaka::math::floor(acc, (hi - G.phiAxisMin()) * G.phiAxisScale()) + 1u) & m;
     return {b, e};
   }
   template <typename TAcc>
@@ -70,7 +73,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
                ? 0u
                : (r >= G.qAxisLastBinHighEdge()
                       ? (uint32_t)G.qLastBin()
-                      : (uint32_t)(uint16_t)alpaka::math::floor(acc, (r - G.qAxisMin()) * G.qAxisScale()));
+                      : (uint32_t)(uint16_t)(int32_t)alpaka::math::floor(acc, (r - G.qAxisMin()) * G.qAxisScale()));
   }
   template <typename TAcc>
   ALPAKA_FN_ACC inline BinRange qBinRangeFromEdges(const TAcc &acc, const LayerAxes &G, float lo, float hi) {

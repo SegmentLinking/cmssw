@@ -135,14 +135,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder {
           const float x = gx - (bs.x + bs.dxdz * dz), y = gy - (bs.y + bs.dydz * dz);
           const float phi = ::mkfitdev::vdt::fast_atan2f(y, x);
           const float rr = alpaka::math::sqrt(acc, x * x + y * y);
+          // through a 32-bit int: a float to unsigned short conversion of a negative value is undefined
           using Bin = unsigned short;
-          const unsigned int b1 =
-              Bin(Bin(alpaka::math::floor(acc, (phi - L.phiAxisMin) * L.phiFineScale)) & Bin((1 << kFineBits) - 1));
+          const unsigned int b1 = Bin(Bin(int32_t(alpaka::math::floor(acc, (phi - L.phiAxisMin) * L.phiFineScale))) &
+                                      Bin((1 << kFineBits) - 1));
           const float qv = L.isDisc ? rr : gz;
           const unsigned int b2 = qv <= L.qAxisMin ? Bin(0)
                                   : (qv >= L.qFineLastBinHighEdge)
                                       ? Bin(L.qLastFineBin)
-                                      : Bin(alpaka::math::floor(acc, (qv - L.qAxisMin) * L.qFineScale));
+                                      : Bin(int32_t(alpaka::math::floor(acc, (qv - L.qAxisMin) * L.qFineScale)));
           const uint32_t key = ((b2 << kFineBits) | b1) & ~(((1u << kQFineShift) - 1) << kFineBits);
           out.binIndex(d) = uint32_t(devLayer) << 24 | (key >> 24) << 16 | (key & 0xffffu);
           out.phi(d) = phi, out.r(d) = rr;
