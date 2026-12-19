@@ -23,6 +23,8 @@ namespace lst {
                       SOA_COLUMN(float, rzChiSquared),
                       SOA_COLUMN(FPX, pixelRadiusError),
                       SOA_COLUMN(FPX, pt),
+                      SOA_COLUMN(Params_Link::ArrayFxInputs, linkInputs),  // link network inputs and logit
+                      SOA_COLUMN(float, linkLogit),
 #endif
                       SOA_COLUMN(FPX, phi),
                       SOA_COLUMN(FPX, eta_pix),  // eta from pLS

@@ -66,11 +66,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   HOST_DEVICE_CONSTANT int kNTripletThreshold = 1000;
   HOST_DEVICE_CONSTANT int kNQuintupletThreshold = 100000;
   HOST_DEVICE_CONSTANT int kLogicalOTLayers = 11;  // logical OT layers are 1..11
-  // pLS radius of 5 GeV. Below it the pT5 r-z and rPhi chi2 cuts check the pLS-to-T5 pairing; at or above it
-  // there are no such cuts, and pT5s whose score exceeds kpT5DemoteScore are written as T5 track candidates.
-  HOST_DEVICE_CONSTANT float kpT5HighPtRadius = 5.0f * kR1GeVf;
-  // pT5s above 5 GeV whose score (pLS-to-T5 rPhiChiSquared) exceeds this are written as T5 track candidates.
-  HOST_DEVICE_CONSTANT float kpT5DemoteScore = 200.f;
   HOST_DEVICE_CONSTANT auto kMaxPLSHitBitsInHitsSoA = ::lst::kMaxPLSHitBitsInHitsSoA;
 
   HOST_DEVICE_CONSTANT float kMiniDeltaTilted[3] = {0.26f, 0.26f, 0.26f};
@@ -90,13 +85,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     HOST_DEVICE_CONSTANT float kEtaSize = 0.25f;  // Bin size in eta.
     constexpr unsigned int kPtBins = 2;
     constexpr unsigned int kEtaBins = 10;
-
-    namespace plsembdnn {
-      HOST_DEVICE_CONSTANT float kEta_norm = 4.0f;
-      HOST_DEVICE_CONSTANT float kEtaErr_norm = 0.00139f;
-      HOST_DEVICE_CONSTANT float kWP[kEtaBins] = {
-          0.9235f, 0.8974f, 0.9061f, 0.9431f, 0.8262f, 0.7998f, 0.7714f, 0.7017f, 0.6749f, 0.6624f};
-    }  // namespace plsembdnn
 
     namespace t3dnn {
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
@@ -134,27 +122,32 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }  // namespace t5dnn
 
     namespace pt3dnn {
-      HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
-
-      // 95% sig-efficiency for abs(eta) <= 1.25, 84% for abs(eta) > 1.25
-      HOST_DEVICE_CONSTANT float kWp_pT3[kEtaBins] = {
-          0.6288f, 0.8014f, 0.7218f, 0.743f, 0.7519f, 0.8633f, 0.6934f, 0.6983f, 0.6502f, 0.7037f};
-      // 95% sig-efficiency for high pT bin
-      HOST_DEVICE_CONSTANT float kWpHigh_pT3 = 0.657f;
-      // 99.5% sig-efficiency for abs(eta) <= 1.25, 99% for abs(eta) > 1.25
-      HOST_DEVICE_CONSTANT float kWp_pT5[kEtaBins] = {
-          0.1227f, 0.1901f, 0.218f, 0.3438f, 0.1011f, 0.1502f, 0.0391f, 0.0471f, 0.1444f, 0.1007f};
-      // 99.5% signal efficiency for high pT bin
-      HOST_DEVICE_CONSTANT float kWpHigh_pT5 = 0.1498f;
+      // seed pT bin and seed |eta| band edges of the linking working points
+      constexpr unsigned int kLinkPtBins = 6;
+      constexpr unsigned int kLinkEtaBins = 3;
+      HOST_DEVICE_CONSTANT float kLinkPtEdges[kLinkPtBins - 1] = {2.0f, 5.0f, 10.0f, 25.0f, 50.0f};
+      HOST_DEVICE_CONSTANT float kLinkEtaEdges[kLinkEtaBins - 1] = {1.1f, 1.7f};
+      // logit at the retention quantile of the true prompt links per cell (pT3 and pT5 at their own retentions, the
+      // lowest-pT barrel pT3 cell looser), written by standalone/analysis/DNN/wp_pixel_link_DNN.py
+      HOST_DEVICE_CONSTANT float kWp_pT3[kLinkPtBins][kLinkEtaBins] = {{2.812997f, 2.520295f, 3.04554f},
+                                                                       {3.746452f, 2.818599f, 3.412654f},
+                                                                       {3.146371f, 2.56101f, 3.473284f},
+                                                                       {2.254482f, 2.095798f, 2.890949f},
+                                                                       {2.254482f, 2.095798f, 2.890949f},
+                                                                       {2.254482f, 2.095798f, 2.890949f}};
+      HOST_DEVICE_CONSTANT float kWp_pT5[kLinkPtBins][kLinkEtaBins] = {{1.86903f, 1.08019f, 0.5799485f},
+                                                                       {2.306298f, 1.753147f, 1.318318f},
+                                                                       {2.289254f, 0.8579575f, 1.313595f},
+                                                                       {1.013094f, 0.5788518f, 1.270412f},
+                                                                       {1.013094f, 0.5788518f, 1.270412f},
+                                                                       {1.013094f, 0.5788518f, 1.270412f}};
 
       // kWp's must be defined with inline static in the structs to compile.
       struct pT3WP {
-        ALPAKA_FN_ACC static inline float wp(unsigned i) { return kWp_pT3[i]; }
-        ALPAKA_FN_ACC static inline float wpHigh() { return kWpHigh_pT3; }
+        ALPAKA_FN_ACC static inline float wp(unsigned i, unsigned j) { return kWp_pT3[i][j]; }
       };
       struct pT5WP {
-        ALPAKA_FN_ACC static inline float wp(unsigned i) { return kWp_pT5[i]; }
-        ALPAKA_FN_ACC static inline float wpHigh() { return kWpHigh_pT5; }
+        ALPAKA_FN_ACC static inline float wp(unsigned i, unsigned j) { return kWp_pT5[i][j]; }
       };
     }  // namespace pt3dnn
 

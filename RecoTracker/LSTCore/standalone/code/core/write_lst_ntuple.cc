@@ -634,6 +634,12 @@ void createPixelTripletBranches() {
   ana.tx->createBranch<std::vector<float>>("pT3_rPhiChiSquared");
   ana.tx->createBranch<std::vector<float>>("pT3_rPhiChiSquaredInwards");
   ana.tx->createBranch<std::vector<float>>("pT3_rzChiSquared");
+  // training rows of the pixel link network: its inputs and logit, the pLS and T3 matched sims, the pLS sim's vxy
+  ana.tx->createBranch<std::vector<std::vector<float>>>("pT3x_linkInputs");
+  ana.tx->createBranch<std::vector<float>>("pT3x_linkLogit");
+  ana.tx->createBranch<std::vector<int>>("pT3x_plsSim");
+  ana.tx->createBranch<std::vector<int>>("pT3x_t3Sim");
+  ana.tx->createBranch<std::vector<float>>("pT3x_plsSimVxy");
 #endif
   ana.tx->createBranch<std::vector<int>>("pT3_moduleType_binary");
   ana.tx->createBranch<std::vector<float>>("pT3_pLS_pMatched");
@@ -647,6 +653,12 @@ void createPixelQuintupletBranches() {
   //
 #ifdef CUT_VALUE_DEBUG
   ana.tx->createBranch<std::vector<int>>("pT5_rawIdx");  // raw index in the SoA
+  // training rows of the pixel link network: its inputs and logit, the pLS and T5 matched sims, the pLS sim's vxy
+  ana.tx->createBranch<std::vector<std::vector<float>>>("pT5x_linkInputs");
+  ana.tx->createBranch<std::vector<float>>("pT5x_linkLogit");
+  ana.tx->createBranch<std::vector<int>>("pT5x_plsSim");
+  ana.tx->createBranch<std::vector<int>>("pT5x_t5Sim");
+  ana.tx->createBranch<std::vector<float>>("pT5x_plsSimVxy");
 #endif
   ana.tx->createBranch<std::vector<float>>("pT5_pt");         // pt (taken from the pLS)
   ana.tx->createBranch<std::vector<float>>("pT5_eta");        // eta (taken from the pLS)
@@ -1943,6 +1955,37 @@ std::map<unsigned int, unsigned int> setPixelLineSegmentBranches(
   return pls_idx_map;
 }
 
+#ifdef CUT_VALUE_DEBUG
+//________________________________________________________________________________________________________________________________
+// Truth of one pixel link network row (analysis/DNN/train_pixel_link_DNN.py): the sims matched to at least matchfrac
+// of the pLS hits and of the target hits (-1 if none) and the transverse production radius of the pLS sim (-1 if none).
+void pushLinkTruth(std::string const& prefix,
+                   std::string const& target,
+                   LSTEvent* event,
+                   unsigned int pLS,
+                   std::vector<unsigned int> const& targetHits,
+                   float matchfrac) {
+  auto const& simhit = trk.getVI("simhit_simTrkIdx");
+  auto const& ph2 = trk.getVVI("ph2_simHitIdx");
+  auto const& pix = trk.getVVI("pix_simHitIdx");
+  auto const& simVtx = trk.getVI("sim_parentVtxIdx");
+  auto const& vtxX = trk.getVF("simvtx_x");
+  auto const& vtxY = trk.getVF("simvtx_y");
+  auto bestSim = [&](std::vector<unsigned int> const& idx, std::vector<HitType> const& types) {
+    auto [sims, fracs] = matchedSimTrkIdxsAndFracs(idx, types, simhit, ph2, pix, false, matchfrac);
+    return sims.empty() ? -1 : sims[0];
+  };
+  const int plsSim = bestSim(getHitIdxsFrompLS(event, pLS), getHitTypesFrompLS(event, pLS));
+  auto [targetIdx, targetTypes] = convertHitsToHitIdxsAndHitTypes(event, targetHits);
+  float vxy = -1.f;
+  if (plsSim >= 0 && simVtx[plsSim] >= 0)
+    vxy = std::hypot(vtxX[simVtx[plsSim]], vtxY[simVtx[plsSim]]);
+  ana.tx->pushbackToBranch<int>(prefix + "plsSim", plsSim);
+  ana.tx->pushbackToBranch<int>(prefix + target + "Sim", bestSim(targetIdx, targetTypes));
+  ana.tx->pushbackToBranch<float>(prefix + "plsSimVxy", vxy);
+}
+#endif
+
 //________________________________________________________________________________________________________________________________
 std::map<unsigned int, unsigned int> setPixelTripletBranches(LSTEvent* event,
                                                              unsigned int n_accepted_simtrk,
@@ -2117,6 +2160,11 @@ std::map<unsigned int, unsigned int> setPixelTripletBranches(LSTEvent* event,
     ana.tx->pushbackToBranch<float>("pT3_rPhiChiSquaredInwards", rPhiChiSquaredInwards);
     ana.tx->pushbackToBranch<float>("pT3_rzChiSquared", rzChiSquared);
     ana.tx->pushbackToBranch<float>("pT3_pixelRadiusError", pixelRadiusError);
+    auto const& linkInputs = pixelTriplets.linkInputs()[ipT3];
+    ana.tx->pushbackToBranch<std::vector<float>>("pT3x_linkInputs",
+                                                 std::vector<float>(linkInputs.begin(), linkInputs.end()));
+    ana.tx->pushbackToBranch<float>("pT3x_linkLogit", pixelTriplets.linkLogit()[ipT3]);
+    pushLinkTruth("pT3x_", "t3", event, pLSIndex, getHitsFromT3(event, T3Index), matchfrac);
 #endif
     ana.tx->pushbackToBranch<int>("pT3_moduleType_binary", module_type_binary);
 
@@ -2253,6 +2301,15 @@ std::map<unsigned int, unsigned int> setPixelQuintupletBranches(LSTEvent* event,
       }
     }
     ana.tx->pushbackToBranch<int>("pT5_simIdx", pt5_simIdx);
+#ifdef CUT_VALUE_DEBUG
+    auto const& linkInputs = pixelQuintuplets.linkInputs()[ipT5];
+    ana.tx->pushbackToBranch<std::vector<float>>("pT5x_linkInputs",
+                                                 std::vector<float>(linkInputs.begin(), linkInputs.end()));
+    ana.tx->pushbackToBranch<float>("pT5x_linkLogit", pixelQuintuplets.linkLogit()[ipT5]);
+    std::vector<unsigned int> t5Hits(quintuplets.hitIndices()[T5Index].begin(),
+                                     quintuplets.hitIndices()[T5Index].begin() + 2 * quintuplets.nLayers()[T5Index]);
+    pushLinkTruth("pT5x_", "t5", event, ipLS, t5Hits, matchfrac);
+#endif
     // count global
     pt5_idx++;
   }
