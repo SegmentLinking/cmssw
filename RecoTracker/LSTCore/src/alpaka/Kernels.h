@@ -744,7 +744,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
-  // T5 and T3s recovered by pT5 demotion (partOfPT5 = false) do not increase the amount of duplicates.
   // Sets partOfPT5 on the T5, T3s and pLS of each pT5 that survives RemoveDupPixelQuintupletsFromMap.
   struct SetPartOfPT5 {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,

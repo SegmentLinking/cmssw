@@ -349,7 +349,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           continue;
       }
 
-      // calculation is copied from PixelTriplet.h computePT3RZChiSquared
       float diffr = 0, diffz = 0;
 
       float rou = a / p;

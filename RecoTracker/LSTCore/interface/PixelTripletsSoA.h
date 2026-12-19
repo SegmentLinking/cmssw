@@ -18,11 +18,10 @@ namespace lst {
                       SOA_COLUMN(FPX, tripletRadius),                               // T3 circle
                       SOA_COLUMN(FPX, eta),
 #ifdef CUT_VALUE_DEBUG
-                      SOA_COLUMN(float, rPhiChiSquared),         // chi2 from pLS to T3
-                      SOA_COLUMN(float, rPhiChiSquaredInwards),  // chi2 from T3 to pLS
-                      SOA_COLUMN(float, rzChiSquared),
                       SOA_COLUMN(FPX, pixelRadiusError),
                       SOA_COLUMN(FPX, pt),
+                      SOA_COLUMN(Params_Link::ArrayFxInputs, linkInputs),  // link network inputs
+                      SOA_COLUMN(float, linkLogit),                        // link network logit
 #endif
                       SOA_COLUMN(FPX, phi),
                       SOA_COLUMN(FPX, eta_pix),  // eta from pLS
