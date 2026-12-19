@@ -277,7 +277,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::fit {
       for (int l = 0; l < N; ++l) {
         if (!on[l])
           continue;
-        if (s.finite(l, Lanes<N>::kFitStep)) {
+        // a negative chi2 increment (a covariance that lost positive definiteness) ends the fit as a non-finite step
+        if (s.finite(l, Lanes<N>::kFitStep) && !(c2(l, 0, 0) < 0.f)) {
           chi2(l, 0, 0) += c2(l, 0, 0);
           if (hitChi2Out)
             hitChi2Out[l][k] = c2(l, 0, 0);
