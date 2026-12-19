@@ -429,7 +429,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkseeder::fit {
           if (i >= m)
             break;
           out.fitOk(row[l]) = ok[l] ? 1 : 0;
-          storeState(out, row[l], par[l], err[l], chg[l], chi2[l]);
+          // a failed fit's lane holds another lane's state or none (fitSeeds): a zero state, as KernelFitRowFlags
+          if (ok[l])
+            storeState(out, row[l], par[l], err[l], chg[l], chi2[l]);
+          else {
+            const float p0[6] = {}, e0[21] = {};
+            storeState(out, row[l], p0, e0, 0, 0.f);
+          }
           if (withBeamline) {
             const bool hasBl = nBl[l] > 0 && bl[l];
             out.hasBeamlineState(row[l]) = hasBl ? 1 : 0;
