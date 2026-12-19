@@ -1,0 +1,10 @@
+<!-- Device-side dictionaries of the MkFitAlpaka event products, kept out of the kernel library (README.txt). -->
+<use name="alpaka"/>
+<use name="DataFormats/Common"/>
+<use name="DataFormats/Portable"/>
+<use name="HeterogeneousCore/AlpakaInterface"/>
+<use name="RecoTracker/MkFitAlpaka"/>
+<flags ALPAKA_BACKENDS="1"/>
+<export>
+  <lib name="1"/>
+</export>
