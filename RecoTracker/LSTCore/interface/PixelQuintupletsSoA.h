@@ -19,6 +19,8 @@ namespace lst {
                       SOA_COLUMN(float, rPhiChiSquared),         // chi2 from pLS to T5
                       SOA_COLUMN(float, rPhiChiSquaredInwards),  // chi2 from T5 to pLS
                       SOA_COLUMN(float, rzChiSquared),
+                      SOA_COLUMN(Params_Link::ArrayFxInputs, linkInputs),  // link network inputs and logit
+                      SOA_COLUMN(float, linkLogit),
 #endif
                       SOA_COLUMN(FPX, quintupletRadius),  // T5 circle
                       SOA_COLUMN(FPX, eta),

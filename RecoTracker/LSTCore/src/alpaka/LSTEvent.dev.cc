@@ -1166,7 +1166,6 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       trackCandidatesBaseDC_->view(),
                       trackCandidatesExtendedDC_->view(),
                       lstInputDC_->const_view().pixelSeeds(),
-                      pixelSegmentsDC_->view(),
                       rangesDC_->const_view(),
                       nTotal);
 
@@ -1238,14 +1237,9 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       pixelTripletsDC_->const_view(),
                       trackCandidatesBaseDC_->view(),
                       trackCandidatesExtendedDC_->view(),
-                      segmentsDC_->const_view().segments(),
                       segmentsDC_->const_view().segmentsOccupancy(),
                       lstInputDC_->const_view().pixelSeeds(),
-                      pixelSegmentsDC_->view(),
-                      miniDoubletsDC_->const_view().miniDoublets(),
-                      lstInputDC_->const_view().hits(),
-                      quintupletsDC_->const_view().quintuplets(),
-                      quadrupletsDC_->const_view().quadruplets());
+                      pixelSegmentsDC_->view());
 
   auto const addpLSasTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 384);
 
@@ -1369,26 +1363,87 @@ void LSTEvent::createPixelTriplets() {
   alpaka::memcpy(queue_, connectedPixelSize_dev_buf, connectedPixelSize_host_buf, nInnerSegments);
   alpaka::memcpy(queue_, connectedPixelIndex_dev_buf, connectedPixelIndex_host_buf, nInnerSegments);
 
-  auto const createPixelTripletsFromMap_workDiv =
+  auto const selectPixelTripletsFromMap_workDiv =
       cms::alpakatools::make_workdiv<Acc3D>({4096, 16 /* above median of connected modules*/, 1}, {4, 1, 32});
 
-  alpaka::exec<Acc3D>(queue_,
-                      createPixelTripletsFromMap_workDiv,
-                      CreatePixelTripletsFromMap{},
-                      modules_.const_view().modules(),
-                      modules_.const_view().modulesPixel(),
-                      rangesDC_->const_view(),
-                      miniDoubletsDC_->const_view().miniDoublets(),
-                      segmentsDC_->const_view().segments(),
-                      lstInputDC_->const_view().pixelSeeds(),
-                      pixelSegmentsDC_->const_view(),
-                      tripletsDC_->view().triplets(),
-                      tripletsDC_->const_view().tripletsOccupancy(),
-                      pixelTripletsDC_->view(),
-                      connectedPixelSize_dev_buf.data(),
-                      connectedPixelIndex_dev_buf.data(),
-                      nInnerSegments,
-                      ptCut_);
+  // Transient list of the (pLS, T3) pairs that pass the link pre-gate, one slot per pLS or per sixteen triplets (dense
+  // events), whichever is more; a larger list and a second run of the selection are needed only when it fills.
+  const unsigned int nTripletSlots = tripletsDC_->const_view().triplets().metadata().size();
+  unsigned int pT3PairCapacity = std::max({nInnerSegments, nTripletSlots / 16, 1024u});
+  auto nSelected_d = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, 1u);
+  auto nSelected_buf = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, 1u);
+  auto selectPixelTriplets = [&](unsigned int capacity) {
+    auto selectedIndices_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, 2 * capacity);
+    auto selectedInputs_buf =
+        cms::alpakatools::make_device_buffer<float[]>(queue_, dnn::pt3dnn::kInputFeatures * capacity);
+    alpaka::memset(queue_, nSelected_d, 0u);
+    alpaka::exec<Acc3D>(
+        queue_,
+        selectPixelTripletsFromMap_workDiv,
+        SelectPixelTripletsFromMap{},
+        modules_.const_view().modules(),
+        modules_.const_view().modulesPixel(),
+        rangesDC_->const_view(),
+        miniDoubletsDC_->const_view().miniDoublets(),
+        segmentsDC_->const_view().segments(),
+        lstInputDC_->const_view().pixelSeeds(),
+        pixelSegmentsDC_->const_view(),
+        tripletsDC_->const_view().triplets(),
+        tripletsDC_->const_view().tripletsOccupancy(),
+        SelectedPT3Pairs{nSelected_d.data(), capacity, selectedIndices_buf.data(), selectedInputs_buf.data()},
+        connectedPixelSize_dev_buf.data(),
+        connectedPixelIndex_dev_buf.data(),
+        nInnerSegments,
+        lstInputDC_->const_view().hits(),
+        ptCut_);
+    alpaka::memcpy(queue_, nSelected_buf, nSelected_d);
+    alpaka::wait(queue_);  // wait for the number of selected pairs before using it
+    return std::make_tuple(selectedIndices_buf, selectedInputs_buf);
+  };
+  auto selected = selectPixelTriplets(pT3PairCapacity);
+  if (*nSelected_buf.data() > pT3PairCapacity) {
+    if (objectsStatistics_)
+      lstWarning(
+          "pT3 selection re-run: {} selected pairs, estimated capacity {}", *nSelected_buf.data(), pT3PairCapacity);
+    // The selection does not depend on the list, so the second run selects the same pairs.
+    pT3PairCapacity = *nSelected_buf.data();
+    selected = selectPixelTriplets(pT3PairCapacity);
+  }
+  auto& [selectedIndices_buf, selectedInputs_buf] = selected;
+  const unsigned int nSelectedPT3Pairs = std::min(*nSelected_buf.data(), pT3PairCapacity);
+  if (*nSelected_buf.data() > pT3PairCapacity)
+    lstWarning("pT3 selection overflow, objects dropped: {} pairs (selected-pair list full)",
+               *nSelected_buf.data() - pT3PairCapacity);
+  if (objectsStatistics_) {
+    const double mb = bufferMB(selectedIndices_buf) + bufferMB(selectedInputs_buf);
+    trackTransientMB(mb);  // live until the end of this function, not added to the allocated total
+    lstWarning("[MEM] (transient) pT3 selected pairs: {} slots ({:.1f} MB), {} selected, {} pLS, {} triplets",
+               pT3PairCapacity,
+               mb,
+               nSelectedPT3Pairs,
+               nInnerSegments,
+               nTripletSlots);
+  }
+
+  constexpr unsigned int pT3PairsPerBlock = 128;  // one pair per thread
+  if (nSelectedPT3Pairs > 0)
+    alpaka::exec<Acc1D>(
+        queue_,
+        cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nSelectedPT3Pairs, pT3PairsPerBlock),
+                                              pT3PairsPerBlock),
+        AddSelectedPixelTriplets{},
+        modules_.const_view().modules(),
+        rangesDC_->const_view(),
+        miniDoubletsDC_->const_view().miniDoublets(),
+        segmentsDC_->const_view().segments(),
+        lstInputDC_->const_view().pixelSeeds(),
+        tripletsDC_->view().triplets(),
+        pixelTripletsDC_->view(),
+        SelectedPT3Pairs{nSelected_d.data(), pT3PairCapacity, selectedIndices_buf.data(), selectedInputs_buf.data()},
+#ifdef CUT_VALUE_DEBUG
+        pixelSegmentsDC_->const_view(),
+#endif
+        nSelectedPT3Pairs);
 
 #ifdef WARNINGS
   auto nPixelTriplets_buf = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
@@ -1775,8 +1830,13 @@ void LSTEvent::createPixelQuintuplets() {
   alpaka::memcpy(queue_, connectedPixelSize_dev_buf, connectedPixelSize_host_buf, nInnerSegments);
   alpaka::memcpy(queue_, connectedPixelIndex_dev_buf, connectedPixelIndex_host_buf, nInnerSegments);
 
-  auto const createPixelQuintupletsFromMap_workDiv =
-      cms::alpakatools::make_workdiv<Acc3D>({max_blocks, 16, 1}, {16, 1, 16});
+  // GPUs take half the pLS per block in twice the blocks, so that registers x threads stays within the per-block limit;
+  // the CPU keeps its work division. The kernel loops with uniform elements: decisions do not depend on the split.
+  constexpr unsigned int pixelQuintupletPLSInFlight = max_blocks * 16;
+  constexpr unsigned int pixelQuintupletPLSPerBlock =
+      cms::alpakatools::requires_single_thread_per_block_v<Acc3D> ? 16 : 8;
+  auto const createPixelQuintupletsFromMap_workDiv = cms::alpakatools::make_workdiv<Acc3D>(
+      {pixelQuintupletPLSInFlight / pixelQuintupletPLSPerBlock, 16, 1}, {pixelQuintupletPLSPerBlock, 1, 16});
 
   alpaka::exec<Acc3D>(queue_,
                       createPixelQuintupletsFromMap_workDiv,
@@ -1795,6 +1855,7 @@ void LSTEvent::createPixelQuintuplets() {
                       connectedPixelIndex_dev_buf.data(),
                       nInnerSegments,
                       rangesDC_->const_view(),
+                      lstInputDC_->const_view().hits(),
                       ptCut_);
 
   auto const removeDupPixelQuintupletsFromMap_workDiv =

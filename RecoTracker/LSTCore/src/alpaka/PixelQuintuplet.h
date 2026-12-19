@@ -12,6 +12,7 @@
 #include "RecoTracker/LSTCore/interface/SegmentsSoA.h"
 #include "RecoTracker/LSTCore/interface/TripletsSoA.h"
 
+#include "NeuralNetwork.h"
 #include "Quintuplet.h"
 #include "PixelTriplet.h"
 
@@ -32,6 +33,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                  float pixelRadius,
                                                                  float quintupletRadius,
                                                                  float centerX,
+#ifdef CUT_VALUE_DEBUG
+                                                                 const float (&linkInputs)[Params_Link::kInputs],
+                                                                 float linkLogit,
+#endif
                                                                  float centerY) {
     pixelQuintuplets.pixelSegmentIndices()[pixelQuintupletIndex] = pixelIndex;
     pixelQuintuplets.quintupletIndices()[pixelQuintupletIndex] = t5Index;
@@ -69,175 +74,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     pixelQuintuplets.rzChiSquared()[pixelQuintupletIndex] = rzChiSquared;
     pixelQuintuplets.rPhiChiSquared()[pixelQuintupletIndex] = rPhiChiSquared;
     pixelQuintuplets.rPhiChiSquaredInwards()[pixelQuintupletIndex] = rPhiChiSquaredInwards;
+    for (int k = 0; k < Params_Link::kInputs; ++k)
+      pixelQuintuplets.linkInputs()[pixelQuintupletIndex][k] = linkInputs[k];
+    pixelQuintuplets.linkLogit()[pixelQuintupletIndex] = linkLogit;
 #endif
-  }
-
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passPT5RZChiSquaredCuts(ModulesConst modules,
-                                                              uint16_t lowerModuleIndex1,
-                                                              uint16_t lowerModuleIndex2,
-                                                              uint16_t lowerModuleIndex3,
-                                                              uint16_t lowerModuleIndex4,
-                                                              uint16_t lowerModuleIndex5,
-                                                              float rzChiSquared) {
-    const int layer1 =
-        modules.layers()[lowerModuleIndex1] + 6 * (modules.subdets()[lowerModuleIndex1] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex1] == Endcap and modules.moduleType()[lowerModuleIndex1] == TwoS);
-    const int layer2 =
-        modules.layers()[lowerModuleIndex2] + 6 * (modules.subdets()[lowerModuleIndex2] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex2] == Endcap and modules.moduleType()[lowerModuleIndex2] == TwoS);
-    const int layer3 =
-        modules.layers()[lowerModuleIndex3] + 6 * (modules.subdets()[lowerModuleIndex3] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex3] == Endcap and modules.moduleType()[lowerModuleIndex3] == TwoS);
-    const int layer4 =
-        modules.layers()[lowerModuleIndex4] + 6 * (modules.subdets()[lowerModuleIndex4] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex4] == Endcap and modules.moduleType()[lowerModuleIndex4] == TwoS);
-    const int layer5 =
-        modules.layers()[lowerModuleIndex5] + 6 * (modules.subdets()[lowerModuleIndex5] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex5] == Endcap and modules.moduleType()[lowerModuleIndex5] == TwoS);
-
-    // These slides show the cut threshold definition. The comments below in the code, e.g, "cat 10", is consistent with the region separation in the slides
-    // https://indico.cern.ch/event/1410985/contributions/5931017/attachments/2875400/5035406/helix%20approxi%20for%20pT5%20rzchi2%20new%20results%20versions.pdf
-    if (layer1 == 1 and layer2 == 2 and layer3 == 3) {
-      if (layer4 == 12 and layer5 == 13) {  // cat 10
-        return rzChiSquared < 14.031f;
-      } else if (layer4 == 4 and layer5 == 12) {  // cat 12
-        return rzChiSquared < 8.760f;
-      } else if (layer4 == 4 and layer5 == 5) {  // cat 11
-        return rzChiSquared < 3.607f;
-      } else if (layer4 == 7 and layer5 == 13) {  // cat 9
-        return rzChiSquared < 16.620;
-      } else if (layer4 == 7 and layer5 == 8) {  // cat 8
-        return rzChiSquared < 17.910f;
-      }
-    } else if (layer1 == 1 and layer2 == 2 and layer3 == 7) {
-      if (layer4 == 13 and layer5 == 14) {  // cat 7
-        return rzChiSquared < 8.950f;
-      } else if (layer4 == 8 and layer5 == 14) {  // cat 6
-        return rzChiSquared < 14.837f;
-      } else if (layer4 == 8 and layer5 == 9) {  // cat 5
-        return rzChiSquared < 18.519f;
-      }
-    } else if (layer1 == 1 and layer2 == 7 and layer3 == 8) {
-      if (layer4 == 9 and layer5 == 10) {  // cat 3
-        return rzChiSquared < 15.093f;
-      } else if (layer4 == 9 and layer5 == 15) {  // cat 4
-        return rzChiSquared < 11.200f;
-      }
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 4) {
-      if (layer4 == 12 and layer5 == 13) {  // cat 20
-        return rzChiSquared < 12.868f;
-      } else if (layer4 == 5 and layer5 == 12) {  // cat 19
-        return rzChiSquared < 6.128f;
-      } else if (layer4 == 5 and layer5 == 6) {  // cat 18
-        return rzChiSquared < 2.987f;
-      }
-    } else if (layer1 == 2 and layer2 == 3 and layer4 == 7) {
-      if (layer4 == 13 and layer5 == 14) {  // cat 17
-        return rzChiSquared < 19.446f;
-      } else if (layer4 == 8 and layer5 == 14) {  // cat 16
-        return rzChiSquared < 17.520f;
-      }
-    } else if (layer1 == 2 and layer2 == 7 and layer3 == 8) {
-      if (layer4 == 14 and layer5 == 15) {  // cat 15
-        return rzChiSquared < 14.71f;
-      } else if (layer4 == 9 and layer5 == 15) {  // cat 14
-        return rzChiSquared < 18.213f;
-      }
-    } else if (layer1 == 7 and layer2 == 8 and layer3 == 9) {
-      if (layer4 == 10 and layer5 == 11) {  // cat 0
-        return rzChiSquared < 10.016f;
-      } else if (layer4 == 10 and layer5 == 16) {  // cat 1
-        return rzChiSquared < 87.671f;
-      } else if (layer4 == 15 and layer5 == 16) {  // cat 2
-        return rzChiSquared < 5.844f;
-      }
-    }
-    return true;
-  }
-
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passPT5RPhiChiSquaredCuts(ModulesConst modules,
-                                                                uint16_t lowerModuleIndex1,
-                                                                uint16_t lowerModuleIndex2,
-                                                                uint16_t lowerModuleIndex3,
-                                                                uint16_t lowerModuleIndex4,
-                                                                uint16_t lowerModuleIndex5,
-                                                                float rPhiChiSquared) {
-    const int layer1 =
-        modules.layers()[lowerModuleIndex1] + 6 * (modules.subdets()[lowerModuleIndex1] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex1] == Endcap and modules.moduleType()[lowerModuleIndex1] == TwoS);
-    const int layer2 =
-        modules.layers()[lowerModuleIndex2] + 6 * (modules.subdets()[lowerModuleIndex2] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex2] == Endcap and modules.moduleType()[lowerModuleIndex2] == TwoS);
-    const int layer3 =
-        modules.layers()[lowerModuleIndex3] + 6 * (modules.subdets()[lowerModuleIndex3] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex3] == Endcap and modules.moduleType()[lowerModuleIndex3] == TwoS);
-    const int layer4 =
-        modules.layers()[lowerModuleIndex4] + 6 * (modules.subdets()[lowerModuleIndex4] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex4] == Endcap and modules.moduleType()[lowerModuleIndex4] == TwoS);
-    const int layer5 =
-        modules.layers()[lowerModuleIndex5] + 6 * (modules.subdets()[lowerModuleIndex5] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex5] == Endcap and modules.moduleType()[lowerModuleIndex5] == TwoS);
-
-    if (layer1 == 1 and layer2 == 2 and layer3 == 3) {
-      if (layer4 == 12 and layer5 == 13) {
-        return rPhiChiSquared < 48.921f;
-      } else if (layer4 == 4 and layer5 == 12) {
-        return rPhiChiSquared < 97.948f;
-      } else if (layer4 == 4 and layer5 == 5) {
-        return rPhiChiSquared < 129.3f;
-      } else if (layer4 == 7 and layer5 == 13) {
-        return rPhiChiSquared < 56.21f;
-      } else if (layer4 == 7 and layer5 == 8) {
-        return rPhiChiSquared < 74.198f;
-      }
-    } else if (layer1 == 1 and layer2 == 2 and layer3 == 7) {
-      if (layer4 == 13 and layer5 == 14) {
-        return rPhiChiSquared < 21.265f;
-      } else if (layer4 == 8 and layer5 == 14) {
-        return rPhiChiSquared < 37.058f;
-      } else if (layer4 == 8 and layer5 == 9) {
-        return rPhiChiSquared < 42.578f;
-      }
-    } else if (layer1 == 1 and layer2 == 7 and layer3 == 8) {
-      if (layer4 == 9 and layer5 == 10) {
-        return rPhiChiSquared < 32.253f;
-      } else if (layer4 == 9 and layer5 == 15) {
-        return rPhiChiSquared < 37.058f;
-      }
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 4) {
-      if (layer4 == 12 and layer5 == 13) {
-        return rPhiChiSquared < 97.947f;
-      } else if (layer4 == 5 and layer5 == 12) {
-        return rPhiChiSquared < 129.3f;
-      } else if (layer4 == 5 and layer5 == 6) {
-        return rPhiChiSquared < 170.68f;
-      }
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 7) {
-      if (layer4 == 13 and layer5 == 14) {
-        return rPhiChiSquared < 48.92f;
-      } else if (layer4 == 8 and layer5 == 14) {
-        return rPhiChiSquared < 74.2f;
-      }
-    } else if (layer1 == 2 and layer2 == 7 and layer3 == 8) {
-      if (layer4 == 14 and layer5 == 15) {
-        return rPhiChiSquared < 42.58f;
-      } else if (layer4 == 9 and layer5 == 10) {
-        return rPhiChiSquared < 37.06f;
-      } else if (layer4 == 9 and layer5 == 15) {
-        return rPhiChiSquared < 48.92f;
-      }
-    } else if (layer1 == 3 and layer2 == 7 and layer3 == 8 and layer4 == 14 and layer5 == 15) {
-      return rPhiChiSquared < 85.25f;
-    } else if (layer1 == 7 and layer2 == 8 and layer3 == 9) {
-      if (layer4 == 10 and layer5 == 11) {
-        return rPhiChiSquared < 42.58f;
-      } else if (layer4 == 10 and layer5 == 16) {
-        return rPhiChiSquared < 37.06f;
-      } else if (layer4 == 15 and layer5 == 16) {
-        return rPhiChiSquared < 37.06f;
-      }
-    }
-    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
@@ -276,91 +116,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
     chiSquared *= 0.5f;
     return chiSquared;
-  }
-
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passPT5RPhiChiSquaredInwardsCuts(ModulesConst modules,
-                                                                       uint16_t lowerModuleIndex1,
-                                                                       uint16_t lowerModuleIndex2,
-                                                                       uint16_t lowerModuleIndex3,
-                                                                       uint16_t lowerModuleIndex4,
-                                                                       uint16_t lowerModuleIndex5,
-                                                                       float rPhiChiSquared) {
-    const int layer1 =
-        modules.layers()[lowerModuleIndex1] + 6 * (modules.subdets()[lowerModuleIndex1] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex1] == Endcap and modules.moduleType()[lowerModuleIndex1] == TwoS);
-    const int layer2 =
-        modules.layers()[lowerModuleIndex2] + 6 * (modules.subdets()[lowerModuleIndex2] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex2] == Endcap and modules.moduleType()[lowerModuleIndex2] == TwoS);
-    const int layer3 =
-        modules.layers()[lowerModuleIndex3] + 6 * (modules.subdets()[lowerModuleIndex3] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex3] == Endcap and modules.moduleType()[lowerModuleIndex3] == TwoS);
-    const int layer4 =
-        modules.layers()[lowerModuleIndex4] + 6 * (modules.subdets()[lowerModuleIndex4] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex4] == Endcap and modules.moduleType()[lowerModuleIndex4] == TwoS);
-    const int layer5 =
-        modules.layers()[lowerModuleIndex5] + 6 * (modules.subdets()[lowerModuleIndex5] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex5] == Endcap and modules.moduleType()[lowerModuleIndex5] == TwoS);
-
-    if (layer1 == 1 and layer2 == 2 and layer3 == 3) {
-      if (layer4 == 12 and layer5 == 13) {
-        return rPhiChiSquared < 451.141f;
-      } else if (layer4 == 4 and layer5 == 12) {
-        return rPhiChiSquared < 786.173f;
-      } else if (layer4 == 4 and layer5 == 5) {
-        return rPhiChiSquared < 595.545f;
-      } else if (layer4 == 7 and layer5 == 13) {
-        return rPhiChiSquared < 581.339f;
-      } else if (layer4 == 7 and layer5 == 8) {
-        return rPhiChiSquared < 112.537f;
-      }
-    } else if (layer1 == 1 and layer2 == 2 and layer3 == 7) {
-      if (layer4 == 13 and layer5 == 14) {
-        return rPhiChiSquared < 225.322f;
-      } else if (layer4 == 8 and layer5 == 14) {
-        return rPhiChiSquared < 1192.402f;
-      } else if (layer4 == 8 and layer5 == 9) {
-        return rPhiChiSquared < 786.173f;
-      }
-    } else if (layer1 == 1 and layer2 == 7 and layer3 == 8) {
-      if (layer4 == 9 and layer5 == 10) {
-        return rPhiChiSquared < 1037.817f;
-      } else if (layer4 == 9 and layer5 == 15) {
-        return rPhiChiSquared < 1808.536f;
-      }
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 4) {
-      if (layer4 == 12 and layer5 == 13) {
-        return rPhiChiSquared < 684.253f;
-      } else if (layer4 == 5 and layer5 == 12) {
-        return rPhiChiSquared < 684.253f;
-      } else if (layer4 == 5 and layer5 == 6) {
-        return rPhiChiSquared < 684.253f;
-      }
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 7) {
-      if (layer4 == 13 and layer5 == 14) {
-        return rPhiChiSquared < 451.141f;
-      } else if (layer4 == 8 and layer5 == 14) {
-        return rPhiChiSquared < 518.34f;
-      }
-    } else if (layer1 == 2 and layer2 == 7 and layer3 == 8) {
-      if (layer4 == 14 and layer5 == 15) {
-        return rPhiChiSquared < 2077.92f;
-      } else if (layer4 == 9 and layer5 == 10) {
-        return rPhiChiSquared < 74.20f;
-      } else if (layer4 == 9 and layer5 == 15) {
-        return rPhiChiSquared < 1808.536f;
-      }
-    } else if (layer1 == 3 and layer2 == 7 and layer3 == 8 and layer4 == 14 and layer5 == 15) {
-      return rPhiChiSquared < 786.173f;
-    } else if (layer1 == 7 and layer2 == 8 and layer3 == 9) {
-      if (layer4 == 10 and layer5 == 11) {
-        return rPhiChiSquared < 1574.076f;
-      } else if (layer4 == 10 and layer5 == 16) {
-        return rPhiChiSquared < 5492.11f;
-      } else if (layer4 == 15 and layer5 == 16) {
-        return rPhiChiSquared < 2743.037f;
-      }
-    }
-    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
@@ -453,14 +208,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runPixelQuintupletDefaultAlgo(TAcc const& acc,
                                                                     ModulesConst modules,
-                                                                    ObjectRangesConst ranges,
                                                                     MiniDoubletsConst mds,
                                                                     SegmentsConst segments,
-                                                                    PixelSeedsConst pixelSeeds,
-                                                                    PixelSegmentsConst pixelSegments,
+                                                                    HitsBaseConst hitsBase,
+                                                                    const PixelSeedData& pixelData,
                                                                     TripletsConst triplets,
                                                                     QuintupletsConst quintuplets,
-                                                                    unsigned int pixelSegmentIndex,
                                                                     unsigned int quintupletIndex,
                                                                     float& rzChiSquared,
                                                                     float& rPhiChiSquared,
@@ -469,37 +222,38 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                     float& quintupletRadius,
                                                                     float& centerX,
                                                                     float& centerY,
-                                                                    unsigned int pixelSegmentArrayIndex,
+                                                                    float& logit,
+#ifdef CUT_VALUE_DEBUG
+                                                                    float (&linkInputs)[Params_Link::kInputs],
+#endif
                                                                     const float ptCut) {
-    unsigned int t5InnerT3Index = quintuplets.tripletIndices()[quintupletIndex][0];
-    unsigned int t5OuterT3Index = quintuplets.tripletIndices()[quintupletIndex][1];
+    const unsigned int t5InnerT3Index = quintuplets.tripletIndices()[quintupletIndex][0];
 
-    float pixelRadiusTemp, tripletRadius, rPhiChiSquaredTemp, rzChiSquaredTemp, rPhiChiSquaredInwardsTemp, centerXTemp,
-        centerYTemp, pixelRadiusErrorTemp;
-
-    PixelSeedData pixelData =
-        loadPixelSeedData(pixelSeeds, pixelSegments, mds, segments, pixelSegmentIndex, pixelSegmentArrayIndex);
-
-    if (not runPixelTripletDefaultAlgo<dnn::pt3dnn::pT5WP>(acc,
-                                                           modules,
-                                                           mds,
-                                                           segments,
-                                                           pixelData,
-                                                           triplets,
-                                                           t5InnerT3Index,
-                                                           pixelRadiusTemp,
-                                                           tripletRadius,
-                                                           centerXTemp,
-                                                           centerYTemp,
-                                                           rzChiSquaredTemp,
-                                                           rPhiChiSquaredTemp,
-                                                           rPhiChiSquaredInwardsTemp,
-                                                           pixelRadiusErrorTemp,
-                                                           ptCut,
-                                                           true,
-                                                           false))
+    // pre-gate on the T5's inner T3
+    float dBetaInner, dBetaOuter;
+    if (not runPixelTripletDefaultAlgo(
+            acc, modules, mds, segments, pixelData, triplets, t5InnerT3Index, dBetaInner, dBetaOuter, ptCut))
       return false;
 
+    const LinkTargetRecord target = loadLinkTargetT5(quintuplets, quintupletIndex);
+    const LinkHelixPoint first = linkHelixAtHit(acc, hitsBase, pixelData, target.anchorHits[0]);
+    logit = runLinkNetwork(acc, hitsBase, triplets, pixelData, target, first, dBetaInner, dBetaOuter);
+    if (not lst::pt3dnn::passWP<dnn::pt3dnn::pT5WP>(acc, logit, pixelData.ptIn, pixelData.eta))
+      return false;
+
+    pixelRadius = pixelData.circleRadius;
+    centerX = pixelData.circleCenterX;
+    centerY = pixelData.circleCenterY;
+    const float T5CenterX = quintuplets.regressionCenterX()[quintupletIndex];
+    const float T5CenterY = quintuplets.regressionCenterY()[quintupletIndex];
+    quintupletRadius = quintuplets.regressionRadius()[quintupletIndex];
+
+    rPhiChiSquared = 0.f;
+    rzChiSquared = 0.f;
+    rPhiChiSquaredInwards = 0.f;
+#ifdef CUT_VALUE_DEBUG
+    computeLinkTargetInputs(acc, hitsBase, triplets, pixelData, target, first, dBetaInner, dBetaOuter, linkInputs);
+    unsigned int t5OuterT3Index = quintuplets.tripletIndices()[quintupletIndex][1];
     unsigned int firstSegmentIndex = triplets.segmentIndices()[t5InnerT3Index][0];
     unsigned int secondSegmentIndex = triplets.segmentIndices()[t5InnerT3Index][1];
     unsigned int thirdSegmentIndex = triplets.segmentIndices()[t5OuterT3Index][0];
@@ -534,11 +288,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          mds.anchorRt()[fourthMDIndex],
                                          mds.anchorRt()[fifthMDIndex]};
 
-    rzChiSquared = 0;
-
-    //get the appropriate centers
-    pixelRadius = pixelData.circleRadius;
-
     rzChiSquared = computePT5RZChiSquared(acc,
                                           modules,
                                           lowerModuleIndices,
@@ -554,17 +303,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                           pixelData.pz,
                                           pixelData.charge);
 
-    if (pixelRadius < kpT5HighPtRadius) {  //only apply r-z chi2 cuts for <5GeV tracks
-      if (not passPT5RZChiSquaredCuts(modules,
-                                      lowerModuleIndex1,
-                                      lowerModuleIndex2,
-                                      lowerModuleIndex3,
-                                      lowerModuleIndex4,
-                                      lowerModuleIndex5,
-                                      rzChiSquared))
-        return false;
-    }
-
     //outer T5
     float xs[Params_T5::kBaseLayers] = {mds.anchorX()[firstMDIndex],
                                         mds.anchorX()[secondMDIndex],
@@ -577,39 +315,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                         mds.anchorY()[fourthMDIndex],
                                         mds.anchorY()[fifthMDIndex]};
 
-    //get the appropriate centers
-    centerX = pixelData.circleCenterX;
-    centerY = pixelData.circleCenterY;
-
-    float T5CenterX = quintuplets.regressionCenterX()[quintupletIndex];
-    float T5CenterY = quintuplets.regressionCenterY()[quintupletIndex];
-    quintupletRadius = quintuplets.regressionRadius()[quintupletIndex];
-
     rPhiChiSquared = computePT5RPhiChiSquared(acc, modules, lowerModuleIndices, centerX, centerY, pixelRadius, xs, ys);
 
-    if (pixelRadius < kpT5HighPtRadius) {
-      if (not passPT5RPhiChiSquaredCuts(modules,
-                                        lowerModuleIndex1,
-                                        lowerModuleIndex2,
-                                        lowerModuleIndex3,
-                                        lowerModuleIndex4,
-                                        lowerModuleIndex5,
-                                        rPhiChiSquared))
-        return false;
-    }
-
     rPhiChiSquaredInwards = computePT5RPhiChiSquaredInwards(T5CenterX, T5CenterY, quintupletRadius, xPix, yPix);
+#endif
 
-    if (quintuplets.regressionRadius()[quintupletIndex] < 5.0f * kR1GeVf) {
-      if (not passPT5RPhiChiSquaredInwardsCuts(modules,
-                                               lowerModuleIndex1,
-                                               lowerModuleIndex2,
-                                               lowerModuleIndex3,
-                                               lowerModuleIndex4,
-                                               lowerModuleIndex5,
-                                               rPhiChiSquaredInwards))
-        return false;
-    }
     //trusting the T5 regression center to also be a good estimate..
     centerX = (centerX + T5CenterX) / 2;
     centerY = (centerY + T5CenterY) / 2;
@@ -633,9 +343,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   unsigned int* connectedPixelIndex,
                                   unsigned int nPixelSegments,
                                   ObjectRangesConst ranges,
+                                  HitsBaseConst hitsBase,
                                   const float ptCut) const {
       for (unsigned int i_pLS : cms::alpakatools::uniform_elements_z(acc, nPixelSegments)) {
         auto iLSModule_max = connectedPixelIndex[i_pLS] + connectedPixelSize[i_pLS];
+        if (pixelSegments.isDup()[i_pLS])
+          continue;
+        const unsigned int pixelSegmentIndex = ranges.segmentModuleIndices()[modules.nLowerModules()] + i_pLS;
+        // loaded once per pLS, not per (pLS, T5) pair
+        const PixelSeedData pixelData =
+            loadPixelSeedData(acc, pixelSeeds, pixelSegments, mds, segments, pixelSegmentIndex, i_pLS);
         for (unsigned int iLSModule :
              cms::alpakatools::uniform_elements_y(acc, connectedPixelIndex[i_pLS], iLSModule_max)) {
           //these are actual module indices
@@ -644,15 +361,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             continue;
           if (modules.moduleType()[quintupletLowerModuleIndex] == TwoS)
             continue;
-          uint16_t pixelModuleIndex = modules.nLowerModules();
-          if (pixelSegments.isDup()[i_pLS])
-            continue;
           unsigned int nOuterQuintuplets = quintupletsOccupancy.nQuintuplets()[quintupletLowerModuleIndex];
 
           if (nOuterQuintuplets == 0)
             continue;
-
-          unsigned int pixelSegmentIndex = ranges.segmentModuleIndices()[pixelModuleIndex] + i_pLS;
 
           //fetch the quintuplet
           for (unsigned int outerQuintupletArrayIndex : cms::alpakatools::uniform_elements_x(acc, nOuterQuintuplets)) {
@@ -662,18 +374,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             if (quintuplets.isDup()[quintupletIndex])
               continue;
 
-            float rzChiSquared, rPhiChiSquared, rPhiChiSquaredInwards, pixelRadius, quintupletRadius, centerX, centerY;
+            float rzChiSquared, rPhiChiSquared, rPhiChiSquaredInwards, pixelRadius, quintupletRadius, centerX, centerY,
+                logit;
+#ifdef CUT_VALUE_DEBUG
+            float linkInputs[Params_Link::kInputs];
+#endif
 
             bool success = runPixelQuintupletDefaultAlgo(acc,
                                                          modules,
-                                                         ranges,
                                                          mds,
                                                          segments,
-                                                         pixelSeeds,
-                                                         pixelSegments,
+                                                         hitsBase,
+                                                         pixelData,
                                                          triplets,
                                                          quintuplets,
-                                                         pixelSegmentIndex,
                                                          quintupletIndex,
                                                          rzChiSquared,
                                                          rPhiChiSquared,
@@ -682,7 +396,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                          quintupletRadius,
                                                          centerX,
                                                          centerY,
-                                                         static_cast<unsigned int>(i_pLS),
+                                                         logit,
+#ifdef CUT_VALUE_DEBUG
+                                                         linkInputs,
+#endif
                                                          ptCut);
             if (success) {
               unsigned int totOccupancyPixelQuintuplets = alpaka::atomicAdd(
@@ -696,6 +413,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                     alpaka::atomicAdd(acc, &pixelQuintuplets.nPixelQuintuplets(), 1u, alpaka::hierarchy::Blocks{});
                 float eta = __H2F(quintuplets.eta()[quintupletIndex]);
                 float phi = __H2F(quintuplets.phi()[quintupletIndex]);
+                // the duplicate removal keeps the lower score, i.e. the more likely link
+                float score = -logit;
 
                 addPixelQuintupletToMemory(modules,
                                            segments,
@@ -707,12 +426,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                            rzChiSquared,
                                            rPhiChiSquared,
                                            rPhiChiSquaredInwards,
-                                           rPhiChiSquared,
+                                           score,
                                            eta,
                                            phi,
                                            pixelRadius,
                                            quintupletRadius,
                                            centerX,
+#ifdef CUT_VALUE_DEBUG
+                                           linkInputs,
+                                           logit,
+#endif
                                            centerY);
               }  // tot occupancy
             }  // end success

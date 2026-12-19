@@ -2,6 +2,7 @@
 #define RecoTracker_LSTCore_src_alpaka_NeuralNetwork_h
 
 #include "FWCore/Utilities/interface/CMSUnrollLoop.h"
+#include "FWCore/Utilities/interface/isFinite.h"
 #include "HeterogeneousCore/AlpakaMath/interface/deltaPhi.h"
 
 #include "RecoTracker/LSTCore/interface/alpaka/Common.h"
@@ -11,7 +12,6 @@
 #include "T3NeuralNetworkWeights.h"
 #include "pT3NeuralNetworkWeights.h"
 #include "T5EmbedNetworkWeights.h"
-#include "pLSEmbedNetworkWeights.h"
 #include "T4NeuralNetworkWeights.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
@@ -39,12 +39,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     for (unsigned int col = 0; col < FEATURES; ++col) {
       input[col] = (input[col] > 0.f) ? input[col] : 0.f;
     }
-  }
-
-  template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE float sigmoid_activation(TAcc const& acc, const float x) {
-    const float e = alpaka::math::exp(acc, x);
-    return e / (e + 1.f);
   }
 
   template <int IN_FEATURES, int OUT_FEATURES>
@@ -142,51 +136,54 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
   namespace pt3dnn {
 
-    template <typename WP, alpaka::concepts::Acc TAcc>
-    ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runInference(TAcc const& acc,
-                                                     const float rPhiChiSquared,
-                                                     const float tripletRadius,
-                                                     const float pixelRadius,
-                                                     const float pixRadiusError,
-                                                     const float rzChiSquared,
-                                                     const float pixelEta,
-                                                     const float pixelPt,
-                                                     const int moduleType3) {
-      constexpr unsigned int kInputFeatures = 7;
-      constexpr unsigned int kHiddenFeatures = 32;
-      constexpr unsigned int kOutputFeatures = 1;
-      float x[kInputFeatures] = {
-          alpaka::math::log10(acc, rPhiChiSquared),
-          alpaka::math::log10(acc, tripletRadius),
-          alpaka::math::log10(acc, pixelRadius),
-          alpaka::math::log10(acc, pixRadiusError),
-          alpaka::math::log10(acc, rzChiSquared),
-          alpaka::math::abs(acc, pixelEta) / dnn::pt3dnn::kEta_norm,
-          static_cast<float>(moduleType3),
-      };
+    // Logit of the pLS link network (one network for pT3 and pT5 building); the inputs are in the order of the weights
+    // header.
+    template <alpaka::concepts::Acc TAcc>
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE float runInference(TAcc const& acc,
+                                                      const float (&input)[dnn::pt3dnn::kInputFeatures]) {
+      constexpr unsigned int kInputFeatures = dnn::pt3dnn::kInputFeatures;
+      constexpr unsigned int kHiddenFeatures = dnn::pt3dnn::kHiddenFeatures;
+      float x[kInputFeatures];
+      CMS_UNROLL_LOOP
+      for (unsigned int i = 0; i < kInputFeatures; ++i) {
+        // clipped to the training range; a non-finite input maps to the lower bound as in training, tested on its bits
+        // before the comparisons so that this also holds under fast math
+        x[i] = edm::isNotFinite(input[i]) ? dnn::pt3dnn::kClipLo[i] : input[i];
+        x[i] = (x[i] >= dnn::pt3dnn::kClipLo[i]) ? x[i] : dnn::pt3dnn::kClipLo[i];
+        x[i] = (x[i] <= dnn::pt3dnn::kClipHi[i]) ? x[i] : dnn::pt3dnn::kClipHi[i];
+      }
 
       float x1[kHiddenFeatures];
-      float x2[kHiddenFeatures];
-      float x3[kOutputFeatures];
-
       linear_layer<kInputFeatures, kHiddenFeatures>(x, x1, dnn::pt3dnn::wgtT_layer1, dnn::pt3dnn::bias_layer1);
       relu_activation<kHiddenFeatures>(x1);
 
-      linear_layer<kHiddenFeatures, kHiddenFeatures>(x1, x2, dnn::pt3dnn::wgtT_layer2, dnn::pt3dnn::bias_layer2);
-      relu_activation<kHiddenFeatures>(x2);
+      // The second hidden layer goes into the output as each of its units is computed, so it is never held whole (fewer
+      // registers); the operations and their order are those of two linear layers.
+      float logit = dnn::pt3dnn::bias_output_layer[0];
+      CMS_UNROLL_LOOP
+      for (unsigned int i = 0; i < kHiddenFeatures; ++i) {
+        float hidden = dnn::pt3dnn::bias_layer2[i];
+        CMS_UNROLL_LOOP
+        for (unsigned int j = 0; j < kHiddenFeatures; ++j) {
+          hidden += x1[j] * dnn::pt3dnn::wgtT_layer2[j][i];
+        }
+        hidden = (hidden > 0.f) ? hidden : 0.f;
+        logit += hidden * dnn::pt3dnn::wgtT_output_layer[i][0];
+      }
+      return logit;
+    }
 
-      linear_layer<kHiddenFeatures, kOutputFeatures>(
-          x2, x3, dnn::pt3dnn::wgtT_output_layer, dnn::pt3dnn::bias_output_layer);
-      float output = sigmoid_activation(acc, x3[0]);
-
-      uint8_t bin_index = (alpaka::math::abs(acc, pixelEta) > 2.5f)
-                              ? (dnn::kEtaBins - 1)
-                              : static_cast<unsigned int>(alpaka::math::abs(acc, pixelEta) / dnn::kEtaSize);
-
-      if (pixelPt > 5.0f)
-        return output > WP::wpHigh();
-
-      return output > WP::wp(bin_index);
+    // Accepts the link if the logit is above the working point of the seed's (pT, |eta|) cell.
+    template <typename WP, alpaka::concepts::Acc TAcc>
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passWP(TAcc const& acc, float logit, float pixelPt, float pixelEta) {
+      const float absEta = alpaka::math::abs(acc, pixelEta);
+      unsigned int ptBin = 0;
+      while (ptBin < dnn::pt3dnn::kLinkPtBins - 1 && pixelPt >= dnn::pt3dnn::kLinkPtEdges[ptBin])
+        ++ptBin;
+      unsigned int etaBin = 0;
+      while (etaBin < dnn::pt3dnn::kLinkEtaBins - 1 && absEta >= dnn::pt3dnn::kLinkEtaEdges[etaBin])
+        ++etaBin;
+      return logit > WP::wp(ptBin, etaBin);
     }
 
   }  // namespace pt3dnn
@@ -400,48 +397,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
 
   }  // namespace t5embdnn
-
-  namespace plsembdnn {
-    template <alpaka::concepts::Acc TAcc>
-    ALPAKA_FN_ACC ALPAKA_FN_INLINE void runEmbed(TAcc const& acc,
-                                                 const float eta,
-                                                 const float etaErr,
-                                                 const float phi,
-                                                 const float circleCenterX,
-                                                 const float circleCenterY,
-                                                 const float circleRadius,
-                                                 const float ptIn,
-                                                 const float ptErr,
-                                                 const bool isQuad,
-                                                 float (&embedding)[Params_pLS::kEmbed]) {
-      constexpr unsigned int kInputFeatures = 10;
-      constexpr unsigned int kHiddenFeatures = 32;
-
-      float x[kInputFeatures] = {eta / dnn::plsembdnn::kEta_norm,
-                                 etaErr / dnn::plsembdnn::kEtaErr_norm,
-                                 alpaka::math::cos(acc, phi),
-                                 alpaka::math::sin(acc, phi),
-                                 1.0f / ptIn,
-                                 alpaka::math::log10(acc, ptErr),
-                                 isQuad ? 1.0f : 0.0f,
-                                 alpaka::math::log10(acc, alpaka::math::abs(acc, circleCenterX)),
-                                 alpaka::math::log10(acc, alpaka::math::abs(acc, circleCenterY)),
-                                 alpaka::math::log10(acc, circleRadius)};
-
-      float h1[kHiddenFeatures];
-      float h2[kHiddenFeatures];
-
-      linear_layer<kInputFeatures, kHiddenFeatures>(x, h1, dnn::plsembdnn::wgtT_fc1, dnn::plsembdnn::bias_fc1);
-      relu_activation<kHiddenFeatures>(h1);
-
-      linear_layer<kHiddenFeatures, kHiddenFeatures>(h1, h2, dnn::plsembdnn::wgtT_fc2, dnn::plsembdnn::bias_fc2);
-      relu_activation<kHiddenFeatures>(h2);
-
-      linear_layer<kHiddenFeatures, Params_pLS::kEmbed>(
-          h2, embedding, dnn::plsembdnn::wgtT_fc3, dnn::plsembdnn::bias_fc3);
-    }
-
-  }  // namespace plsembdnn
 
   namespace t4dnn {
     template <alpaka::concepts::Acc TAcc>
