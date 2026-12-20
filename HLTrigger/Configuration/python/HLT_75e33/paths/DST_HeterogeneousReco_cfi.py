@@ -13,10 +13,10 @@ from ..modules.hltHgcalSoARecHitsLayerClustersProducerHSi_cfi import hltHgcalSoA
 from ..modules.hltHgcalSoARecHitsProducerHSci_cfi import hltHgcalSoARecHitsProducerHSci
 from ..modules.hltHgcalSoARecHitsProducerHSi_cfi import hltHgcalSoARecHitsProducerHSi
 from ..modules.hltInputLST_cfi import hltInputLST
-from ..modules.hltInitialStepSeeds_cfi import hltInitialStepSeeds
 from ..modules.hltL1GTAcceptFilter_cfi import hltL1GTAcceptFilter
 from ..modules.hltLST_cfi import hltLST
 from ..modules.hltPhase2OtCAHitsSoA_cfi import hltPhase2OtCAHitsSoA
+from ..modules.hltPhase2OtRecHitsSoA_cfi import hltPhase2OtRecHitsSoA
 from ..modules.hltPhase2PixelTracks_cfi import hltPhase2PixelTracks
 from ..modules.hltPhase2PixelTracksSoA_cfi import hltPhase2PixelTracksSoA
 from ..modules.hltPhase2PixelTrackTorchHighPuritySelector_cfi import hltPhase2PixelTrackTorchHighPuritySelector
@@ -50,7 +50,7 @@ HLTPixelTrackingSequence = cms.Sequence(
 )
 
 HLTLSTSequence = cms.Sequence(
-    hltInitialStepSeeds
+    hltPhase2OtRecHitsSoA
     + hltInputLST
     + hltLST
 )
