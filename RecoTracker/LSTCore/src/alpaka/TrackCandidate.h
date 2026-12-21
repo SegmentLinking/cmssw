@@ -297,7 +297,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       int pixelModuleIndex = modules.nLowerModules();
       unsigned int nPixels = segmentsOccupancy.nSegments()[pixelModuleIndex];
       for (unsigned int pixelArrayIndex : cms::alpakatools::uniform_elements_y(acc, nPixels)) {
-        if (!pixelSeeds.isQuad()[pixelArrayIndex] || pixelSegments.isDup()[pixelArrayIndex])
+        if (!pixelSeeds.isQuad()[pixelArrayIndex] ||
+            (pixelSegments.isDup()[pixelArrayIndex] & ~kpLSDupForPixelObjectsOnly))
           continue;
 
         float eta1 = pixelSeeds.eta()[pixelArrayIndex];
@@ -500,7 +501,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       // Count surviving pLS (upper bound - before CrossCleanpLS)
       unsigned int nPixels = segmentsOccupancy.nSegments()[nLowerModules];
       for (unsigned int i : cms::alpakatools::uniform_elements(acc, nPixels)) {
-        if ((tc_pls_triplets || pixelSeeds.isQuad()[i]) && !pixelSegments.isDup()[i])
+        if ((tc_pls_triplets || pixelSeeds.isQuad()[i]) && !(pixelSegments.isDup()[i] & ~kpLSDupForPixelObjectsOnly))
           alpaka::atomicAdd(acc, &nSurviving[4], 1u, alpaka::hierarchy::Blocks{});
       }
     }
@@ -619,7 +620,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   unsigned int nAllocated) const {
       unsigned int nPixels = segmentsOccupancy.nSegments()[nLowerModules];
       for (unsigned int pixelArrayIndex : cms::alpakatools::uniform_elements(acc, nPixels)) {
-        if ((tc_pls_triplets ? 0 : !pixelSeeds.isQuad()[pixelArrayIndex]) || (pixelSegments.isDup()[pixelArrayIndex]))
+        if ((tc_pls_triplets ? 0 : !pixelSeeds.isQuad()[pixelArrayIndex]) ||
+            (pixelSegments.isDup()[pixelArrayIndex] & ~kpLSDupForPixelObjectsOnly))
           continue;
 
         unsigned int trackCandidateIdx =

@@ -18,6 +18,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
   using namespace ::lst;
 
+  // pixelSegments.isDup bit of the pLS found duplicate only for the pT5/pT3 creation.
+  constexpr char kpLSDupForPixelObjectsOnly = 4;
+
   // Format the arguments according to the format string, and log the result as a warning.
   // Defined in LST.cc, which is compiled only by the host compiler: nvcc fails to compile std::vformat in device code
   // with GCC 16 in c++23 mode with --expt-relaxed-constexpr.
