@@ -23,8 +23,8 @@
 #include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/LstSeedFit.h"
 #include "RecoTracker/MkFitAlpaka/interface/tracks/TrackSoA.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/fit/FitKernels.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/KalmanUtilsMPlex.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/KalmanUtilsMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {
 

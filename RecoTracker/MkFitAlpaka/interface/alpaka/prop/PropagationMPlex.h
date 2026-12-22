@@ -1,5 +1,5 @@
-#ifndef RecoTracker_MkFitAlpaka_src_alpaka_prop_PropagationMPlex_h
-#define RecoTracker_MkFitAlpaka_src_alpaka_prop_PropagationMPlex_h
+#ifndef RecoTracker_MkFitAlpaka_interface_alpaka_prop_PropagationMPlex_h
+#define RecoTracker_MkFitAlpaka_interface_alpaka_prop_PropagationMPlex_h
 
 // Portable transliteration of the MkFitCore propagation to R and Z and of the formulas behind the plane steps
 // (PlaneSteps.h), same operations in the same order; field and material come from PropagationFlags.
@@ -15,7 +15,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/math/vdtMath.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexCommon.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 
 // GCC host builds compile the R and Z propagators out of line without IPA, as MkFitCore does, so FMA contraction (thus
 // rounding) does not depend on the caller; device compilers force inlining, clang (no noipa) uses plain inline.

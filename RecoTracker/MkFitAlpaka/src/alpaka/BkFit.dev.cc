@@ -8,7 +8,7 @@
 #include "RecoTracker/MkFitAlpaka/src/alpaka/bkfit/BkFitKernel.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/bkfit/BkFitLaunch.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/bkfit/BkFitTypes.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 

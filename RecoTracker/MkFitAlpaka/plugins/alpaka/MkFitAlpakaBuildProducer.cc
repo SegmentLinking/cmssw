@@ -63,7 +63,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/v2p2/V2p2SoA.h"
 #include "RecoTracker/MkFitAlpaka/plugins/MkFitAlpakaSeedState.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/bkfit/BkFitTypes.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
 #include "RecoTracker/MkFitCore/interface/Track.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
 

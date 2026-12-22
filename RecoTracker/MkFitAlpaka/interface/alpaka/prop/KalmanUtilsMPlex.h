@@ -1,5 +1,5 @@
-#ifndef RecoTracker_MkFitAlpaka_src_alpaka_prop_KalmanUtilsMPlex_h
-#define RecoTracker_MkFitAlpaka_src_alpaka_prop_KalmanUtilsMPlex_h
+#ifndef RecoTracker_MkFitAlpaka_interface_alpaka_prop_KalmanUtilsMPlex_h
+#define RecoTracker_MkFitAlpaka_interface_alpaka_prop_KalmanUtilsMPlex_h
 
 // The propagation to a plane and the Kalman operation on it as sequences of the steps of PlaneSteps.h (MkFitCore
 // PropagationMPlexPlane.cc, KalmanUtilsMPlex.cc, FinalFit.cc), templated on N; the CPE hook is a functor.
@@ -12,9 +12,9 @@
 #include "RecoTracker/MkFitAlpaka/interface/math/Config.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexCommon.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PlaneSteps.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PlaneSteps.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 

@@ -33,7 +33,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/tracks/TrackHitStatesSoA.h"
 #include "RecoTracker/MkFitAlpaka/interface/tracks/TrackSoA.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/fit/FitTracks.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/KalmanUtilsMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/KalmanUtilsMPlex.h"
 #include "RecoTracker/MkFitAlpaka/test/compareGate.h"
 #include "RecoTracker/MkFitAlpaka/test/hitStatesTestIO.h"
 #include "RecoTracker/MkFitCore/interface/HitStateOnTrack.h"

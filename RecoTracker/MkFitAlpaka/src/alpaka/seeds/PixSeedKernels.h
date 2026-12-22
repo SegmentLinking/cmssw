@@ -17,7 +17,7 @@
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
 #include "RecoTracker/MkFitAlpaka/interface/seeds/alpaka/LstSeedFit.h"
 #include "RecoTracker/MkFitAlpaka/interface/tracks/TrackSoA.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
 #include "RecoTracker/MkFitAlpaka/src/alpaka/seeds/LstSeedKernels.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::lstseeds {

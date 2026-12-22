@@ -1,5 +1,5 @@
-#ifndef RecoTracker_MkFitAlpaka_src_alpaka_prop_PlaneSteps_h
-#define RecoTracker_MkFitAlpaka_src_alpaka_prop_PlaneSteps_h
+#ifndef RecoTracker_MkFitAlpaka_interface_alpaka_prop_PlaneSteps_h
+#define RecoTracker_MkFitAlpaka_interface_alpaka_prop_PlaneSteps_h
 
 // Portable copy of the steps of RecoTracker/MkFitCore/src/PlaneSteps.h, templated on N; material and field constants come
 // from PropagationFlags::material instead of TrackerInfo.
@@ -14,8 +14,8 @@
 #include "RecoTracker/MkFitAlpaka/interface/math/vdtMath.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
 #include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexCommon.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationFlags.h"
-#include "RecoTracker/MkFitAlpaka/src/alpaka/prop/PropagationMPlex.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationFlags.h"
+#include "RecoTracker/MkFitAlpaka/interface/alpaka/prop/PropagationMPlex.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
