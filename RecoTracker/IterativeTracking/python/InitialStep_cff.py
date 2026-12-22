@@ -485,6 +485,7 @@ _InitialStepTask_trackingPhase2_LST = InitialStepTask.copyAndExclude([initialSte
 (trackingMkFitInitialStep & trackingPhase2PU140).toModify(initialStepTrackCandidatesMkFit, stripHits=cms.InputTag('mkFitSiPhase2Hits'))
 (trackingMkFitInitialStep & trackingPhase2PU140).toModify(initialStepTrackCandidates, mkFitStripHits=cms.InputTag('mkFitSiPhase2Hits'))
 (trackingMkFitInitialStep & trackingPhase2PU140).toModify(initialStepTrackCandidatesMkFitConfig, config='RecoTracker/MkFit/data/mkfit-phase2-initialStep.json')
+(trackingMkFitInitialStep & trackingPhase2PU140).toModify(initialStepTrackCandidatesMkFit, buildingRoutine='v2p2')
 
 # Phase 2: mkFit final fit instead of the CKF fit (trackingCKFFit switches back); the per-hit states are used for
 # the TrackExtras and Trajectories
