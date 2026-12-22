@@ -3,6 +3,7 @@
 
 #include <tuple>
 
+#include "FWCore/Utilities/interface/isFinite.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 
 namespace lst {
@@ -39,6 +40,14 @@ namespace lst {
           alpaka::math::sqrt(acc, regressionCenterX * regressionCenterX + regressionCenterY * regressionCenterY - c);
 
     return std::make_tuple(radius, regressionCenterX, regressionCenterY);
+  }
+
+  // Length of the arc over a chord of a circle; the chord itself when the circle is degenerate.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float arcLength(TAcc const& acc, const float chord, const float radius) {
+    if (edm::isFinite(radius) && radius > 0.f)
+      return 2.f * radius * alpaka::math::asin(acc, alpaka::math::min(acc, chord / (2.f * radius), 1.f));
+    return chord;
   }
 
 }  //namespace lst
