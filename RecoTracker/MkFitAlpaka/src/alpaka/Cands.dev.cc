@@ -1,0 +1,214 @@
+// The one TU of the candidate-chain kernels (entry points: interface/cands/alpaka/CandsEngine.h). A kernel class is
+// launched from one TU only (two fail the CUDA device link); device functions may be shared.
+#include "HeterogeneousCore/AlpakaInterface/interface/config.h"
+#include "RecoTracker/MkFitAlpaka/src/alpaka/cands/CandSeedOpsKernels.h"
+#include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
+#include "HeterogeneousCore/AlpakaInterface/interface/prefixScan.h"
+#include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
+#include "RecoTracker/MkFitAlpaka/interface/cands/alpaka/CandsEngine.h"
+#include "RecoTracker/MkFitAlpaka/interface/matriplex/MatriplexBackend.h"
+#include "RecoTracker/MkFitAlpaka/src/alpaka/PropagationFlagsAdapter.h"
+#include "RecoTracker/MkFitAlpaka/src/alpaka/engine/EngineKernels.h"
+
+namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
+
+  namespace {
+    // Thread-per-seed kernels (filter, compactify, skipped regions): one serial,
+    // latency-bound loop per thread; small blocks spread the few seed threads over more SMs (GPU backends only).
+    constexpr uint32_t kEngineSeedBlock = (kNN == 1) ? 32 : kEngineBlock;
+    auto workDivForSeeds(int nSeeds) {
+      const uint32_t blocks = cms::alpakatools::divide_up_by(nSeeds > 0 ? nSeeds : 1, int(kEngineSeedBlock));
+      return cms::alpakatools::make_workdiv<Acc1D>(blocks, kEngineSeedBlock);
+    }
+
+    // MkBuilder::skipBkwSearchRegion: the seeds of a region without a backward-search plan get their pre-search holes
+    // back, which a searched region adds in its final sort.
+    class KernelEngineSkipBkwSearchRegion {
+    public:
+      ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                    SeedCandsSoA::View seeds,
+                                    CandSlotsSoA::View slots,
+                                    CandHotsSoA::View hots,
+                                    ::mkfitdev::EngineRegionPlans plans,
+                                    int nSeeds,
+                                    const int32_t* nDev) const {
+        nSeeds = engineRows(nSeeds, nDev);
+        for (int32_t s : cms::alpakatools::uniform_elements(acc, nSeeds)) {
+          if (plans.hasPlan[seeds.region(s)])
+            continue;
+          SeedCandsRef ref = makeSeedRef(seeds, slots, hots, s);
+          addPreBkwSearchHoles(ref);
+        }
+      }
+    };
+
+    class KernelEngineCompactifyBeginBkw {
+    public:
+      ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                    SeedCandsSoA::View seeds,
+                                    CandSlotsSoA::View slots,
+                                    CandHotsSoA::View hots,
+                                    bool doCompactify,
+                                    bool doBeginBkw,
+                                    ::mkfitdev::BkwSearchGate gate,
+                                    int nSeeds,
+                                    const int32_t* nDev) const {
+        nSeeds = engineRows(nSeeds, nDev);
+        const bool doGate = doBeginBkw && gate.minPixelLayers > 0;
+        if (doBeginBkw && cms::alpakatools::once_per_grid(acc))
+          seeds.nRepackRepeat() = 0;
+        for (int32_t s : cms::alpakatools::uniform_elements(acc, nSeeds)) {
+          if (doBeginBkw)
+            seeds.bkwRepacked(s) = 0;  // candidates enter the backward representation, not yet repacked
+          if (seeds.nCands(s) <= 0)
+            continue;
+          const uint32_t ovf0 = seeds.overflowBits(s);
+          SeedCandsRef ref = makeSeedRef(seeds, slots, hots, s);
+          if (doCompactify)
+            compactifyHitStorageForBestCand(ref);
+          // EventOfCombCandidates::beginBkwSearch: gate threshold from |d0| of the front candidate and the
+          // pre-search candidate, then CombCandidate::beginBkwSearch
+          if (doGate) {
+            const float d0 = d0BeamSpot(ref.states[0], gate.bsX, gate.bsY);
+            seeds.bkwMinPixLayers(s) = int8_t(std::abs(d0) < gate.promptMaxD0 ? 1 : gate.minPixelLayers);
+            // Taken before CombCandidate::beginBkwSearch(): a complete forward track, hole counts and score included.
+            seeds.preBkwBook(s) = ref.cands[0];
+            seeds.preBkwState(s) = ref.states[0];
+          }
+          if (doBeginBkw)
+            beginBkwSearch(ref);
+          failSeedOnHotOverflow(acc, seeds, s, ovf0);
+        }
+      }
+    };
+  }  // namespace
+
+  EngineBuffers::EngineBuffers(Queue& queue, int maxSeeds_, ::mkfitdev::HotPoolLayout const& hotPool_)
+      : maxSeeds(maxSeeds_),
+        hotPool(hotPool_),
+        seeds(queue, maxSeeds_),
+        slots(queue, maxSeeds_ * kSlotsPerSeed),
+        hots(queue, ::mkfitdev::hotPoolRows(maxSeeds_, hotPool_)) {
+    auto seedsBuf = seeds.buffer();  // bkwRepacked = 0, nRepackRepeat = 0 for every producer of the rows
+    alpaka::memset(queue, seedsBuf, 0);
+  }
+
+  EngineStepTablesDevice::EngineStepTablesDevice(Queue& queue, const ::mkfitdev::EngineStepTablesHost& host)
+      : nSteps(host.nSteps),
+        nRegions(host.nRegions),
+        layer(cms::alpakatools::make_device_buffer<int16_t[]>(queue, host.layer.empty() ? 1 : host.layer.size())),
+        prevLayer(
+            cms::alpakatools::make_device_buffer<int16_t[]>(queue, host.prevLayer.empty() ? 1 : host.prevLayer.size())),
+        plans(host.plans) {
+    if (!host.layer.empty()) {
+      auto hl = cms::alpakatools::make_host_view(host.layer.data(), host.layer.size());
+      auto hp = cms::alpakatools::make_host_view(host.prevLayer.data(), host.prevLayer.size());
+      alpaka::memcpy(queue, layer, hl);
+      alpaka::memcpy(queue, prevLayer, hp);
+      alpaka::wait(queue);  // the host vectors may go away
+    }
+  }
+
+  void engineSkipBkwSearchRegions(
+      Queue& queue, EngineBuffers& bufs, const ::mkfitdev::EngineRegionPlans& plans, int nRegions, int nSeeds) {
+    bool allPlanned = true;
+    for (int r = 0; r < nRegions && r < ::mkfitdev::es::kMaxRegions; ++r)
+      allPlanned = allPlanned && plans.hasPlan[r];
+    if (allPlanned || nSeeds <= 0)
+      return;
+    alpaka::exec<Acc1D>(queue,
+                        workDivForSeeds(nSeeds),
+                        KernelEngineSkipBkwSearchRegion{},
+                        bufs.seeds.view(),
+                        bufs.slots.view(),
+                        bufs.hots.view(),
+                        plans,
+                        nSeeds,
+                        bufs.nRowsDev);
+  }
+
+  void engineFilterAsync(Queue& queue,
+                         EngineBuffers& bufs,
+                         bool bkwRep,
+                         int minHitsQF,
+                         int nSeeds,
+                         ::mkfitdev::BkwSearchGate const& gate) {
+    if (nSeeds <= 0)
+      return;
+    alpaka::exec<Acc1D>(queue,
+                        workDivForSeeds(nSeeds),
+                        KernelEngineFilter{},
+                        bufs.seeds.view(),
+                        bufs.slots.view(),
+                        bufs.hots.view(),
+                        bkwRep,
+                        minHitsQF,
+                        gate,
+                        nSeeds,
+                        bufs.nRowsDev);
+    // the kept-row list of the pre-filter, read by the backward fit and search; none after the post-filter
+    if constexpr (kNN > 1) {
+      if (bkwRep)
+        return;
+      if (!bufs.keptRows)
+        bufs.keptRows.emplace(cms::alpakatools::make_device_buffer<int32_t[]>(queue, bufs.maxSeeds));
+      alpaka::exec<Acc1D>(queue,
+                          cms::alpakatools::make_workdiv<Acc1D>(1, 1),
+                          KernelEngineKeptRows{},
+                          bufs.seeds.const_view(),
+                          bufs.keptRows->data(),
+                          nSeeds,
+                          bufs.nRowsDev);
+      bufs.rowList = bufs.keptRows->data();
+    }
+  }
+
+  void engineCompactifyBeginBkw(Queue& queue,
+                                EngineBuffers& bufs,
+                                bool doCompactify,
+                                bool doBeginBkw,
+                                int nSeeds,
+                                ::mkfitdev::BkwSearchGate const& gate) {
+    if (nSeeds <= 0)
+      return;
+    alpaka::exec<Acc1D>(queue,
+                        workDivForSeeds(nSeeds),
+                        KernelEngineCompactifyBeginBkw{},
+                        bufs.seeds.view(),
+                        bufs.slots.view(),
+                        bufs.hots.view(),
+                        doCompactify,
+                        doBeginBkw,
+                        gate,
+                        nSeeds,
+                        bufs.nRowsDev);
+  }
+
+  void engineRunChainAsync(Queue& queue,
+                           EngineBuffers& bufs,
+                           const EngineSearchFn& searchFwd,
+                           const EngineSearchFn& searchBkw,
+                           const EngineBackwardFitFn& backwardFit,
+                           int minHitsQFPre,
+                           int minHitsQFPost,
+                           int capacity,
+                           const ::mkfitdev::BkwSearchGate& gate) {
+    // forward search (rows [0, *bufs.nRowsDev))
+    bufs.rowList = nullptr;
+    searchFwd(queue, bufs, true, capacity);
+    // pre-filter (params_cur() = forward params: qfilter_n_hits_pixseed && nan_n_silly), in place
+    engineFilterAsync(queue, bufs, false, minHitsQFPre, capacity);
+    // compactify (backward_drop_seed_hits = false: SupportedConfig), backward fit (identity when empty), beginBkwSearch
+    engineCompactifyBeginBkw(queue, bufs, true, false, capacity, gate);
+    // rows without candidates (failed seeds, rows past *bufs.nRowsDev) are skipped
+    if (backwardFit)
+      backwardFit(queue, bufs, capacity);
+    engineCompactifyBeginBkw(queue, bufs, false, true, capacity, gate);
+    // backward search
+    searchBkw(queue, bufs, false, capacity);
+    // post-filter (backward params) with the ONE repack and the backward-search gate, in place
+    engineFilterAsync(queue, bufs, true, minHitsQFPost, capacity, gate);
+    // endBkwSearch: host-side flag only
+  }
+
+}  // namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev

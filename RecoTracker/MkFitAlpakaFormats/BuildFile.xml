@@ -1,0 +1,14 @@
+<!-- Device-side dictionaries of the MkFitAlpaka event products and the type lookups of its ES product, kept out of the
+     kernel library (README.txt). -->
+<use name="alpaka"/>
+<use name="DataFormats/Common"/>
+<use name="DataFormats/Portable"/>
+<use name="FWCore/Utilities"/>
+<use name="HeterogeneousCore/AlpakaCore"/>
+<use name="HeterogeneousCore/AlpakaInterface"/>
+<!-- headers only: a link would device-link MkFitAlpaka's kernels into the plugins of other packages that use this one -->
+<use name="RecoTracker/MkFitAlpaka" source_only="1"/>
+<flags ALPAKA_BACKENDS="1"/>
+<export>
+  <lib name="1"/>
+</export>

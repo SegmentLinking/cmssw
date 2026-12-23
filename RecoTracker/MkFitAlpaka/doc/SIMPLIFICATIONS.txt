@@ -1,0 +1,70 @@
+MkFitAlpaka: what is not ported from MkFitCore / RecoTracker/MkFit. Configurations that need a path that is not
+ported are refused at job start (interface/SupportedConfig.h and the checks of python/customizeHLTforMkFitAlpaka.py);
+the other items are documented differences.
+
+Building
+- Hit masks (clustersToSkip) and the strip charge cut (passStripChargePCMfromTrack): the LST step has no mask and
+  Phase-2 OT layers have no charge information.
+- Building routines other than v2p2 (cloneEngine, bestHit, standard), seed cleaning other than the LST step's,
+  backwardFitInCMSSW.
+- Seed hit sorting, recheckOverlap and backward_drop_seed_hits (the removal of seed hits).
+- Hit selection V1 (useHitSelectionV2 false), a run without the backward search, backward_fit_to_pca, finding without
+  propagation to the hit position, different minHitsQF for the two filters, maxCandsPerSeed above kMaxCandsPerSeed.
+- Filters, partitioners, scorers and duplicate cleaners other than the ones of the LST step's iteration config.
+- Seed import order: MkFitCore ranks the seeds by their binnor key with a stable radix sort from 256 seeds on and with
+  std::sort (not stable) below; the device order is (key, input row) always, so seeds with equal keys can be imported,
+  and exported, in a different order in events with fewer than 256 seeds.
+- Debug instrumentation (dprintf, RNT dumps) and the values only it reads.
+- v2p2 (MkFinderV2p2): paired plan entries (LayerControl::m_layer_sec, the two-layer MkRZLimits setup) are refused at
+  ES fill; CMSSW's IterationConfig never sets them. The knobs sister_hole_drop (constexpr-off) and early_select (on;
+  it only frees arena nodes sooner and changes no result), MKFIT_TRACE and the stop reason of a TrackCand (trace only)
+  are not ported; late_max_cands, reserve_hole_slot and best_short are, behind the same constexpr switches.
+- v2p2 end-of-layer selection (std::partial_sort, not stable): the device keeps the same top candidates in the same
+  order except among exactly equal scores, where it uses a fixed order (holes, then paths, then untouched
+  candidates); MkFitCore's order there depends on the Matriplex width and the TBB seed partition. A NaN score ranks
+  last on the device (MkFitCore's std::partial_sort has no defined order with it); such a selection is counted
+  (kV2p2NanScore) and the event is reported as not clean.
+- v2p2 results agree with MkFitCore's v2p2 to the float floor, not bitwise: the CPU backends build without
+  -fassociative-math, -ffinite-math-only and -fno-signed-zeros, so the port calls scalar sincosf where MkFitCore's
+  -Ofast build calls libmvec, and some products are written as explicit fma (see Build dependence). The lane loops
+  follow MkFitCore's Matriplex code. Decisions differ only where a value sits at a threshold.
+- v2p2 in-layer nodes live in an event-wide pool (module parameter v2p2NodesPerSeed rows per seed); a node beyond it
+  is dropped and counted (kV2p2NodeOverflow), and the event is reported as not clean. Which nodes are dropped follows
+  the order of the pool requests, which on the GPU is not reproducible from run to run.
+- EventOfHits: MkFitCore sorts layers with fewer than 256 hits with std::sort (not stable); the device order of hits
+  with equal bin keys is (key, original index), the order of MkFitCore's radix sort for the larger layers.
+
+Final fit
+- Per-hit states (storeHitStates, trajectoryInEvent): needed only with mtd_at_hlt.
+- The Matriplex group dependence of MkFitCore's backward pass (a whole group is sub-stepped when any lane is off its
+  plane): reproduced only by the first fit on the CPU backend; GPU tracks and all refits after outlier removal run
+  alone (N = 1).
+- Pixel CPE other than PixelCPEGeneric with the Phase-2 HLT settings; the GenError side outputs used only with
+  irradiation corrections or useLAWidthFromGenError.
+- Pixel CPE positions: the local position is (centre - rows / 2) * pitch, equal to RectangularPixelPhase2Topology's
+  without big pixels except at the rounding level; the surface deformations (TrackerSurfaceDeformationRcd) that
+  ProxyPixelTopology would apply are not.
+
+Hit input
+- The strip quality DB of MkFitEventOfHitsProducer (off in the LST step, refused when on); the pixel quality DB is
+  ported.
+- Only Phase-2 geometries.
+
+Fixed capacities (overflows are counted in the per-event status product, never silent)
+- Seed hits, the hit-on-track pool (home rows per seed plus an event-wide set of extension slots, where MkFitCore
+  grows each seed's pool: a seed that finds none left fails), tracks and hits per track, EventOfHits bin index and
+  bin count; an event beyond the EventOfHits limits is skipped and counted. When an event runs out of extension slots,
+  which seeds fail follows the order of the slot requests, which on the GPU is not reproducible from run to run; the
+  failed seeds are counted and the event is flagged.
+- End-to-end seeds: the hits of a pixel track fitted by the device pixel-seed creator (kMaxPixSeedHits; more: no
+  pLS, pixSeedTooManyHits), the rows of the seed hand-off whose state is made on the host per event (module parameter
+  maxHostRequests; more: no seed, handoffRequestOverflow), the hits per LST logical layer and per seed list in the
+  hand-off (kSlotCapacity, kListCap; more: no seed, handoffErrorRows).
+
+Build dependence
+- The device code writes as explicit fma the products that MkFitCore's default x86-64-v3 GCC build (-Ofast) contracts
+  (selection windows, initial states, the hit transforms, the final fit's hit-order key), so that the CPU backends
+  follow that build; other targets (x86-64-v2, aarch64) or compilers contract differently, and then last-bit
+  differences, and the fit order of overlap hits with near-equal keys, can differ. The unit tests gate the agreement
+  with MkFitCore by tolerances on the median and the 99% quantile of the differences and on the agreement of the
+  outcomes; they print the fraction of bitwise-equal results but do not gate it.
