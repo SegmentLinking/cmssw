@@ -172,10 +172,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kZ_max = 267.2349854f;
       HOST_DEVICE_CONSTANT float kR_max = 110.1099396f;
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
-      // keeps 0.9 of fully matched displaced T4s per bin
+      // smallest displaced score of a T4, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.0554f, 0.0925f, 0.2298f, 0.3026f, 0.1253f, 0.1596f, 0.3271f, 0.1529f, 0.1166f, 0.0593f},
-          {0.0129f, 0.5345f, 0.2326f, 0.3337f, 0.1134f, 0.0325f, 0.1085f, 0.0919f, 0.3781f, 0.0417f}};
+          {0.0267f, 0.0537f, 0.0773f, 0.1103f, 0.1205f, 0.1523f, 0.3695f, 0.2573f, 0.1965f, 0.1039f},
+          {0.0044f, 0.2940f, 0.0953f, 0.1009f, 0.0307f, 0.0311f, 0.2115f, 0.1241f, 0.5307f, 0.0880f}};
     }  // namespace t4dnn
 
   }  // namespace dnn
