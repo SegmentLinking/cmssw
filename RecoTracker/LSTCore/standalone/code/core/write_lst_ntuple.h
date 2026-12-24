@@ -42,6 +42,7 @@ void setTrackCandidateBranches(LSTEvent* event,
                                std::map<unsigned int, unsigned int> pt3_idx_map,
                                std::map<unsigned int, unsigned int> pt5_idx_map,
                                std::map<unsigned int, unsigned int> t4_idx_map,
+                               std::map<unsigned int, unsigned int> t3_idx_map,
                                float matchfrac);
 std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
                                                             unsigned int n_accepted_simtrk,
@@ -116,6 +117,12 @@ std::tuple<float, float, float, std::vector<unsigned int>, std::vector<lst::HitT
     std::vector<float> const& trk_ph2_y,
     std::vector<float> const& trk_ph2_z);
 std::tuple<float, float, float, std::vector<unsigned int>, std::vector<lst::HitType>> parseT4(
+    LSTEvent* event,
+    unsigned int,
+    std::vector<float> const& trk_ph2_x,
+    std::vector<float> const& trk_ph2_y,
+    std::vector<float> const& trk_ph2_z);
+std::tuple<float, float, float, std::vector<unsigned int>, std::vector<lst::HitType>> parseT3(
     LSTEvent* event,
     unsigned int,
     std::vector<float> const& trk_ph2_x,

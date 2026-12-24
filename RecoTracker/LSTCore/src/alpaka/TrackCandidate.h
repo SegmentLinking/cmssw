@@ -2,6 +2,7 @@
 #define RecoTracker_LSTCore_src_alpaka_TrackCandidate_h
 
 #include <bit>
+#include <limits>
 
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 #include "FWCore/Utilities/interface/CMSUnrollLoop.h"
@@ -112,6 +113,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       nPixelLayers = Params_TC::kPixelLayerSlots;
     } else if (trackCandidateType == LSTObjType::T4) {
       nLayersToProcess = Params_T4::kLayers;
+    } else if (trackCandidateType == LSTObjType::T3) {
+      nLayersToProcess = Params_T3::kLayers;
     } else if (trackCandidateType == LSTObjType::pT3) {
       nLayersToProcess = Params_pT3::kLayers;
       nPixelLayers = Params_TC::kPixelLayerSlots;
@@ -773,6 +776,220 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                       quadrupletIndex);
           }
         }
+      }
+    }
+  };
+
+  enum class LeftoverT3State : uint8_t { kCompeting, kPromoted, kDropped };
+
+  // Ranking key of a leftover triplet, smallest for the best one: complement of the bits of its positive score in the
+  // upper half, triplet index plus one in the lower half. Zero as the best key of an MD: a promoted triplet owns it.
+  using T3RankKey = uint64_t;
+  constexpr T3RankKey kNoT3RankKey = std::numeric_limits<T3RankKey>::max();
+  constexpr T3RankKey kMDTakenT3RankKey = 0;
+
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE T3RankKey makeT3RankKey(float score, unsigned int tripletIndex) {
+    return (static_cast<T3RankKey>(~std::bit_cast<uint32_t>(score)) << 32) | (tripletIndex + 1);
+  }
+
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE unsigned int tripletIndexFromRankKey(T3RankKey key) {
+    return static_cast<uint32_t>(key) - 1;
+  }
+
+  // Lists the triplets with a score good enough for a track candidate, none of them starting in the endcap. As for the
+  // T4s, those used in a pT5, T5 or pT3 are not taken, also when that one was removed as a duplicate.
+  struct SelectLeftoverT3s {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  ModulesConst modules,
+                                  TripletsConst triplets,
+                                  unsigned int nTriplets,
+                                  T3RankKey* rankKeys,
+                                  unsigned int* nLeftoverT3s) const {
+      for (unsigned int tripletIndex : cms::alpakatools::uniform_elements(acc, nTriplets)) {
+        if (modules.subdets()[triplets.lowerModuleIndices()[tripletIndex][0]] != Barrel)
+          continue;
+        if (triplets.partOfPT5()[tripletIndex] || triplets.partOfT5()[tripletIndex] ||
+            triplets.partOfPT3()[tripletIndex])
+          continue;
+        const float score = triplets.displacedScore()[tripletIndex] / triplets.fakeScore()[tripletIndex];
+        if (!(score > dnn::t3dnn::kWpTC))
+          continue;
+        const unsigned int slot = alpaka::atomicAdd(acc, nLeftoverT3s, 1u, alpaka::hierarchy::Blocks{});
+        rankKeys[slot] = makeT3RankKey(score, tripletIndex);
+      }
+    }
+  };
+
+  struct MarkTrackCandidateHits {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc, TrackCandidatesBaseConst candsBase, uint8_t* hitInTC) const {
+      for (unsigned int tcIndex : cms::alpakatools::uniform_elements(acc, candsBase.nTrackCandidates())) {
+        for (int layerSlot = Params_TC::kPixelLayerSlots; layerSlot < Params_TC::kLayers; ++layerSlot) {
+          for (int hitSlot = 0; hitSlot < Params_TC::kHitsPerLayer; ++hitSlot) {
+            const unsigned int hitIndex = candsBase.hitIndices()[tcIndex][layerSlot][hitSlot];
+            if (hitIndex != lst::kTCEmptyHitIdx)
+              hitInTC[hitIndex] = 1;
+          }
+        }
+      }
+    }
+  };
+
+  // A triplet may share a single hit with the other candidates, the hits of their pixel seeds are not compared.
+  struct CrossCleanLeftoverT3s {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  MiniDoubletsConst mds,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  uint8_t const* hitInTC,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State* states) const {
+      constexpr int kMaxHitsInTCs = 1;
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        unsigned int t3Hits[Params_T3::kHits];
+        getTripletHitIndices(mds, segments, triplets, tripletIndexFromRankKey(rankKeys[i]), t3Hits);
+        int nHitsInTCs = 0;
+        for (unsigned int hitIndex : t3Hits)
+          nHitsInTCs += hitInTC[hitIndex];
+        if (nHitsInTCs > kMaxHitsInTCs)
+          states[i] = LeftoverT3State::kDropped;
+      }
+    }
+  };
+
+  // One ranking round takes four kernels: the best competing triplet of each MD, the promotion of the triplets that are
+  // the best on all their MDs, the marking of these MDs, and the removal of the competing triplets using one of them.
+  struct RankLeftoverT3sByMD {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State const* states,
+                                  T3RankKey* bestKeyByMD) const {
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        if (states[i] != LeftoverT3State::kCompeting)
+          continue;
+        unsigned int mdIndices[Params_T3::kLayers];
+        getTripletMDIndices(segments, triplets, tripletIndexFromRankKey(rankKeys[i]), mdIndices);
+        for (unsigned int mdIndex : mdIndices)
+          alpaka::atomicMin(acc, &bestKeyByMD[mdIndex], rankKeys[i], alpaka::hierarchy::Blocks{});
+      }
+    }
+  };
+
+  struct PromoteLeftoverT3s {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State* states,
+                                  T3RankKey const* bestKeyByMD) const {
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        if (states[i] != LeftoverT3State::kCompeting)
+          continue;
+        unsigned int mdIndices[Params_T3::kLayers];
+        getTripletMDIndices(segments, triplets, tripletIndexFromRankKey(rankKeys[i]), mdIndices);
+        bool isBest = true;
+        for (unsigned int mdIndex : mdIndices)
+          isBest &= bestKeyByMD[mdIndex] == rankKeys[i];
+        if (isBest)
+          states[i] = LeftoverT3State::kPromoted;
+      }
+    }
+  };
+
+  struct MarkMDsOfPromotedT3s {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State const* states,
+                                  T3RankKey* bestKeyByMD) const {
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        if (states[i] != LeftoverT3State::kPromoted)
+          continue;
+        unsigned int mdIndices[Params_T3::kLayers];
+        getTripletMDIndices(segments, triplets, tripletIndexFromRankKey(rankKeys[i]), mdIndices);
+        for (unsigned int mdIndex : mdIndices)
+          bestKeyByMD[mdIndex] = kMDTakenT3RankKey;
+      }
+    }
+  };
+
+  struct DropOverlappingLeftoverT3s {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State* states,
+                                  T3RankKey* bestKeyByMD) const {
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        if (states[i] != LeftoverT3State::kCompeting)
+          continue;
+        unsigned int mdIndices[Params_T3::kLayers];
+        getTripletMDIndices(segments, triplets, tripletIndexFromRankKey(rankKeys[i]), mdIndices);
+        for (unsigned int mdIndex : mdIndices) {
+          if (bestKeyByMD[mdIndex] == kMDTakenT3RankKey)
+            states[i] = LeftoverT3State::kDropped;
+          else
+            bestKeyByMD[mdIndex] = kNoT3RankKey;  // start value of the next round
+        }
+      }
+    }
+  };
+
+  struct AddT3asTrackCandidate {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  ModulesConst modules,
+                                  MiniDoubletsConst mds,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State const* states,
+                                  TrackCandidatesBase candsBase,
+                                  TrackCandidatesExtended candsExtended,
+                                  unsigned int nAllocated) const {
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        if (states[i] != LeftoverT3State::kPromoted)
+          continue;
+        const unsigned int tripletIndex = tripletIndexFromRankKey(rankKeys[i]);
+
+        const unsigned int trackCandidateIdx =
+            alpaka::atomicAdd(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Blocks{});
+        if (trackCandidateIdx >= nAllocated) {
+#ifdef WARNINGS
+          printf("Track Candidate excess alert! Type = T3");
+#endif
+          alpaka::atomicSub(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Blocks{});
+          break;
+        }
+        alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatesT3(), 1u, alpaka::hierarchy::Blocks{});
+
+        unsigned int t3Hits[Params_T3::kHits];
+        getTripletHitIndices(mds, segments, triplets, tripletIndex, t3Hits);
+        uint16_t const* lowerModules = triplets.lowerModuleIndices()[tripletIndex].data();
+        uint8_t logicalLayers[Params_T3::kLayers];
+        for (int iLayer = 0; iLayer < Params_T3::kLayers; ++iLayer)
+          logicalLayers[iLayer] = getLogicalLayer(modules, lowerModules[iLayer]);
+        addTrackCandidateToMemory(candsBase,
+                                  candsExtended,
+                                  LSTObjType::T3,
+                                  tripletIndex,
+                                  tripletIndex,
+                                  logicalLayers,
+                                  lowerModules,
+                                  t3Hits,
+                                  -1 /*no pixel seed index for T3s*/,
+                                  triplets.centerX()[tripletIndex],
+                                  triplets.centerY()[tripletIndex],
+                                  triplets.radius()[tripletIndex],
+                                  trackCandidateIdx,
+                                  tripletIndex);
       }
     }
   };

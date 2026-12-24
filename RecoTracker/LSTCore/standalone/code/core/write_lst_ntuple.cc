@@ -83,7 +83,7 @@ void fillOutputBranches(LSTEvent* event) {
                         : std::map<unsigned int, unsigned int>());
 
   setTrackCandidateBranches(
-      event, n_accepted_simtrk, t5_idx_map, pls_idx_map, pt3_idx_map, pt5_idx_map, t4_idx_map, matchfrac);
+      event, n_accepted_simtrk, t5_idx_map, pls_idx_map, pt3_idx_map, pt5_idx_map, t4_idx_map, t3_idx_map, matchfrac);
 
   // Now actually fill the ttree
   ana.tx->fill();
@@ -351,6 +351,9 @@ void createTrackCandidateBranches() {
   if (ana.t4_branches)
     ana.tx->createBranch<std::vector<int>>(
         "tc_t4Idx");  // index to the t4_*  if it is the said type, if not set to -999
+  if (ana.t3_branches)
+    ana.tx->createBranch<std::vector<int>>(
+        "tc_t3Idx");  // index to the t3_*  if it is the said type, if not set to -999
 }
 
 //________________________________________________________________________________________________________________________________
@@ -2313,6 +2316,7 @@ void setTrackCandidateBranches(LSTEvent* event,
                                std::map<unsigned int, unsigned int> pt3_idx_map,
                                std::map<unsigned int, unsigned int> pt5_idx_map,
                                std::map<unsigned int, unsigned int> t4_idx_map,
+                               std::map<unsigned int, unsigned int> t3_idx_map,
                                float matchfrac) {
   //--------------------------------------------
   //
@@ -2446,7 +2450,7 @@ void setTrackCandidateBranches(LSTEvent* event,
                               : -999));
       if (ana.t4_branches)
         ana.tx->pushbackToBranch<int>("tc_t4Idx", -999);
-    } else if (type == LSTObjType::T4) {
+    } else if (type == LSTObjType::T4 || type == LSTObjType::T3) {
       if (ana.pt5_branches)
         ana.tx->pushbackToBranch<int>("tc_pt5Idx", -999);
       if (ana.pt3_branches)
@@ -2457,8 +2461,13 @@ void setTrackCandidateBranches(LSTEvent* event,
         ana.tx->pushbackToBranch<int>("tc_plsIdx", -999);
       if (ana.t4_branches)
         ana.tx->pushbackToBranch<int>(
-            "tc_t4Idx", (ana.t4_branches ? t4_idx_map[trackCandidatesExtended.directObjectIndices()[tc_idx]] : -999));
+            "tc_t4Idx",
+            type == LSTObjType::T4 ? t4_idx_map[trackCandidatesExtended.directObjectIndices()[tc_idx]] : -999);
     }
+    if (ana.t3_branches)
+      ana.tx->pushbackToBranch<int>(
+          "tc_t3Idx",
+          type == LSTObjType::T3 ? t3_idx_map[trackCandidatesExtended.directObjectIndices()[tc_idx]] : -999);
 
     ana.tx->pushbackToBranch<int>("tc_isFake", isFake);
     ana.tx->pushbackToBranch<float>("tc_pMatched", percent_matched);
@@ -2750,14 +2759,17 @@ void setT3DNNBranches(LSTEvent* event, float matchfrac) {
   auto const& tripletsOccupancy = event->getTriplets<TripletsOccupancySoA>();
   auto const& ranges = event->getRanges();
 
-  // Outer tracker hits of the track candidates
+  // Outer tracker hits of the track candidates, without the T3 candidates: those are selected with the T3 DNN itself
   auto const& trackCandidatesBase = event->getTrackCandidatesBase();
   std::vector<bool> hitInTC(event->getInput().hits().metadata().size(), false);
-  for (unsigned int iTC = 0; iTC < trackCandidatesBase.nTrackCandidates(); ++iTC)
+  for (unsigned int iTC = 0; iTC < trackCandidatesBase.nTrackCandidates(); ++iTC) {
+    if (trackCandidatesBase.trackCandidateType()[iTC] == LSTObjType::T3)
+      continue;
     for (int layerSlot = Params_TC::kPixelLayerSlots; layerSlot < Params_TC::kLayers; ++layerSlot)
       for (unsigned int hit : trackCandidatesBase.hitIndices()[iTC][layerSlot])
         if (hit != lst::kTCEmptyHitIdx)
           hitInTC[hit] = true;
+  }
 
   unsigned int nRanges = tripletsOccupancy.metadata().size();
   for (unsigned int lowerModuleIdx = 0; lowerModuleIdx < nRanges; ++lowerModuleIdx) {
@@ -2975,6 +2987,9 @@ std::tuple<int, float, float, float, int, std::vector<int>> parseTrackCandidate(
     case LSTObjType::T4:
       std::tie(pt, eta, phi, hit_idx, hit_type) = parseT4(event, idx, trk_ph2_x, trk_ph2_y, trk_ph2_z);
       break;
+    case LSTObjType::T3:
+      std::tie(pt, eta, phi, hit_idx, hit_type) = parseT3(event, idx, trk_ph2_x, trk_ph2_y, trk_ph2_z);
+      break;
     case LSTObjType::pLS:
       std::tie(pt, eta, phi, hit_idx, hit_type) = parsepLS(event, idx);
       break;
@@ -3026,6 +3041,9 @@ std::tuple<int, float, float, float, int, std::vector<int>, std::vector<float>> 
       break;
     case LSTObjType::T4:
       std::tie(pt, eta, phi, hit_idx, hit_type) = parseT4(event, idx, trk_ph2_x, trk_ph2_y, trk_ph2_z);
+      break;
+    case LSTObjType::T3:
+      std::tie(pt, eta, phi, hit_idx, hit_type) = parseT3(event, idx, trk_ph2_x, trk_ph2_y, trk_ph2_z);
       break;
     case LSTObjType::pLS:
       std::tie(pt, eta, phi, hit_idx, hit_type) = parsepLS(event, idx);
@@ -3267,6 +3285,26 @@ std::tuple<float, float, float, std::vector<unsigned int>, std::vector<HitType>>
   auto hit_type = getHitTypesFromT4(event, t4);
 
   return {pt, eta, phi, hit_idx, hit_type};
+}
+
+//________________________________________________________________________________________________________________________________
+std::tuple<float, float, float, std::vector<unsigned int>, std::vector<HitType>> parseT3(
+    LSTEvent* event,
+    unsigned int idx,
+    std::vector<float> const& trk_ph2_x,
+    std::vector<float> const& trk_ph2_y,
+    std::vector<float> const& trk_ph2_z) {
+  auto const trackCandidatesExtended = event->getTrackCandidatesExtended();
+  auto const triplets = event->getTriplets<TripletsSoA>();
+  unsigned int t3 = trackCandidatesExtended.directObjectIndices()[idx];
+  auto const [hit_idx, hit_type] = getHitIdxsAndHitTypesFromT3(event, t3);
+
+  // Same pt, eta (outermost anchor hit) and phi (innermost anchor hit) as the t3_* branches
+  const float pt = triplets.radius()[t3] * k2Rinv1GeVf * 2;
+  lst_math::Hit hitA(trk_ph2_x[hit_idx[0]], trk_ph2_y[hit_idx[0]], trk_ph2_z[hit_idx[0]]);
+  lst_math::Hit hitC(trk_ph2_x[hit_idx[4]], trk_ph2_y[hit_idx[4]], trk_ph2_z[hit_idx[4]]);
+
+  return {pt, hitC.eta(), hitA.phi(), hit_idx, hit_type};
 }
 
 //________________________________________________________________________________________________________________________________

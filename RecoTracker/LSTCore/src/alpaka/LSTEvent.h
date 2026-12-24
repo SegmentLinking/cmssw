@@ -199,6 +199,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     int getNumberOfPixelTrackCandidates();
     int getNumberOfT5TrackCandidates();
     int getNumberOfT4TrackCandidates();
+    int getNumberOfT3TrackCandidates();
 
     unsigned int getNumberOfQuadruplets();
     unsigned int getNumberOfQuadrupletsByLayerBarrel(unsigned int layer);

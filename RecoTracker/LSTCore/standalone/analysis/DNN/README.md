@@ -75,5 +75,13 @@ For other samples the target has to be measured again:
   compare with on the same events. Build it with `lst_make_tracklooper -mCd`, remove no cut, and run the pu and qcd
   chunks with `--t5 --t5dnn --t4 --t4dnn`. One reference run serves both.
 
+`kWpTC` in `Common.h`, the smallest ratio of the displaced and fake scores of a T3 as track candidate, is not derived
+by these scripts. It is only valid for the weights it was chosen with: choose it again after every training of the T3
+DNN, as the last step. Build CMSSW with several values, run the HLT menu with its tracking validation on ttbar and QCD
+events with pileup 200 that are not in the training, and compare fake rate and efficiency against production radius of
+`hltGeneralTracks`. A lower value finds more displaced particles and lets more fakes pass. The shipped value is the
+one where the fake rate of these final tracks is about 0.2 percentage points above that of the code before T3s became
+track candidates. The output of `lst_cpu` alone is not enough, mkFit and the final selection remove part of the fakes.
+
 `T{3,5,4}_DNN_WP_tables.md` are the records of all tables (`--md`). `parity_T{3,5,4}_DNN.py` compares the C++ scores
 of the installed DNN with the model in python.
