@@ -769,8 +769,10 @@ void LSTEvent::createTriplets() {
         cms::alpakatools::make_workdiv<Acc1D>(
             std::max(cms::alpakatools::divide_up_by(nLooseTriplets, kMatchesPerBlock), 1u), kMatchesPerBlock),
         CreateTripletsFromMatches{},
+        modules_.const_view().modules(),
         miniDoubletsDC_->const_view().miniDoublets(),
         segmentsDC_->const_view().segments(),
+        miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
         looseTripletsDC.view().triplets(),
         looseTripletsDC.view().tripletsOccupancy(),
         looseTripletsDC.view().scratch(),

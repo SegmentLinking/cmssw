@@ -2,11 +2,9 @@
 """Train the 3-class T4 DNN with the recipe of train_T5_DNN.py (whose training core, options and outputs it reuses);
 replaces train_T4_DNN.ipynb.
 
-Training samples: a -d build (writes the t4x_* DNN-input branches) with the T4 DNN creation cut in
-runQuadrupletDefaultAlgo (Quadruplet.h, "if (!inference) return false") commented out, run with --t4 --t4dnn; the same
-three samples and shares as for T5. The 2026-09 production model was trained with --no-tier: the extra loss weights
-that the T5 recipe gives displaced true objects on the reference sample (x8 for 1 <= vxy < 5 cm, x16 for vxy >= 5 cm)
-are off, because the T4 population is already mostly displaced.
+Training samples: README.md; the same two samples and shares as for T5. The production models (2026-09, 2026-12) were
+trained with --no-tier: the extra loss weights that the T5 recipe gives displaced true objects on the reference sample
+(x8 for 1 <= vxy < 5 cm, x16 for vxy >= 5 cm) are off, because the T4 population is already mostly displaced.
 Inputs (--groups, all by default = the shipped 33):
     base    = the 21 geometric inputs: anchor-hit eta/phi/z/r and deltas of the 4 anchors (inner T3 slots 0,2,4 +
               outer T3 slot 4); 1/Rin, 1/Rout, Rin/Rout, 1/Rregression, 1/RnonAnchorRegression
@@ -15,8 +13,9 @@ Inputs (--groups, all by default = the shipped 33):
     density = T3s leaving the shared MD 1 and MD 0; MDs in the first module
     dca     = dcaXY of that circle
 The script checks that the current weights header, evaluated on the rebuilt inputs, reproduces the written T4 scores.
-  python3 train_T4_DNN.py --lab pu='samples_t4/pu/chunk_*.root' --lab jet='samples_t4/jet/chunk_*.root' \
-      --lab gun='samples_t4/gun/chunk_*.root' --share jet=0.25 --share gun=0.02 --flat gun --ref pu --no-tier --tag sel
+Production model of 2026-12 (the seed matters for the T4: compare several):
+  python3 train_T4_DNN.py --lab pu='samples_t4/pu/chunk_*.root' --lab qcd='samples_t4/qcd/chunk_*.root' \
+      --share qcd=0.25 --ref pu --max-fakes 1.5e7 --no-tier --tag sel
 """
 import glob
 import importlib.util
@@ -104,7 +103,7 @@ def build_features(H, f):
     X["mdDirMeanW"], X["mdDirMaxW"] = f["t4x_mdDirMeanW"], f["t4x_mdDirMaxW"]
     for n in ("nT3OutMid", "nT3OutFirst", "nMDFirstMod"):
         X["log1p_" + n] = np.log10(1.0 + f["t4x_" + n])
-    X["log1p_dcaXY"] = np.clip(np.log10(1.0 + f["t4x_dcaXY"]), 0.0, 1.4913617)  # log10(1 + 30 cm), dnn::t5dnn::kLogDcaMax
+    X["log1p_dcaXY"] = np.clip(np.log10(1.0 + f["t4x_dcaXY"]), 0.0, 1.4913617)  # log10(1 + 30 cm), dnn::kLogDcaMax
     return X
 
 

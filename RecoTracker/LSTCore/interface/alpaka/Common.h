@@ -73,6 +73,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   HOST_DEVICE_CONSTANT float kpT5DemoteScore = 200.f;
   HOST_DEVICE_CONSTANT auto kMaxPLSHitBitsInHitsSoA = ::lst::kMaxPLSHitBitsInHitsSoA;
 
+  // Cluster sizes above this are not told apart, as in the three bits of the outer tracker readout.
+  HOST_DEVICE_CONSTANT uint16_t kMaxClustSize = 8;
+
   HOST_DEVICE_CONSTANT float kMiniDeltaTilted[3] = {0.26f, 0.26f, 0.26f};
   HOST_DEVICE_CONSTANT float kMiniDeltaFlat[6] = {0.26f, 0.16f, 0.16f, 0.18f, 0.18f, 0.18f};
   HOST_DEVICE_CONSTANT float kMiniDeltaLooseTilted[3] = {0.4f, 0.4f, 0.4f};
@@ -90,6 +93,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     HOST_DEVICE_CONSTANT float kEtaSize = 0.25f;  // Bin size in eta.
     constexpr unsigned int kPtBins = 2;
     constexpr unsigned int kEtaBins = 10;
+    HOST_DEVICE_CONSTANT float kLogDcaMax = 1.4913617f;  // log10(1 + 30 cm)
 
     namespace plsembdnn {
       HOST_DEVICE_CONSTANT float kEta_norm = 4.0f;
@@ -102,7 +106,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
       HOST_DEVICE_CONSTANT float kZ_max = 224.149505f;
       HOST_DEVICE_CONSTANT float kR_max = 98.932365f;
+      HOST_DEVICE_CONSTANT float kRzResidual_norm = 0.1f;  // cm, order of the PS z resolution
       HOST_DEVICE_CONSTANT unsigned int kOutputFeatures = 3;
+      // Extra DNN inputs computed from the candidate's MDs
+      struct ExtraFeatures {
+        float mdDirW[Params_T3::kLayers];  // MD direction log-likelihood of each MD
+        float rzResidual;  // z of the middle MD relative to the r-z line through the other two (positive: away from 0)
+        float nMDMod[Params_T3::kLayers];   // MDs in the module of each MD
+        float dcaXY;                        // dcaXY of the circle through the anchors
+        float clustSize[Params_T3::kHits];  // strips per cluster, anchor and other hit of each MD
+      };
       HOST_DEVICE_CONSTANT float kWp_prompt[kPtBins][kEtaBins] = {
           {0.4957f, 0.5052f, 0.5201f, 0.5340f, 0.4275f, 0.4708f, 0.4890f, 0.4932f, 0.5400f, 0.5449f},
           {0.0302f, 0.0415f, 0.0994f, 0.1791f, 0.1960f, 0.2467f, 0.3227f, 0.3242f, 0.2367f, 0.2187f}};
@@ -115,7 +128,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
       HOST_DEVICE_CONSTANT float kZ_max = 267.2349854f;
       HOST_DEVICE_CONSTANT float kR_max = 110.1099396f;
-      HOST_DEVICE_CONSTANT float kLogDcaMax = 1.4913617f;  // log10(1 + 30 cm)
       constexpr unsigned int kOutputFeatures = 3;
       // Extra DNN inputs computed from the candidate's MDs
       struct ExtraFeatures {
