@@ -1109,6 +1109,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       modules_.const_view().modules(),
                       tripletsDC_->const_view().triplets(),
                       nTriplets,
+                      ptCut_,
                       t3RankKeys_buf.data(),
                       nSurvivingTCs_dev.data() + kLeftoverT3Count);
 
