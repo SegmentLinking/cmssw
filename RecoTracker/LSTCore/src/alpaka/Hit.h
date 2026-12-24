@@ -1,6 +1,8 @@
 #ifndef RecoTracker_LSTCore_src_alpaka_Hit_h
 #define RecoTracker_LSTCore_src_alpaka_Hit_h
 
+#include <limits>
+
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/alpakastdAlgorithm.h"
 #include "HeterogeneousCore/AlpakaMath/interface/deltaPhi.h"
@@ -16,11 +18,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return cms::alpakatools::deltaPhi(acc, x1, y1, x2 - x1, y2 - y1);
   }
 
+  // Set in a packed hit index for an outer-tracker hit: its top bit.
+  constexpr unsigned int kPackedHitOTBit = 1u << (std::numeric_limits<unsigned int>::digits - 1);
+
   ALPAKA_FN_ACC ALPAKA_FN_INLINE unsigned int packedHitIdx(unsigned int ih,
                                                            HitsBaseConst hitsBase,
                                                            HitsITConst hitsIT) {
-    constexpr int kOTBit = 1 << 31;
-    return hitOrigIdx(hitsBase, hitsIT, ih) | (hitsBase.detid()[ih] == kPixelModuleId ? 0 : kOTBit);
+    return hitOrigIdx(hitsBase, hitsIT, ih) | (hitsBase.detid()[ih] == kPixelModuleId ? 0u : kPackedHitOTBit);
   }
 
   struct ModuleRangesKernel {
@@ -59,10 +63,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         int iDetId = hitsBase.detid()[ihit];
 
         hitsExtended.rts()[ihit] = alpaka::math::sqrt(acc, ihit_x * ihit_x + ihit_y * ihit_y);
-        hitsExtended.phis()[ihit] = cms::alpakatools::phi(acc, ihit_x, ihit_y);
         auto found_pointer =
             alpaka_std::lower_bound(modules.mapdetId().data(), modules.mapdetId().data() + nModules, iDetId);
-        ALPAKA_ASSERT_ACC(found_pointer != modules.mapdetId().data() + nModules);
+        ALPAKA_ASSERT_ACC(found_pointer != modules.mapdetId().data() + nModules &&
+                          *found_pointer == static_cast<unsigned int>(iDetId));
         int found_index = std::distance(modules.mapdetId().data(), found_pointer);
         uint16_t lastModuleIndex = modules.mapIdx()[found_index];
 
@@ -70,19 +74,26 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
         // hits above nHitsOT are from seed tracks: don't reindex the full OT hits (all below nHitsOT)
         if (ihit < nHitsOT || iDetId == kPixelModuleId) {
-          // Need to set initial value if index hasn't been seen before.
-          int old = alpaka::atomicCas(acc,
-                                      &(hitsRanges.hitRanges()[lastModuleIndex][0]),
-                                      -1,
-                                      static_cast<int>(ihit),
-                                      alpaka::hierarchy::Blocks{});
-          // For subsequent visits, stores the min value.
-          if (old != -1)
-            alpaka::atomicMin(
-                acc, &hitsRanges.hitRanges()[lastModuleIndex][0], static_cast<int>(ihit), alpaka::hierarchy::Blocks{});
-
-          alpaka::atomicMax(
-              acc, &hitsRanges.hitRanges()[lastModuleIndex][1], static_cast<int>(ihit), alpaka::hierarchy::Blocks{});
+          // A hit whose neighbour has the same detId (and is ranged too) is not the module's min (max): no atomic.
+          if (ihit == 0 || hitsBase.detid()[ihit - 1] != hitsBase.detid()[ihit]) {
+            // Need to set initial value if index hasn't been seen before.
+            int old = alpaka::atomicCas(acc,
+                                        &(hitsRanges.hitRanges()[lastModuleIndex][0]),
+                                        -1,
+                                        static_cast<int>(ihit),
+                                        alpaka::hierarchy::Blocks{});
+            // For subsequent visits, stores the min value.
+            if (old != -1)
+              alpaka::atomicMin(acc,
+                                &hitsRanges.hitRanges()[lastModuleIndex][0],
+                                static_cast<int>(ihit),
+                                alpaka::hierarchy::Blocks{});
+          }
+          unsigned int const next = ihit + 1;
+          if (next >= static_cast<unsigned int>(nHits) || hitsBase.detid()[next] != hitsBase.detid()[ihit] ||
+              !(next < nHitsOT || iDetId == kPixelModuleId))
+            alpaka::atomicMax(
+                acc, &hitsRanges.hitRanges()[lastModuleIndex][1], static_cast<int>(ihit), alpaka::hierarchy::Blocks{});
         }
       }
     }
