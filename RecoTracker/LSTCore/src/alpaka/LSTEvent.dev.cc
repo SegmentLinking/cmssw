@@ -1,3 +1,5 @@
+#include <numeric>
+
 #include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/CopyToDevice.h"
@@ -769,8 +771,10 @@ void LSTEvent::createTriplets() {
         cms::alpakatools::make_workdiv<Acc1D>(
             std::max(cms::alpakatools::divide_up_by(nLooseTriplets, kMatchesPerBlock), 1u), kMatchesPerBlock),
         CreateTripletsFromMatches{},
+        modules_.const_view().modules(),
         miniDoubletsDC_->const_view().miniDoublets(),
         segmentsDC_->const_view().segments(),
+        miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
         looseTripletsDC.view().triplets(),
         looseTripletsDC.view().tripletsOccupancy(),
         looseTripletsDC.view().scratch(),
@@ -1072,7 +1076,9 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
   }
 
   // Counting kernel
-  auto nSurvivingTCs_dev = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, 5u);
+  constexpr unsigned int nTCTypes = 6;
+  constexpr unsigned int kLeftoverT3Count = nTCTypes - 1;  // position in the counts, after those of CountSurvivingTCs
+  auto nSurvivingTCs_dev = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nTCTypes);
   alpaka::memset(queue_, nSurvivingTCs_dev, 0u);
 
   auto const countSurvivingTCs_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256);
@@ -1094,7 +1100,20 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       nSurvivingTCs_dev.data(),
                       tc_pls_triplets);
 
-  auto nSurvivingTCs_host = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, 5u);
+  // The triplets competing to become candidates, listed here because their number bounds the candidate allocation.
+  const unsigned int nTriplets = tripletsDC_->const_view().triplets().metadata().size();
+  auto t3RankKeys_buf = cms::alpakatools::make_device_buffer<T3RankKey[]>(queue_, std::max(nTriplets, 1u));
+  alpaka::exec<Acc1D>(queue_,
+                      cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 256),
+                      SelectLeftoverT3s{},
+                      modules_.const_view().modules(),
+                      tripletsDC_->const_view().triplets(),
+                      nTriplets,
+                      ptCut_,
+                      t3RankKeys_buf.data(),
+                      nSurvivingTCs_dev.data() + kLeftoverT3Count);
+
+  auto nSurvivingTCs_host = cms::alpakatools::make_host_buffer<unsigned int[]>(queue_, nTCTypes);
   alpaka::memcpy(queue_, nSurvivingTCs_host, nSurvivingTCs_dev);
   // Objects the creation kernels found no reserved slot for (the counting kernels must be a superset).
   auto rangesView = rangesDC_->const_view();
@@ -1129,7 +1148,7 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
 
   auto const* counts = nSurvivingTCs_host.data();
   constexpr unsigned int nMaxTC = n_max_nonpixel_track_candidates + n_max_pixel_track_candidates;
-  unsigned int nTotal = std::min(counts[0] + counts[1] + counts[2] + counts[3] + counts[4], nMaxTC);
+  unsigned int nTotal = std::min(std::accumulate(counts, counts + nTCTypes, 0u), nMaxTC);
   if (nTotal == 0)
     nTotal = 1;  // avoid zero-size allocation
 
@@ -1143,14 +1162,16 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                  alpaka::getExtentProduct(trackCandidatesExtendedDC_->buffer())) /
                 1e6;
     trackAllocatedMB(mb);
-    lstWarning("[MEM] TrackCandidates: {} allocated ({:.1f} MB) [dynamic: {} pT5 + {} pT3 + {} T5 + {} T4 + {} pLS]",
-               nTotal,
-               mb,
-               counts[0],
-               counts[1],
-               counts[2],
-               counts[3],
-               counts[4]);
+    lstWarning(
+        "[MEM] TrackCandidates: {} allocated ({:.1f} MB) [dynamic: {} pT5 + {} pT3 + {} T5 + {} T4 + {} pLS + {} T3]",
+        nTotal,
+        mb,
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+        counts[4],
+        counts[kLeftoverT3Count]);
   }
 
   auto const addpT5asTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 256);
@@ -1260,6 +1281,85 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       pixelSegmentsDC_->const_view(),
                       tc_pls_triplets,
                       nTotal);
+
+  if (const unsigned int nLeftoverT3s = counts[kLeftoverT3Count]; nLeftoverT3s > 0) {
+    auto const leftoverT3s_workDiv =
+        cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nLeftoverT3s, 64u), 64);
+    const unsigned int nHits = lstInputDC_->const_view().hits().metadata().size();
+    auto hitInTC_buf = cms::alpakatools::make_device_buffer<uint8_t[]>(queue_, nHits);
+    alpaka::memset(queue_, hitInTC_buf, 0u);
+    alpaka::exec<Acc1D>(queue_,
+                        cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nTotal, 64u), 64),
+                        MarkTrackCandidateHits{},
+                        trackCandidatesBaseDC_->const_view(),
+                        hitInTC_buf.data());
+
+    auto t3States_buf = cms::alpakatools::make_device_buffer<LeftoverT3State[]>(queue_, nLeftoverT3s);
+    alpaka::memset(queue_, t3States_buf, static_cast<uint8_t>(LeftoverT3State::kCompeting));
+    alpaka::exec<Acc1D>(queue_,
+                        leftoverT3s_workDiv,
+                        CrossCleanLeftoverT3s{},
+                        miniDoubletsDC_->const_view().miniDoublets(),
+                        segmentsDC_->const_view().segments(),
+                        tripletsDC_->const_view().triplets(),
+                        hitInTC_buf.data(),
+                        t3RankKeys_buf.data(),
+                        nLeftoverT3s,
+                        t3States_buf.data());
+
+    // One triplet per MD: the best one first, in parallel rounds. The few still undecided after the last are dropped.
+    constexpr int kRankingRounds = 3;
+    auto bestT3KeyByMD_buf = cms::alpakatools::make_device_buffer<T3RankKey[]>(queue_, nTotalMDsOT_);
+    alpaka::memset(queue_, bestT3KeyByMD_buf, 0xffu);  // kNoT3RankKey
+    auto const rankingStep = [&](auto const& kernel) {
+      alpaka::exec<Acc1D>(queue_,
+                          leftoverT3s_workDiv,
+                          kernel,
+                          segmentsDC_->const_view().segments(),
+                          tripletsDC_->const_view().triplets(),
+                          t3RankKeys_buf.data(),
+                          nLeftoverT3s,
+                          t3States_buf.data(),
+                          bestT3KeyByMD_buf.data());
+    };
+    for (int iRound = 0; iRound < kRankingRounds; ++iRound) {
+      rankingStep(RankLeftoverT3sByMD{});
+      rankingStep(PromoteLeftoverT3s{});
+      rankingStep(MarkMDsOfPromotedT3s{});
+      rankingStep(DropOverlappingLeftoverT3s{});
+    }
+
+    alpaka::exec<Acc1D>(queue_,
+                        leftoverT3s_workDiv,
+                        CrossCleanT3sBeyondPixelTracks{},
+                        nLowerModules_,
+                        rangesDC_->const_view(),
+                        miniDoubletsDC_->const_view().miniDoublets(),
+                        segmentsDC_->const_view().segments(),
+                        tripletsDC_->const_view().triplets(),
+                        pixelTripletsDC_->const_view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelSegmentsDC_->const_view(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        t3RankKeys_buf.data(),
+                        nLeftoverT3s,
+                        t3States_buf.data());
+
+    alpaka::exec<Acc1D>(queue_,
+                        leftoverT3s_workDiv,
+                        AddT3asTrackCandidate{},
+                        modules_.const_view().modules(),
+                        miniDoubletsDC_->const_view().miniDoublets(),
+                        segmentsDC_->const_view().segments(),
+                        tripletsDC_->const_view().triplets(),
+                        t3RankKeys_buf.data(),
+                        nLeftoverT3s,
+                        t3States_buf.data(),
+                        trackCandidatesBaseDC_->view(),
+                        trackCandidatesExtendedDC_->view(),
+                        nTotal);
+  }
 
   // Check if either n_max_pixel_track_candidates or n_max_nonpixel_track_candidates was reached
   auto nTrackCanTotalHost_buf = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
@@ -2296,6 +2396,7 @@ int LSTEvent::getNumberOfPixelTrackCandidates() {
   auto nTrackCandidates_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
   auto nTrackCandidatesT5_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
   auto nTrackCandidatesT4_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
+  auto nTrackCandidatesT3_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
 
   alpaka::memcpy(queue_,
                  nTrackCandidates_buf_h,
@@ -2306,9 +2407,13 @@ int LSTEvent::getNumberOfPixelTrackCandidates() {
   alpaka::memcpy(queue_,
                  nTrackCandidatesT4_buf_h,
                  cms::alpakatools::make_device_view(queue_, (*trackCandidatesExtendedDC_)->nTrackCandidatesT4()));
+  alpaka::memcpy(queue_,
+                 nTrackCandidatesT3_buf_h,
+                 cms::alpakatools::make_device_view(queue_, (*trackCandidatesExtendedDC_)->nTrackCandidatesT3()));
   alpaka::wait(queue_);
 
-  return (*nTrackCandidates_buf_h.data()) - (*nTrackCandidatesT5_buf_h.data()) - (*nTrackCandidatesT4_buf_h.data());
+  return (*nTrackCandidates_buf_h.data()) - (*nTrackCandidatesT5_buf_h.data()) - (*nTrackCandidatesT4_buf_h.data()) -
+         (*nTrackCandidatesT3_buf_h.data());
 }
 
 int LSTEvent::getNumberOfT5TrackCandidates() {
@@ -2331,6 +2436,17 @@ int LSTEvent::getNumberOfT4TrackCandidates() {
   alpaka::wait(queue_);
 
   return *nTrackCandidatesT4_buf_h.data();
+}
+
+int LSTEvent::getNumberOfT3TrackCandidates() {
+  auto nTrackCandidatesT3_buf_h = cms::alpakatools::make_host_buffer<unsigned int>(queue_);
+
+  alpaka::memcpy(queue_,
+                 nTrackCandidatesT3_buf_h,
+                 cms::alpakatools::make_device_view(queue_, (*trackCandidatesExtendedDC_)->nTrackCandidatesT3()));
+  alpaka::wait(queue_);
+
+  return *nTrackCandidatesT3_buf_h.data();
 }
 
 unsigned int LSTEvent::getNumberOfQuadruplets() {

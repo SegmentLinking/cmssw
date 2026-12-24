@@ -1,0 +1,87 @@
+# Retraining the T3, T5 and T4 DNNs
+
+Order: T3, T5, T4. Install each new DNN before making the samples of the next one: the T5 and T4 DNNs read the scores
+of their two T3s, and T5s take T3s away from T4s. The T5 embedding (`embed_train.ipynb`) also reads the T3 scores. It
+was kept, not retrained, when the T3 DNN changed in 2026-12.
+
+## 1. Training samples
+
+Switch off the creation cut of the DNN to be trained, and only that one: in `src/alpaka` replace the statement below by
+`(void)inference;`. Never commit this.
+
+| DNN | file: function | statement |
+|---|---|---|
+| T3 | `Triplet.h`: `runTripletConstraintsAndAlgo` | the two lines `if (!inference)  // T3-building cut`, `return false;` |
+| T5 | `Quintuplet.h`: `runQuintupletSelectionOuter` | the two lines `if (!inference)  // T5-building cut`, `return false;` |
+| T4 | `Quadruplet.h`: `runQuadrupletDefaultAlgo` | the three lines `if (!inference) {`, `return false;`, `}` |
+
+In `standalone/LST/Makefile`, `CXXFLAGS_CPU`, replace `-Ofast -fno-reciprocal-math` by
+`-O3 -ffp-contract=off -fno-fast-math`, also only for the samples. The ntuple takes the T5 and T4 inputs from a second
+calculation after the selection. With fast math the two round differently, and the input check of `train_T5_DNN.py`
+fails.
+
+Build with the DNN input branches (`-d`) and run every input file of both samples:
+
+    lst_make_tracklooper -mCd
+    O="-p 0.8 -s 3 -w 1 --t3dnn"    # T5: --t5 --t5dnn, T4: --t4 --t4dnn
+    lst_cpu -i ttbar_<file>.root -n 100 --nsplit_jobs 2 --job_index 0 $O -o samples/pu/chunk_<file>_0.root  # and 1
+    lst_cpu -i qcd_<file>.root -n 50 $O -o samples/qcd/chunk_<file>_0.root
+
+The samples are 500 ttbar and 500 QCD events with pileup 200 and the geometry D121, all events of these files of
+`/store/relval/CMSSW_20_0_0_pre1/<dataset>/GEN-SIM-DIGI-RAW/PU_150X_mcRun4_realistic_v1_STD_D121_RegeneratedGS_PU-v1/2590000`:
+
+| sample | dataset | files |
+|---|---|---|
+| pu | `RelValTTbar_14TeV` | `01131c24-728d-4ea0-850b-800a85023820`, `040e0617-27dc-487c-9f25-4002cae4d200`, `052197a8-b7fe-46a2-a0d1-9f52b1cb9d43`, `0d00859c-e6ec-406a-b874-c1056648e8bb`, `0ec4fed1-22bb-47cd-9c42-aaf24500bbf0` |
+| qcd | `RelValQCD_Pt_1800_2400_14` | `0cd6b8b2-7c14-4e6c-b21b-64bc6e98b351`, `0fda055f-1074-4df1-b745-21a39ca5dc2f`, `10250ed3-36c5-4663-bc60-7a05b38ead18`, `145ff24f-df62-4a05-870b-1f6775ae8384`, `1f833fcb-dbd4-484a-a5ae-1a2e7f7e7ee6`, `1fe20d9a-9bed-4aa0-b1cb-ad456ed8f04e`, `2249b324-4e12-4dd4-963a-414fc9c10d46`, `2395cf16-32ec-415c-93a4-5ac84df54db3`, `26161261-63f2-47a5-a8b2-e652baca4e87`, `274b3347-cd2e-481e-96b1-f85c387a6d50` |
+
+Never train on the events of the evaluation: leave these files out of it.
+
+`lst_cpu` reads tracking ntuples of the HLT tracking, with every event (no level-1 selection), the pixel seeds of LST
+(`hltInitialStepSeeds`), `ph2_clustSize`, and the truth of all charged particles including pileup. The files hold no
+SimHits of the pileup, so the `TrackingNtuple` of the release cannot tell which of its hits belong to which particle.
+The branch `lst-training-ntuples` has the producer that takes this truth from the digi links and the configuration
+`Validation/RecoTrack/test/lstTrainingNtuple_cfg.py`. Older ntuples without `ph2_clustSize` cannot be used, the T3
+inputs `width` would all be 0.
+
+The module maps of the standalone are those of the default geometry. Those of D121 are made in a CMSSW area by
+
+    D=<directory>/RecoTracker/LSTCore/data/OT800_IT615_pt0.8; mkdir -p $D
+    cmsRun $CMSSW_RELEASE_BASE/src/RecoTracker/LSTGeometry/test/dumpLSTGeometry.py \
+      --geometry Run4D121 --ptCut 0.8 --binaryOutput --outputDirectory $D/
+
+and used with `export CMSSW_SEARCH_PATH=<directory>:$CMSSW_SEARCH_PATH` after `source setup.sh`.
+
+## 2. Training
+
+The command in the docstring of `train_T{3,5,4}_DNN.py` is the one of the shipped model. Each script first checks that
+the DNN of the current weights header, evaluated on the rebuilt inputs, gives the scores in the ntuples.
+`--max-fakes` thins the fakes below 5 GeV of a sample, so that all of it fits into the memory of the GPU.
+
+## 3. Working point and installation
+
+`wp_T{3,5,4}_DNN.py --export` writes the weights header and the `kWp` table, `install_T{3,5,4}_WP.py` puts them into
+`src/alpaka` and `interface/alpaka/Common.h`, then run clang-format on the weights header. The shipped tables let as
+many fakes per bin pass as an earlier version of the same DNNs. The numbers of fakes are in the records
+`T{3,5,4}_DNN_WP_tables.md`, under `1.0` (T3) and `fakes1.0` (T5, T4). `--targets` reads them from there, the earlier
+version is not needed. They are counts, valid for the held-out events of the samples above.
+
+For other samples the target has to be measured again:
+
+- T3, without `--targets`: the reference is the T3 DNN that made the training samples, with the cut in `--common-h`
+  (default: this `Common.h`). Make the samples with the T3 DNN that is to be replaced, in code that already writes the
+  new inputs.
+- T5 and T4, `--ref-run pu=... --ref-run qcd=...` instead of `--targets`: the reference is a run of the version to
+  compare with on the same events. Build it with `lst_make_tracklooper -mCd`, remove no cut, and run the pu and qcd
+  chunks with `--t5 --t5dnn --t4 --t4dnn`. One reference run serves both.
+
+`kWpTC` in `Common.h`, the smallest ratio of the displaced and fake scores of a T3 as track candidate, is not derived
+by these scripts. It is only valid for the weights it was chosen with: choose it again after every training of the T3
+DNN, as the last step. Build CMSSW with several values, run the HLT menu with its tracking validation on ttbar and QCD
+events with pileup 200 that are not in the training, and compare fake rate and efficiency against production radius of
+`hltGeneralTracks`. A lower value finds more displaced particles and lets more fakes pass. The shipped value is the
+one where the fake rate of these final tracks is about 0.2 percentage points above that of the code before T3s became
+track candidates. The output of `lst_cpu` alone is not enough, mkFit and the final selection remove part of the fakes.
+
+`T{3,5,4}_DNN_WP_tables.md` are the records of all tables (`--md`). `parity_T{3,5,4}_DNN.py` compares the C++ scores
+of the installed DNN with the model in python.

@@ -71,9 +71,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                      const unsigned int mdIndex3,
                                                      const float radius,
                                                      const float betaIn,
+                                                     const dnn::t3dnn::ExtraFeatures& extra,
                                                      float (&output)[dnn::t3dnn::kOutputFeatures]) {
       // Constants for T3 DNN
-      constexpr unsigned int kInputFeatures = 14;
+      constexpr unsigned int kInputFeatures = 28;
       constexpr unsigned int kHiddenFeatures = 32;
 
       // Extract hit information
@@ -111,8 +112,29 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           (r3 - r2) / dnn::t3dnn::kR_max,  // Difference in r between hit 3 and 2 normalized
 
           alpaka::math::log10(acc, radius),  // T3's circle radius
-          betaIn                             // Beta angle of inner segment
-      };
+          betaIn,                            // Beta angle of inner segment
+
+          // MD direction log-likelihood of the three MDs
+          extra.mdDirW[0],
+          extra.mdDirW[1],
+          extra.mdDirW[2],
+
+          alpaka::math::asinh(acc, extra.rzResidual / dnn::t3dnn::kRzResidual_norm),
+
+          // local density (log10(1 + x))
+          alpaka::math::log10(acc, 1.f + extra.nMDMod[0]),
+          alpaka::math::log10(acc, 1.f + extra.nMDMod[1]),
+          alpaka::math::log10(acc, 1.f + extra.nMDMod[2]),
+
+          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::kLogDcaMax),
+
+          // strips per cluster of the six hits
+          extra.clustSize[0] / kMaxClustSize,
+          extra.clustSize[1] / kMaxClustSize,
+          extra.clustSize[2] / kMaxClustSize,
+          extra.clustSize[3] / kMaxClustSize,
+          extra.clustSize[4] / kMaxClustSize,
+          extra.clustSize[5] / kMaxClustSize};
 
       float x_1[kHiddenFeatures];  // Layer 1 output
       float x_2[kHiddenFeatures];  // Layer 2 output
@@ -135,8 +157,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       uint8_t pt_index = (t3_pt > 5);
       uint8_t bin_index = (eta1 > 2.5f) ? (dnn::kEtaBins - 1) : static_cast<unsigned int>(eta1 / dnn::kEtaSize);
 
-      return output[1] > dnn::t3dnn::kWp_prompt[pt_index][bin_index] ||
-             output[2] > dnn::t3dnn::kWp_displaced[pt_index][bin_index];
+      return output[1] + output[2] > dnn::t3dnn::kWp[pt_index][bin_index];
     }
   }  // namespace t3dnn
 
@@ -285,7 +306,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           alpaka::math::log10(acc, 1.f + extra.nT3OutMid),
           alpaka::math::log10(acc, 1.f + extra.nT3OutFirst),
           alpaka::math::log10(acc, 1.f + extra.nMDFirstMod),
-          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::t5dnn::kLogDcaMax)};
+          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::kLogDcaMax)};
 
       float x_1[kHiddenFeatures];
       float x_2[kHiddenFeatures];
@@ -536,7 +557,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           alpaka::math::log10(acc, 1.f + extra.nT3OutMid),
           alpaka::math::log10(acc, 1.f + extra.nT3OutFirst),
           alpaka::math::log10(acc, 1.f + extra.nMDFirstMod),
-          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::t5dnn::kLogDcaMax)};
+          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::kLogDcaMax)};
 
       float x_1[khiddenFeatures];  // Layer 1 output
       float x_2[khiddenFeatures];  // Layer 2 output

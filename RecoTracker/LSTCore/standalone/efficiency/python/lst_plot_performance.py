@@ -10,7 +10,7 @@ from math import sqrt
 sel_choices = ["base", "loweta", "xtr", "vtr", "none"]
 metric_choices = ["eff", "fakerate", "duplrate", "fakeorduplrate", "avgOTlen"]
 variable_choices = ["pt", "ptmtv", "ptlow", "eta", "phi", "dxy", "dz", "vxy", "deltaEta", "deltaPhi", "deltaR", "genJetEta", "genJetPhi", "genJetPt"]
-objecttype_choices = ["TC", "pT5", "T5", "pT3", "pLS", "T4", "pT5_lower", "pT3_lower", "T5_lower", "pLS_lower"]
+objecttype_choices = ["TC", "pT5", "T5", "pT3", "pLS", "T4", "T3", "pT5_lower", "pT3_lower", "T5_lower", "pLS_lower"]
 #lowerObjectType = ["pT5_lower", "pT3_lower", "T5_lower"]
 
 r.gROOT.SetBatch(True)
@@ -134,7 +134,7 @@ def plot(args):
     else:
         numer.append(params["input_file"].Get(params["numer"]).Clone())
 
-    breakdown_hist_types = ["pT5", "pT3", "T5", "pLS", "T4"]
+    breakdown_hist_types = ["pT5", "pT3", "T5", "pLS", "T4", "T3"]
     print("breakdown = ", params["breakdown"])
     if params["breakdown"]:
         for breakdown_hist_type in breakdown_hist_types:
@@ -157,7 +157,7 @@ def plot(args):
 
 
     if params["breakdown"]:
-        params["legend_labels"] = ["TC" ,"pT5" ,"pT3" ,"T5" ,"pLS", "T4"]
+        params["legend_labels"] = ["TC" ,"pT5" ,"pT3" ,"T5" ,"pLS", "T4", "T3"]
     else:
         params["legend_labels"] = [args.objecttype]
 
@@ -610,8 +610,8 @@ def draw_plot(effs, nums, dens, params):
     effs[0].SetTitle(parse_plot_name(output_name))
 
     # Draw the efficiency graphs
-    colors = [1, 2, 3, 4, 6, 7]
-    markerstyles = [20, 26, 28, 24, 27, 25]
+    colors = [1, 2, 3, 4, 6, 7, 8]
+    markerstyles = [20, 26, 28, 24, 27, 25, 30]
     markersize = 1.2
     linewidth = 2
     for i, eff in enumerate(effs):
@@ -774,6 +774,7 @@ def plot_standard_performance_plots(args):
                 "T5": [False],
                 "pLS": [False],
                 "T4": [False],
+                "T3": [False],
                 "pT5_lower":[False],
                 "pT3_lower":[False],
                 "T5_lower":[False],
@@ -786,6 +787,7 @@ def plot_standard_performance_plots(args):
                 "T5": [False],
                 "pLS": [False],
                 "T4": [False],
+                "T3": [False],
                 "pT5_lower":[False],
                 "pT3_lower":[False],
                 "T5_lower":[False],
@@ -798,6 +800,7 @@ def plot_standard_performance_plots(args):
                 "T5": [False],
                 "pLS": [False],
                 "T4": [False],
+                "T3": [False],
                 "pT5_lower":[False],
                 "pT3_lower":[False],
                 "T5_lower":[False],
@@ -810,6 +813,7 @@ def plot_standard_performance_plots(args):
                 "T5": [False],
                 "pLS": [False],
                 "T4": [False],
+                "T3": [False],
                 "pT5_lower":[False],
                 "pT3_lower":[False],
                 "T5_lower":[False],

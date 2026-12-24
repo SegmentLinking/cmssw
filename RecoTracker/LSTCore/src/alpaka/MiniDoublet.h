@@ -41,6 +41,76 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     bool isGloballyInner;
   };
 
+  constexpr float kSigmaPerWidth = 0.40824829f;  // 1 / sqrt(6): both hits uniform over the strip width
+
+  // MD direction pull: distance of the outer hit from the tangent of the circle (center cx, cy; slope cotTheta along z)
+  // at the anchor hit, across the strips in the sensor plane. The chord replaces the tangent of a degenerate circle.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float mdDirectionPull(TAcc const& acc,
+                                                       ModulesConst modules,
+                                                       MiniDoubletsConst mds,
+                                                       const uint16_t lowerModuleIndex,
+                                                       const unsigned int mdIndex,
+                                                       const float cx,
+                                                       const float cy,
+                                                       const float chx,
+                                                       const float chy,
+                                                       const float chord,
+                                                       const float cotTheta) {
+    const float ax = mds.anchorX()[mdIndex];
+    const float ay = mds.anchorY()[mdIndex];
+    const float az = mds.anchorZ()[mdIndex];
+    float tx = cy - ay, ty = ax - cx;
+    const float tn = alpaka::math::sqrt(acc, tx * tx + ty * ty);
+    tx /= tn;
+    ty /= tn;
+    if (!edm::isFinite(tx) || !edm::isFinite(ty)) {
+      tx = chx / chord;
+      ty = chy / chord;
+    }
+    if (tx * chx + ty * chy < 0.f) {
+      tx = -tx;
+      ty = -ty;
+    }
+    // t = unit tangent of the circle at the MD anchor (plus cotTheta along z); in the module frame,
+    // u = direction across the strips in the sensor plane, n = sensor normal (tilted barrel via drdz, endcap = z).
+    float ux, uy, nx, ny, nz;
+    if (modules.subdets()[lowerModuleIndex] == Barrel) {
+      const float cphi = alpaka::math::cos(acc, modules.phi()[lowerModuleIndex]);
+      const float sphi = alpaka::math::sin(acc, modules.phi()[lowerModuleIndex]);
+      ux = -sphi;
+      uy = cphi;
+      nx = cphi;
+      ny = sphi;
+      nz = ((az > 0.f) - (az < 0.f)) * modules.drdzs()[lowerModuleIndex];
+    } else {
+      const float slope = modules.dxdys()[lowerModuleIndex];
+      ux = 0.f;
+      uy = 1.f;
+      if (edm::isFinite(slope)) {
+        ux = 1.f / alpaka::math::sqrt(acc, 1.f + slope * slope);
+        uy = slope * ux;
+      }
+      nx = 0.f;
+      ny = 0.f;
+      nz = 1.f;
+    }
+    const float dx = mds.outerX()[mdIndex] - ax;
+    const float dy = mds.outerY()[mdIndex] - ay;
+    const float dz = mds.outerZ()[mdIndex] - az;
+    const float vu = tx * ux + ty * uy;
+    const float vn = tx * nx + ty * ny + cotTheta * nz;
+    const float residual = (dx * ux + dy * uy) - vu * (dx * nx + dy * ny + dz * nz) / vn;
+    const float width = (modules.moduleType()[lowerModuleIndex] == PS) ? kWidthPS : kWidth2S;
+    return alpaka::math::abs(acc, residual) / (width * kSigmaPerWidth);
+  }
+
+  // MD direction log-likelihood of a pull: uniform hit resolution with a floor for the tails.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float mdDirectionWeight(TAcc const& acc, const float pull) {
+    return -alpaka::math::log(acc, alpaka::math::max(acc, 1.f - pull * kSigmaPerWidth, 0.05f));
+  }
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void addMDToMemory(TAcc const& acc,
                                                     MiniDoublets mds,
@@ -107,6 +177,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mds.outerX()[idx] = hitsBase.xs()[outerHitIndex];
     mds.outerY()[idx] = hitsBase.ys()[outerHitIndex];
     mds.outerZ()[idx] = hitsBase.zs()[outerHitIndex];
+    mds.clustSize()[idx][0] = alpaka::math::min(acc, hitsBase.clustsize()[anchorHitIndex], kMaxClustSize);
+    mds.clustSize()[idx][1] = alpaka::math::min(acc, hitsBase.clustsize()[outerHitIndex], kMaxClustSize);
 #ifdef CUT_VALUE_DEBUG
     mds.outerRt()[idx] = hitsExtended.rts()[outerHitIndex];
     mds.outerPhi()[idx] = hitsExtended.phis()[outerHitIndex];

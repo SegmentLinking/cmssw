@@ -5,6 +5,8 @@
 #include "DataFormats/SoATemplate/interface/SoABlocks.h"
 #include "DataFormats/Portable/interface/PortableCollection.h"
 
+#include "RecoTracker/LSTCore/interface/Common.h"
+
 namespace lst {
 
   GENERATE_SOA_LAYOUT(MiniDoubletsSoALayout,
@@ -28,7 +30,8 @@ namespace lst {
                       SOA_COLUMN(float, noShiftedDphis),
                       SOA_COLUMN(float, noShiftedDphiChanges),
 #endif
-                      SOA_COLUMN(float, outerZ))
+                      SOA_COLUMN(float, outerZ),
+                      SOA_COLUMN(Params_MD::ArrayU8xHits, clustSize))  // strips per cluster, at most kMaxClustSize
 
   // Build-only MD columns (MD creation -> segment creation), in their own collection released after the LS stage
   GENERATE_SOA_LAYOUT(MiniDoubletsBuildSoALayout,
