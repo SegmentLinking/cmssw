@@ -1330,6 +1330,23 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
 
     alpaka::exec<Acc1D>(queue_,
                         leftoverT3s_workDiv,
+                        CrossCleanT3sBeyondPixelTracks{},
+                        nLowerModules_,
+                        rangesDC_->const_view(),
+                        miniDoubletsDC_->const_view().miniDoublets(),
+                        segmentsDC_->const_view().segments(),
+                        tripletsDC_->const_view().triplets(),
+                        pixelTripletsDC_->const_view(),
+                        lstInputDC_->const_view().pixelSeeds(),
+                        pixelSegmentsDC_->const_view(),
+                        trackCandidatesBaseDC_->const_view(),
+                        trackCandidatesExtendedDC_->const_view(),
+                        t3RankKeys_buf.data(),
+                        nLeftoverT3s,
+                        t3States_buf.data());
+
+    alpaka::exec<Acc1D>(queue_,
+                        leftoverT3s_workDiv,
                         AddT3asTrackCandidate{},
                         modules_.const_view().modules(),
                         miniDoubletsDC_->const_view().miniDoublets(),

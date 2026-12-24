@@ -942,6 +942,92 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // A particle scattered in the detector leaves a pixel track that ends and a triplet that starts farther out, without a
+  // common hit and with a kink: too different for a single candidate, near enough to be the same particle.
+  struct CrossCleanT3sBeyondPixelTracks {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  uint16_t nLowerModules,
+                                  ObjectRangesConst ranges,
+                                  MiniDoubletsConst mds,
+                                  SegmentsConst segments,
+                                  TripletsConst triplets,
+                                  PixelTripletsConst pixelTriplets,
+                                  PixelSeedsConst pixelSeeds,
+                                  PixelSegmentsConst pixelSegments,
+                                  TrackCandidatesBaseConst candsBase,
+                                  TrackCandidatesExtendedConst candsExtended,
+                                  T3RankKey const* rankKeys,
+                                  unsigned int nLeftoverT3s,
+                                  LeftoverT3State* states) const {
+      // Windows for the deflection by the scattering: narrower ones leave more duplicates, wider ones drop triplets of
+      // other particles.
+      constexpr float kMaxRelativeDeltaRadius = 0.1f;
+      constexpr float kMaxDistanceToCircle = 3.f;  // cm
+      constexpr float kMaxDeltaZ = 4.f;            // cm
+      constexpr float kMaxDeltaDirection = 0.15f;  // rad
+      constexpr float kMaxOverlapInRt = 2.f;       // cm, a triplet can start in the layer where the pixel track ends
+      const unsigned int pLSOffset = ranges.segmentModuleIndices()[nLowerModules];
+      const unsigned int nTrackCandidates = candsBase.nTrackCandidates();
+      for (unsigned int i : cms::alpakatools::uniform_elements(acc, nLeftoverT3s)) {
+        if (states[i] != LeftoverT3State::kPromoted)
+          continue;
+        const unsigned int tripletIndex = tripletIndexFromRankKey(rankKeys[i]);
+        const int t3Charge = triplets.charge()[tripletIndex];
+        const unsigned int firstMD = segments.mdIndices()[triplets.segmentIndices()[tripletIndex][0]][0];
+        const float t3Radius = triplets.radius()[tripletIndex];
+        for (unsigned int tcIndex = 0; tcIndex < nTrackCandidates; ++tcIndex) {
+          const LSTObjType type = candsBase.trackCandidateType()[tcIndex];
+          if (type != LSTObjType::pT3 && type != LSTObjType::pLS)
+            continue;
+          const unsigned int objectIndex = candsExtended.directObjectIndices()[tcIndex];
+          const unsigned int pixelIndex =
+              type == LSTObjType::pLS ? objectIndex : pixelTriplets.pixelSegmentIndices()[objectIndex] - pLSOffset;
+          const float pixelRadius = pixelSegments.circleRadius()[pixelIndex];
+          if (pixelSeeds.charge()[pixelIndex] != t3Charge ||
+              alpaka::math::abs(acc, pixelRadius - t3Radius) >
+                  kMaxRelativeDeltaRadius * alpaka::math::max(acc, pixelRadius, t3Radius))
+            continue;
+
+          const unsigned int seedLastMD = segments.mdIndices()[pLSOffset + pixelIndex][1];
+          const unsigned int lastMD =
+              type == LSTObjType::pLS
+                  ? seedLastMD
+                  : getTripletLastMDIndex(segments, triplets, pixelTriplets.tripletIndices()[objectIndex]);
+          if (mds.anchorRt()[firstMD] < mds.anchorRt()[lastMD] - kMaxOverlapInRt)
+            continue;
+
+          const float centerX = pixelSegments.circleCenterX()[pixelIndex];
+          const float centerY = pixelSegments.circleCenterY()[pixelIndex];
+          const float dx = mds.anchorX()[firstMD] - centerX;
+          const float dy = mds.anchorY()[firstMD] - centerY;
+          if (alpaka::math::abs(acc, alpaka::math::sqrt(acc, dx * dx + dy * dy) - pixelRadius) > kMaxDistanceToCircle)
+            continue;
+          // Angle between the two circles at the first hit of the triplet.
+          const float deltaDirection =
+              cms::alpakatools::deltaPhi(acc,
+                                         dx,
+                                         dy,
+                                         mds.anchorX()[firstMD] - triplets.centerX()[tripletIndex],
+                                         mds.anchorY()[firstMD] - triplets.centerY()[tripletIndex]);
+          if (alpaka::math::abs(acc, deltaDirection) > kMaxDeltaDirection)
+            continue;
+
+          const float arc =
+              pixelRadius *
+              alpaka::math::abs(
+                  acc,
+                  cms::alpakatools::deltaPhi(
+                      acc, mds.anchorX()[seedLastMD] - centerX, mds.anchorY()[seedLastMD] - centerY, dx, dy));
+          const float z = mds.anchorZ()[seedLastMD] + arc * pixelSeeds.pz()[pixelIndex] / pixelSeeds.ptIn()[pixelIndex];
+          if (alpaka::math::abs(acc, mds.anchorZ()[firstMD] - z) < kMaxDeltaZ) {
+            states[i] = LeftoverT3State::kDropped;
+            break;
+          }
+        }
+      }
+    }
+  };
+
   struct AddT3asTrackCandidate {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                   ModulesConst modules,
