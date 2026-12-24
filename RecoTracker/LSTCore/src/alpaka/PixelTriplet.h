@@ -1,7 +1,10 @@
 #ifndef RecoTracker_LSTCore_src_alpaka_PixelTriplet_h
 #define RecoTracker_LSTCore_src_alpaka_PixelTriplet_h
 
+#include <iterator>
+
 #include "RecoTracker/LSTCore/interface/alpaka/Common.h"
+#include "RecoTracker/LSTCore/interface/HitsSoA.h"
 #include "RecoTracker/LSTCore/interface/ModulesSoA.h"
 #include "RecoTracker/LSTCore/interface/ObjectRangesSoA.h"
 #include "RecoTracker/LSTCore/interface/MiniDoubletsSoA.h"
@@ -11,26 +14,54 @@
 #include "RecoTracker/LSTCore/interface/SegmentsSoA.h"
 #include "RecoTracker/LSTCore/interface/TripletsSoA.h"
 
+#include "NeuralNetwork.h"
 #include "Quintuplet.h"
 #include "TripletAccessors.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
+  // Pre-gate of the link network: dBeta of each pLS-to-segment pointing check within this multiple of its dBeta cut.
+  HOST_DEVICE_CONSTANT float kLinkDBetaScale = 2.f;
+
+  // Offset of the log helix residuals among the link network inputs, in cm; fixed by the training of the network.
+  HOST_DEVICE_CONSTANT float kLinkLogOffsetCm = 1e-3f;
+
+  // Outer-tracker object of any length as seen by the length-agnostic link inputs: the anchor hits of its mini-doublets
+  // (the base ones first), its circle and its inner T3.
+  struct LinkTargetRecord {
+    unsigned int nMD;
+    unsigned int anchorHits[Params_T5::kLayers];
+    float centerX, centerY, radius;
+    unsigned int innerT3;
+  };
+
+  // Quantities of one pLS-to-segment pointing check; the cuts on them are applied by the caller.
+  struct LinkPointing {
+    float dBeta = 0.f;  // betaIn - betaOut; stays 0 when the pLS-to-segment axis is too short for beta
+    float dBetaCut2 = 0.f;
+    bool passedWindows = false;  // the segment lies inside the window and the pointed window of the check
+    bool earlyAccept = false;
+  };
+
   // Pre-loaded pixel segment data, invariant across triplets for a given pixel segment.
   // Hoisted to avoid redundant SoA loads through the pT3 function chain.
   struct PixelSeedData {
     float ptIn, px, py, pz, ptErr, etaErr;
-    float eta, phi;
+    float eta;
     float circleCenterX, circleCenterY, circleRadius;
-    float x_InLo, y_InLo, z_InLo, rt_InLo;  // pixel inner MD (pLSMD0)
-    float x_InUp, y_InUp, z_InUp, rt_InUp;  // pixel outer MD (pLSMD1)
-    float alpha_InLo;                       // pixel segment dPhiChange
+    float x_InLo, y_InLo, z_InLo, rt_InLo;          // pixel inner MD (pLSMD0)
+    float x_InUp, y_InUp, z_InUp, rt_InUp;          // pixel outer MD (pLSMD1)
+    float alpha_InLo;                               // pixel segment dPhiChange
+    float cosPhiPCA, sinPhiPCA, sinhEtaPCA, z0PCA;  // helix at the beam line: direction and z at closest approach
     int charge;
     uint8_t nHits;
     uint8_t hitDetBits;
+    bool isQuad;
   };
 
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE PixelSeedData loadPixelSeedData(PixelSeedsConst pixelSeeds,
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE PixelSeedData loadPixelSeedData(TAcc const& acc,
+                                                                 PixelSeedsConst pixelSeeds,
                                                                  PixelSegmentsConst pixelSegments,
                                                                  MiniDoubletsConst mds,
                                                                  SegmentsConst segments,
@@ -46,7 +77,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     pixelData.ptErr = pixelSeeds.ptErr()[pixelSeedIndex];
     pixelData.etaErr = pixelSeeds.etaErr()[pixelSeedIndex];
     pixelData.eta = pixelSeeds.eta()[pixelSeedIndex];
-    pixelData.phi = pixelSeeds.phi()[pixelSeedIndex];
     pixelData.charge = pixelSeeds.charge()[pixelSeedIndex];
     pixelData.nHits = pixelSeeds.nHits()[pixelSeedIndex];
     pixelData.hitDetBits = pixelSeeds.hitDetBits()[pixelSeedIndex];
@@ -62,33 +92,174 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     pixelData.z_InUp = mds.anchorZ()[pixelMD1];
     pixelData.rt_InUp = mds.anchorRt()[pixelMD1];
     pixelData.alpha_InLo = __H2F(segments.dPhiChanges()[pixelSegmentIndex]);
+    pixelData.isQuad = pixelSeeds.isQuad()[pixelSeedIndex];
+    // the inner pLS MD holds the point of closest approach to the beam line (anchor) and eta, phi there (outer y, z)
+    const float etaPCA = mds.outerY()[pixelMD0];
+    const float phiPCA = mds.outerZ()[pixelMD0];
+    pixelData.cosPhiPCA = alpaka::math::cos(acc, phiPCA);
+    pixelData.sinPhiPCA = alpaka::math::sin(acc, phiPCA);
+    pixelData.sinhEtaPCA = alpaka::math::sinh(acc, etaPCA);
+    pixelData.z0PCA =
+        pixelData.z_InLo -
+        (pixelData.x_InLo * pixelData.cosPhiPCA + pixelData.y_InLo * pixelData.sinPhiPCA) * pixelData.sinhEtaPCA;
     return pixelData;
   }
 
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkTargetRecord loadLinkTargetT3(MiniDoubletsConst mds,
+                                                                   SegmentsConst segments,
+                                                                   TripletsConst triplets,
+                                                                   unsigned int tripletIndex) {
+    LinkTargetRecord target;
+    target.nMD = Params_T3::kLayers;
+    const unsigned int innerSegment = triplets.segmentIndices()[tripletIndex][0];
+    const unsigned int outerSegment = triplets.segmentIndices()[tripletIndex][1];
+    target.anchorHits[0] = mds.anchorHitIndices()[segments.mdIndices()[innerSegment][0]];
+    target.anchorHits[1] = mds.anchorHitIndices()[segments.mdIndices()[innerSegment][1]];
+    target.anchorHits[2] = mds.anchorHitIndices()[segments.mdIndices()[outerSegment][1]];
+    for (unsigned int mdIdx = Params_T3::kLayers; mdIdx < Params_T5::kLayers; ++mdIdx)
+      target.anchorHits[mdIdx] = 0;
+    target.centerX = triplets.centerX()[tripletIndex];
+    target.centerY = triplets.centerY()[tripletIndex];
+    target.radius = triplets.radius()[tripletIndex];
+    target.innerT3 = tripletIndex;
+    return target;
+  }
+
+  // Extension mini-doublets of an extended T5 follow the base ones; hit slot 2k is the anchor hit of mini-doublet k.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkTargetRecord loadLinkTargetT5(QuintupletsConst quintuplets,
+                                                                   unsigned int quintupletIndex) {
+    LinkTargetRecord target;
+    target.nMD = quintuplets.nLayers()[quintupletIndex];
+    for (unsigned int mdIdx = 0; mdIdx < Params_T5::kLayers; ++mdIdx)
+      target.anchorHits[mdIdx] = mdIdx < target.nMD ? quintuplets.hitIndices()[quintupletIndex][2 * mdIdx] : 0;
+    target.centerX = quintuplets.regressionCenterX()[quintupletIndex];
+    target.centerY = quintuplets.regressionCenterY()[quintupletIndex];
+    target.radius = quintuplets.regressionRadius()[quintupletIndex];
+    target.innerT3 = quintuplets.tripletIndices()[quintupletIndex][0];
+    return target;
+  }
+
+  // The pLS helix from its beam-line state at the transverse radius of a hit: the hit's r and z and the phi and z
+  // residuals (helix minus hit).
+  struct LinkHelixPoint {
+    float rtHit, zHit, dPhi, dz;
+  };
+
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runTripletDefaultAlgoPPBB(TAcc const& acc,
-                                                                ModulesConst modules,
-                                                                MiniDoubletsConst mds,
-                                                                SegmentsConst segments,
-                                                                const PixelSeedData& pixelData,
-                                                                uint16_t segmentInnerModuleIndex,
-                                                                uint16_t segmentOuterModuleIndex,
-                                                                unsigned int segmentIndex,
-                                                                unsigned int segmentMD0Index,
-                                                                unsigned int segmentMD1Index,
-                                                                const float ptCut);
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkHelixPoint
+  linkHelixAtHit(TAcc const& acc, HitsBaseConst hitsBase, const PixelSeedData& pixelData, unsigned int hit) {
+    LinkHelixPoint point;
+    const float hitX = hitsBase.xs()[hit];
+    const float hitY = hitsBase.ys()[hit];
+    point.zHit = hitsBase.zs()[hit];
+    point.rtHit = alpaka::math::sqrt(acc, hitX * hitX + hitY * hitY);
+    const float sinTurn = alpaka::math::min(acc, point.rtHit / (2.f * pixelData.circleRadius), 1.f);
+    const float turn = alpaka::math::asin(acc, sinTurn);
+    const float cosTurn = alpaka::math::sqrt(acc, 1.f - sinTurn * sinTurn);
+    const float charge = static_cast<float>(pixelData.charge);
+    // azimuth of the helix point at r: the beam-line direction turned by -charge turn
+    const float hx = pixelData.cosPhiPCA * cosTurn + charge * pixelData.sinPhiPCA * sinTurn;
+    const float hy = pixelData.sinPhiPCA * cosTurn - charge * pixelData.cosPhiPCA * sinTurn;
+    point.dPhi = cms::alpakatools::deltaPhi(acc, hitX, hitY, hx, hy);
+    const float zHelix = pixelData.z0PCA + 2.f * pixelData.circleRadius * turn * pixelData.sinhEtaPCA;
+    point.dz = zHelix - point.zHit;
+    return point;
+  }
+
+  // Inputs of the link network for a (pLS, target) pair in the order of the weights header: seed, dBeta to the inner
+  // T3, helix residuals (first and largest), target circle vs pLS, r-z slope, charge agreement, target length and start
+  // radius.
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runTripletDefaultAlgoPPEE(TAcc const& acc,
-                                                                ModulesConst modules,
-                                                                MiniDoubletsConst mds,
-                                                                SegmentsConst segments,
-                                                                const PixelSeedData& pixelData,
-                                                                uint16_t segmentInnerModuleIndex,
-                                                                uint16_t segmentOuterModuleIndex,
-                                                                unsigned int segmentIndex,
-                                                                unsigned int segmentMD0Index,
-                                                                unsigned int segmentMD1Index,
-                                                                const float ptCut);
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void computeLinkTargetInputs(TAcc const& acc,
+                                                              HitsBaseConst hitsBase,
+                                                              TripletsConst triplets,
+                                                              const PixelSeedData& pixelData,
+                                                              LinkTargetRecord const& target,
+                                                              LinkHelixPoint const& first,
+                                                              float dBetaInner,
+                                                              float dBetaOuter,
+                                                              float (&inputs)[dnn::pt3dnn::kInputFeatures]) {
+    static_assert(::lst::Params_Link::kInputs == dnn::pt3dnn::kInputFeatures);
+    float absRdPhi0 = 0.f, absDz0 = 0.f, maxRdPhi = 0.f, maxDz = 0.f, rt0 = 0.f;
+    // running means and centred sums of the least-squares line z = a + b rt over the anchors (stable in float)
+    float meanRt = 0.f, meanZ = 0.f, sumDRt2 = 0.f, sumDRtDZ = 0.f;
+    for (unsigned int mdIdx = 0; mdIdx < Params_T5::kLayers; ++mdIdx) {
+      if (mdIdx >= target.nMD)
+        break;
+      const LinkHelixPoint point =
+          mdIdx == 0 ? first : linkHelixAtHit(acc, hitsBase, pixelData, target.anchorHits[mdIdx]);
+      const float absRdPhi = alpaka::math::abs(acc, point.rtHit * point.dPhi);
+      const float absDz = alpaka::math::abs(acc, point.dz);
+      if (mdIdx == 0) {
+        absRdPhi0 = absRdPhi;
+        absDz0 = absDz;
+        rt0 = point.rtHit;
+      }
+      maxRdPhi = alpaka::math::max(acc, maxRdPhi, absRdPhi);
+      maxDz = alpaka::math::max(acc, maxDz, absDz);
+      const float dRt = point.rtHit - meanRt;
+      meanRt += dRt / static_cast<float>(mdIdx + 1);
+      meanZ += (point.zHit - meanZ) / static_cast<float>(mdIdx + 1);
+      sumDRt2 += dRt * (point.rtHit - meanRt);
+      sumDRtDZ += dRt * (point.zHit - meanZ);
+    }
+    const float slope = sumDRt2 > 0.f ? sumDRtDZ / sumDRt2 : 0.f;
+
+    const int targetCharge = triplets.charge()[target.innerT3];
+    const float dxCenter = pixelData.circleCenterX - target.centerX;
+    const float dyCenter = pixelData.circleCenterY - target.centerY;
+    const float dxTarget = pixelData.x_InLo - target.centerX;
+    const float dyTarget = pixelData.y_InLo - target.centerY;
+
+    const float values[] = {
+        alpaka::math::log10(acc, pixelData.ptIn * kR1GeVf),
+        alpaka::math::log10(acc, pixelData.ptErr * kR1GeVf),
+        alpaka::math::abs(acc, pixelData.eta),
+        pixelData.etaErr,
+        static_cast<float>(pixelData.isQuad),
+        dBetaInner,
+        dBetaOuter,
+        alpaka::math::log(acc, absRdPhi0 + kLinkLogOffsetCm),
+        alpaka::math::log(acc, absDz0 + kLinkLogOffsetCm),
+        alpaka::math::log(acc, maxRdPhi + kLinkLogOffsetCm),
+        alpaka::math::log(acc, maxDz + kLinkLogOffsetCm),
+        -pixelData.charge / pixelData.circleRadius + targetCharge / target.radius,
+        alpaka::math::log10(acc, 1.f + alpaka::math::sqrt(acc, dxCenter * dxCenter + dyCenter * dyCenter)),
+        alpaka::math::sqrt(acc, dxTarget * dxTarget + dyTarget * dyTarget) - target.radius,
+        alpaka::math::log10(acc, target.radius),
+        pixelData.pz / pixelData.ptIn - slope,
+        static_cast<float>(pixelData.charge == targetCharge),
+        static_cast<float>(target.nMD),
+        alpaka::math::log10(acc, rt0)};
+    static_assert(std::size(values) == dnn::pt3dnn::kInputFeatures);
+    for (unsigned int inputIdx = 0; inputIdx < dnn::pt3dnn::kInputFeatures; ++inputIdx)
+      inputs[inputIdx] = values[inputIdx];
+  }
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkPointing computeLinkPointingPPBB(TAcc const& acc,
+                                                                      ModulesConst modules,
+                                                                      MiniDoubletsConst mds,
+                                                                      SegmentsConst segments,
+                                                                      const PixelSeedData& pixelData,
+                                                                      uint16_t segmentInnerModuleIndex,
+                                                                      uint16_t segmentOuterModuleIndex,
+                                                                      unsigned int segmentIndex,
+                                                                      unsigned int segmentMD0Index,
+                                                                      unsigned int segmentMD1Index,
+                                                                      const float ptCut);
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkPointing computeLinkPointingPPEE(TAcc const& acc,
+                                                                      ModulesConst modules,
+                                                                      MiniDoubletsConst mds,
+                                                                      SegmentsConst segments,
+                                                                      const PixelSeedData& pixelData,
+                                                                      uint16_t segmentInnerModuleIndex,
+                                                                      uint16_t segmentOuterModuleIndex,
+                                                                      unsigned int segmentIndex,
+                                                                      unsigned int segmentMD0Index,
+                                                                      unsigned int segmentMD1Index,
+                                                                      const float ptCut);
 
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void addPixelTripletToMemory(ModulesConst modules,
                                                               MiniDoubletsConst mds,
@@ -101,9 +272,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                               float tripletRadius,
                                                               float centerX,
                                                               float centerY,
-                                                              float rPhiChiSquared,
-                                                              float rPhiChiSquaredInwards,
-                                                              float rzChiSquared,
                                                               unsigned int pixelTripletIndex,
                                                               float pt,
                                                               float eta,
@@ -111,6 +279,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                               float eta_pix,
                                                               float phi_pix,
                                                               float pixelRadiusError,
+#ifdef CUT_VALUE_DEBUG
+                                                              const float (&linkInputs)[Params_Link::kInputs],
+                                                              float linkLogit,
+#endif
                                                               float score) {
     pixelTriplets.pixelSegmentIndices()[pixelTripletIndex] = pixelSegmentIndex;
     pixelTriplets.tripletIndices()[pixelTripletIndex] = tripletIndex;
@@ -164,22 +336,24 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     pixelTriplets.hitIndices()[pixelTripletIndex][8] = t3Hits[4];
     pixelTriplets.hitIndices()[pixelTripletIndex][9] = t3Hits[5];
 #ifdef CUT_VALUE_DEBUG
-    pixelTriplets.rPhiChiSquared()[pixelTripletIndex] = rPhiChiSquared;
-    pixelTriplets.rPhiChiSquaredInwards()[pixelTripletIndex] = rPhiChiSquaredInwards;
-    pixelTriplets.rzChiSquared()[pixelTripletIndex] = rzChiSquared;
+    for (int inputIdx = 0; inputIdx < Params_Link::kInputs; ++inputIdx)
+      pixelTriplets.linkInputs()[pixelTripletIndex][inputIdx] = linkInputs[inputIdx];
+    pixelTriplets.linkLogit()[pixelTripletIndex] = linkLogit;
 #endif
   }
 
+  // One pLS-to-segment pointing check (passedWindows = false for module combinations it does not handle). It returns as
+  // soon as a window fails.
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runPixelTrackletDefaultAlgopT3(TAcc const& acc,
-                                                                     ModulesConst modules,
-                                                                     MiniDoubletsConst mds,
-                                                                     SegmentsConst segments,
-                                                                     const PixelSeedData& pixelData,
-                                                                     uint16_t lowerModuleIndex,
-                                                                     uint16_t outerModuleIndex,
-                                                                     unsigned int outerSegmentIndex,
-                                                                     const float ptCut) {
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkPointing computeLinkPointing(TAcc const& acc,
+                                                                  ModulesConst modules,
+                                                                  MiniDoubletsConst mds,
+                                                                  SegmentsConst segments,
+                                                                  const PixelSeedData& pixelData,
+                                                                  uint16_t lowerModuleIndex,
+                                                                  uint16_t outerModuleIndex,
+                                                                  unsigned int outerSegmentIndex,
+                                                                  const float ptCut) {
     short lowerModuleSubdet = modules.subdets()[lowerModuleIndex];
     short outerModuleSubdet = modules.subdets()[outerModuleIndex];
 
@@ -187,165 +361,40 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     unsigned int segmentMD1Index = segments.mdIndices()[outerSegmentIndex][1];
 
     if (lowerModuleSubdet == Barrel and (outerModuleSubdet == Barrel or outerModuleSubdet == Endcap)) {
-      return runTripletDefaultAlgoPPBB(acc,
-                                       modules,
-                                       mds,
-                                       segments,
-                                       pixelData,
-                                       lowerModuleIndex,
-                                       outerModuleIndex,
-                                       outerSegmentIndex,
-                                       segmentMD0Index,
-                                       segmentMD1Index,
-                                       ptCut);
+      return computeLinkPointingPPBB(acc,
+                                     modules,
+                                     mds,
+                                     segments,
+                                     pixelData,
+                                     lowerModuleIndex,
+                                     outerModuleIndex,
+                                     outerSegmentIndex,
+                                     segmentMD0Index,
+                                     segmentMD1Index,
+                                     ptCut);
     } else if (lowerModuleSubdet == Endcap and outerModuleSubdet == Endcap) {
-      return runTripletDefaultAlgoPPEE(acc,
-                                       modules,
-                                       mds,
-                                       segments,
-                                       pixelData,
-                                       lowerModuleIndex,
-                                       outerModuleIndex,
-                                       outerSegmentIndex,
-                                       segmentMD0Index,
-                                       segmentMD1Index,
-                                       ptCut);
+      return computeLinkPointingPPEE(acc,
+                                     modules,
+                                     mds,
+                                     segments,
+                                     pixelData,
+                                     lowerModuleIndex,
+                                     outerModuleIndex,
+                                     outerSegmentIndex,
+                                     segmentMD0Index,
+                                     segmentMD1Index,
+                                     ptCut);
     }
-    return false;
+    return LinkPointing{};
   }
 
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passPT3RZChiSquaredCuts(ModulesConst modules,
-                                                              uint16_t lowerModuleIndex1,
-                                                              uint16_t lowerModuleIndex2,
-                                                              uint16_t lowerModuleIndex3,
-                                                              float rzChiSquared) {
-    const int layer1 =
-        modules.layers()[lowerModuleIndex1] + 6 * (modules.subdets()[lowerModuleIndex1] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex1] == Endcap and modules.moduleType()[lowerModuleIndex1] == TwoS);
-    const int layer2 =
-        modules.layers()[lowerModuleIndex2] + 6 * (modules.subdets()[lowerModuleIndex2] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex2] == Endcap and modules.moduleType()[lowerModuleIndex2] == TwoS);
-    const int layer3 =
-        modules.layers()[lowerModuleIndex3] + 6 * (modules.subdets()[lowerModuleIndex3] == Endcap) +
-        5 * (modules.subdets()[lowerModuleIndex3] == Endcap and modules.moduleType()[lowerModuleIndex3] == TwoS);
-
-    if (layer1 == 8 and layer2 == 9 and layer3 == 10) {
-      return rzChiSquared < 13.6067f;
-    } else if (layer1 == 8 and layer2 == 9 and layer3 == 15) {
-      return rzChiSquared < 5.5953f;
-    } else if (layer1 == 7 and layer2 == 8 and layer3 == 9) {
-      return rzChiSquared < 3.9263f;
-    }
-    /*
-    else if(layer1 == 7 and layer2 == 8 and layer3 == 14)
-    {
-        // PS+PS+2S in endcap layers 1+2+3, which is not really feasible in the current geometry,
-        // without skipping barrel layers 1 and 2 (not allowed by algorithm logic).
-    }
-    */
-    else if (layer1 == 1 and layer2 == 2 and layer3 == 3) {
-      return rzChiSquared < 9.4377f;
-    } else if (layer1 == 1 and layer2 == 2 and layer3 == 7) {
-      return rzChiSquared < 9.9975f;
-    } else if (layer1 == 1 and layer2 == 7 and layer3 == 8) {
-      return rzChiSquared < 8.6369f;
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 7) {
-      return rzChiSquared < 37.945f;
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 12) {
-      return rzChiSquared < 43.0167f;
-    } else if (layer1 == 2 and layer2 == 3 and layer3 == 4) {
-      return rzChiSquared < 8.6923f;
-    } else if (layer1 == 2 and layer2 == 7 and layer3 == 8) {
-      return rzChiSquared < 11.9672f;
-    } else if (layer1 == 2 and layer2 == 7 and layer3 == 13) {
-      return rzChiSquared < 16.2133f;
-    }
-
-    //default - category not found!
-    return true;
-  }
-
-  //TODO: merge this one and the pT5 function later into a single function
-  template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE float computePT3RPhiChiSquared(TAcc const& acc,
-                                                                ModulesConst modules,
-                                                                uint16_t* lowerModuleIndices,
-                                                                float g,
-                                                                float f,
-                                                                float radius,
-                                                                float* xs,
-                                                                float* ys) {
-    float delta1[3]{}, delta2[3]{}, slopes[3]{};
-    bool isFlat[3]{};
-    float chiSquared = 0;
-    float inv1 = kWidthPS / kWidth2S;
-    float inv2 = kPixelPSZpitch / kWidth2S;
-    for (size_t i = 0; i < 3; i++) {
-      ModuleType moduleType = modules.moduleType()[lowerModuleIndices[i]];
-      short moduleSubdet = modules.subdets()[lowerModuleIndices[i]];
-      short moduleSide = modules.sides()[lowerModuleIndices[i]];
-      float drdz = modules.drdzs()[lowerModuleIndices[i]];
-      slopes[i] = modules.dxdys()[lowerModuleIndices[i]];
-      //category 1 - barrel PS flat
-      if (moduleSubdet == Barrel and moduleType == PS and moduleSide == Center) {
-        delta1[i] = inv1;
-        delta2[i] = inv1;
-        slopes[i] = -999;
-        isFlat[i] = true;
-      }
-      //category 2 - barrel 2S
-      else if (moduleSubdet == Barrel and moduleType == TwoS) {
-        delta1[i] = 1;
-        delta2[i] = 1;
-        slopes[i] = -999;
-        isFlat[i] = true;
-      }
-      //category 3 - barrel PS tilted
-      else if (moduleSubdet == Barrel and moduleType == PS and moduleSide != Center) {
-        delta1[i] = inv1;
-        isFlat[i] = false;
-        delta2[i] = (inv2 * drdz / alpaka::math::sqrt(acc, 1 + drdz * drdz));
-      }
-      //category 4 - endcap PS
-      else if (moduleSubdet == Endcap and moduleType == PS) {
-        delta1[i] = inv1;
-        isFlat[i] = false;
-
-        /*
-        despite the type of the module layer of the lower module index, all anchor
-        hits are on the pixel side and all non-anchor hits are on the strip side!
-        */
-        delta2[i] = inv2;
-      }
-      //category 5 - endcap 2S
-      else if (moduleSubdet == Endcap and moduleType == TwoS) {
-        delta1[i] = 1;
-        delta2[i] = 500 * inv1;
-        isFlat[i] = false;
-      }
-#ifdef WARNINGS
-      else {
-        printf("ERROR!!!!! I SHOULDN'T BE HERE!!!! subdet = %d, type = %d, side = %d\n",
-               moduleSubdet,
-               moduleType,
-               moduleSide);
-      }
-#endif
-    }
-    chiSquared = computeChiSquared(acc, 3, xs, ys, delta1, delta2, slopes, isFlat, g, f, radius);
-
-    return chiSquared;
-  }
-
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE float computePT3RPhiChiSquaredInwards(
-      float g, float f, float r, float* xPix, float* yPix) {
-    float residual = (xPix[0] - g) * (xPix[0] - g) + (yPix[0] - f) * (yPix[0] - f) - r * r;
-    float chiSquared = residual * residual;
-    residual = (xPix[1] - g) * (xPix[1] - g) + (yPix[1] - f) * (yPix[1] - f) - r * r;
-    chiSquared += residual * residual;
-
-    chiSquared *= 0.5f;
-    return chiSquared;
+  // The cuts of a pointing check in the link pre-gate: window, pointed window and dBeta within kLinkDBetaScale of its
+  // resolution, unless the pLS-to-segment axis is too short for beta.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passLinkPointing(LinkPointing const& pointing) {
+    if (not pointing.passedWindows)
+      return false;
+    return pointing.earlyAccept or
+           pointing.dBeta * pointing.dBeta <= kLinkDBetaScale * kLinkDBetaScale * pointing.dBetaCut2;
   }
 
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool checkIntervalOverlappT3(float firstMin,
@@ -476,97 +525,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   }
 
+  // Pre-gate of a pLS-to-T3 link (the T3 of a pT3, the inner T3 of a pT5): radius criterion and the two pLS-to-segment
+  // pointing checks, which return their dBeta.
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE float computePT3RZChiSquared(TAcc const& acc,
-                                                              ModulesConst modules,
-                                                              const uint16_t* lowerModuleIndices,
-                                                              const float* rtPix,
-                                                              const float* xPix,
-                                                              const float* yPix,
-                                                              const float* zPix,
-                                                              const float* rts,
-                                                              const float* xs,
-                                                              const float* ys,
-                                                              const float* zs,
-                                                              float pixelSegmentPt,
-                                                              float pixelSegmentPx,
-                                                              float pixelSegmentPy,
-                                                              float pixelSegmentPz,
-                                                              int pixelSegmentCharge) {
-    float residual = 0;
-    float error2 = 0;
-    float RMSE = 0;
-
-    float Px = pixelSegmentPx, Py = pixelSegmentPy, Pz = pixelSegmentPz;
-    int charge = pixelSegmentCharge;
-    float x1 = xPix[1] / 100;
-    float y1 = yPix[1] / 100;
-    float z1 = zPix[1] / 100;
-    float r1 = rtPix[1] / 100;
-
-    float a = -2.f * k2Rinv1GeVf * 100 * charge;  // multiply by 100 to make the correct length units
-
-    for (size_t i = 0; i < Params_T3::kLayers; i++) {
-      float zsi = zs[i] / 100;
-      float rtsi = rts[i] / 100;
-      uint16_t lowerModuleIndex = lowerModuleIndices[i];
-      const int moduleType = modules.moduleType()[lowerModuleIndex];
-      const int moduleSide = modules.sides()[lowerModuleIndex];
-      const int moduleSubdet = modules.subdets()[lowerModuleIndex];
-
-      // calculation is detailed documented here https://indico.cern.ch/event/1185895/contributions/4982756/attachments/2526561/4345805/helix%20pT3%20summarize.pdf
-      float diffr = 0.f;
-      float diffz = 0.f;
-      float p = alpaka::math::sqrt(acc, Px * Px + Py * Py + Pz * Pz);
-
-      float rou = a / p;
-      if (moduleSubdet == Endcap) {
-        float s = (zsi - z1) * p / Pz;
-        float x = x1 + Px / a * alpaka::math::sin(acc, rou * s) - Py / a * (1 - alpaka::math::cos(acc, rou * s));
-        float y = y1 + Py / a * alpaka::math::sin(acc, rou * s) + Px / a * (1 - alpaka::math::cos(acc, rou * s));
-        diffr = alpaka::math::abs(acc, rtsi - alpaka::math::sqrt(acc, x * x + y * y)) * 100;
-      }
-
-      if (moduleSubdet == Barrel) {
-        float paraA = r1 * r1 + 2 * (Px * Px + Py * Py) / (a * a) + 2 * (y1 * Px - x1 * Py) / a - rtsi * rtsi;
-        float paraB = 2 * (x1 * Px + y1 * Py) / a;
-        float paraC = 2 * (y1 * Px - x1 * Py) / a + 2 * (Px * Px + Py * Py) / (a * a);
-        float A = paraB * paraB + paraC * paraC;
-        float B = 2 * paraA * paraB;
-        float C = paraA * paraA - paraC * paraC;
-        float sol1 = (-B + alpaka::math::sqrt(acc, B * B - 4 * A * C)) / (2 * A);
-        float sol2 = (-B - alpaka::math::sqrt(acc, B * B - 4 * A * C)) / (2 * A);
-        float solz1 = alpaka::math::asin(acc, sol1) / rou * Pz / p + z1;
-        float solz2 = alpaka::math::asin(acc, sol2) / rou * Pz / p + z1;
-        float diffz1 = alpaka::math::abs(acc, solz1 - zsi) * 100;
-        float diffz2 = alpaka::math::abs(acc, solz2 - zsi) * 100;
-        diffz = alpaka::math::min(acc, diffz1, diffz2);
-      }
-
-      residual = moduleSubdet == Barrel ? diffz : diffr;
-
-      //PS Modules
-      if (moduleType == 0) {
-        error2 = kPixelPSZpitch * kPixelPSZpitch;
-      } else  //2S modules
-      {
-        error2 = kStrip2SZpitch * kStrip2SZpitch;
-      }
-
-      //special dispensation to tilted PS modules!
-      if (moduleType == 0 and moduleSubdet == Barrel and moduleSide != Center) {
-        float drdz = modules.drdzs()[lowerModuleIndex];
-        error2 /= (1 + drdz * drdz);
-      }
-      RMSE += (residual * residual) / error2;
-    }
-
-    RMSE = alpaka::math::sqrt(acc, 0.2f * RMSE);  // Divided by the degree of freedom 5.
-
-    return RMSE;
-  }
-
-  template <typename WP = dnn::pt3dnn::pT3WP, alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runPixelTripletDefaultAlgo(TAcc const& acc,
                                                                  ModulesConst modules,
                                                                  MiniDoubletsConst mds,
@@ -574,25 +535,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                  const PixelSeedData& pixelData,
                                                                  TripletsConst triplets,
                                                                  unsigned int tripletIndex,
-                                                                 float& pixelRadius,
-                                                                 float& tripletRadius,
-                                                                 float& centerX,
-                                                                 float& centerY,
-                                                                 float& rzChiSquared,
-                                                                 float& rPhiChiSquared,
-                                                                 float& rPhiChiSquaredInwards,
-                                                                 float& pixelRadiusError,
-                                                                 const float ptCut,
-                                                                 bool runDNN = true,
-                                                                 bool runChiSquaredCuts = true) {
+                                                                 float& dBetaInner,
+                                                                 float& dBetaOuter,
+                                                                 const float ptCut) {
     uint16_t lowerModuleIndex = triplets.lowerModuleIndices()[tripletIndex][0];
     uint16_t middleModuleIndex = triplets.lowerModuleIndices()[tripletIndex][1];
     uint16_t upperModuleIndex = triplets.lowerModuleIndices()[tripletIndex][2];
 
     // Cheap radius check first, before expensive tracklet compatibility checks.
-    pixelRadius = pixelData.ptIn * kR1GeVf;
-    pixelRadiusError = pixelData.ptErr * kR1GeVf;
-    tripletRadius = triplets.radius()[tripletIndex];
+    const float pixelRadius = pixelData.ptIn * kR1GeVf;
+    const float pixelRadiusError = pixelData.ptErr * kR1GeVf;
+    const float tripletRadius = triplets.radius()[tripletIndex];
 
     if (not passRadiusCriterion(acc,
                                 modules,
@@ -604,110 +557,44 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 upperModuleIndex))
       return false;
 
-    if (not runPixelTrackletDefaultAlgopT3(acc,
-                                           modules,
-                                           mds,
-                                           segments,
-                                           pixelData,
-                                           lowerModuleIndex,
-                                           middleModuleIndex,
-                                           triplets.segmentIndices()[tripletIndex][0],
-                                           ptCut))
+    const LinkPointing inner = computeLinkPointing(acc,
+                                                   modules,
+                                                   mds,
+                                                   segments,
+                                                   pixelData,
+                                                   lowerModuleIndex,
+                                                   middleModuleIndex,
+                                                   triplets.segmentIndices()[tripletIndex][0],
+                                                   ptCut);
+    dBetaInner = inner.dBeta;
+    if (not passLinkPointing(inner))
       return false;
 
-    if (not runPixelTrackletDefaultAlgopT3(acc,
-                                           modules,
-                                           mds,
-                                           segments,
-                                           pixelData,
-                                           middleModuleIndex,
-                                           upperModuleIndex,
-                                           triplets.segmentIndices()[tripletIndex][1],
-                                           ptCut))
-      return false;
-
-    unsigned int tripletInnerSegmentIndex = triplets.segmentIndices()[tripletIndex][0];
-    unsigned int tripletOuterSegmentIndex = triplets.segmentIndices()[tripletIndex][1];
-
-    unsigned int firstMDIndex = segments.mdIndices()[tripletInnerSegmentIndex][0];
-    unsigned int secondMDIndex = segments.mdIndices()[tripletInnerSegmentIndex][1];
-    unsigned int thirdMDIndex = segments.mdIndices()[tripletOuterSegmentIndex][1];
-
-    float xs[Params_T3::kLayers] = {
-        mds.anchorX()[firstMDIndex], mds.anchorX()[secondMDIndex], mds.anchorX()[thirdMDIndex]};
-    float ys[Params_T3::kLayers] = {
-        mds.anchorY()[firstMDIndex], mds.anchorY()[secondMDIndex], mds.anchorY()[thirdMDIndex]};
-
-    float g = triplets.centerX()[tripletIndex];
-    float f = triplets.centerY()[tripletIndex];
-
-    uint16_t lowerModuleIndices[Params_T3::kLayers] = {lowerModuleIndex, middleModuleIndex, upperModuleIndex};
-
-    if (runDNN || runChiSquaredCuts) {
-      float rts[Params_T3::kLayers] = {
-          mds.anchorRt()[firstMDIndex], mds.anchorRt()[secondMDIndex], mds.anchorRt()[thirdMDIndex]};
-      float zs[Params_T3::kLayers] = {
-          mds.anchorZ()[firstMDIndex], mds.anchorZ()[secondMDIndex], mds.anchorZ()[thirdMDIndex]};
-      float rtPix[Params_pLS::kLayers] = {pixelData.rt_InLo, pixelData.rt_InUp};
-      float xPix[Params_pLS::kLayers] = {pixelData.x_InLo, pixelData.x_InUp};
-      float yPix[Params_pLS::kLayers] = {pixelData.y_InLo, pixelData.y_InUp};
-      float zPix[Params_pLS::kLayers] = {pixelData.z_InLo, pixelData.z_InUp};
-
-      rzChiSquared = computePT3RZChiSquared(acc,
-                                            modules,
-                                            lowerModuleIndices,
-                                            rtPix,
-                                            xPix,
-                                            yPix,
-                                            zPix,
-                                            rts,
-                                            xs,
-                                            ys,
-                                            zs,
-                                            pixelData.ptIn,
-                                            pixelData.px,
-                                            pixelData.py,
-                                            pixelData.pz,
-                                            pixelData.charge);
-      if (runChiSquaredCuts && pixelData.ptIn < 5.0f) {
-        if (!passPT3RZChiSquaredCuts(modules, lowerModuleIndex, middleModuleIndex, upperModuleIndex, rzChiSquared))
-          return false;
-      }
-
-      rPhiChiSquared = computePT3RPhiChiSquared(acc,
-                                                modules,
-                                                lowerModuleIndices,
-                                                pixelData.circleCenterX,
-                                                pixelData.circleCenterY,
-                                                pixelData.circleRadius,
-                                                xs,
-                                                ys);
-
-      rPhiChiSquaredInwards = computePT3RPhiChiSquaredInwards(g, f, tripletRadius, xPix, yPix);
-    }
-
-    centerX = 0;
-    centerY = 0;
-
-    // Module type of last anchor hit for the T3.
-    const int module_type_3 = modules.moduleType()[upperModuleIndex];
-
-    if (runDNN and !lst::pt3dnn::runInference<WP>(acc,
-                                                  rPhiChiSquared,
-                                                  tripletRadius,
-                                                  pixelRadius,
-                                                  pixelRadiusError,
-                                                  rzChiSquared,
-                                                  pixelData.eta,
-                                                  pixelData.ptIn,
-                                                  module_type_3)) {
-      return false;
-    }
-
-    return true;
+    const LinkPointing outer = computeLinkPointing(acc,
+                                                   modules,
+                                                   mds,
+                                                   segments,
+                                                   pixelData,
+                                                   middleModuleIndex,
+                                                   upperModuleIndex,
+                                                   triplets.segmentIndices()[tripletIndex][1],
+                                                   ptCut);
+    dBetaOuter = outer.dBeta;
+    return passLinkPointing(outer);
   }
 
-  struct CreatePixelTripletsFromMap {
+  // The (pLS, T3) pairs that pass the link pre-gate, with their link network inputs (input k of pair i at
+  // k * capacity + i).
+  struct SelectedPT3Pairs {
+    unsigned int* nSelected;
+    unsigned int capacity;
+    unsigned int* indices;  // pLS and T3 of pair i at 2 * i and 2 * i + 1
+    float* inputs;
+  };
+
+  // Records the (pLS, T3) pairs that pass the link pre-gate with their network inputs; AddSelectedPixelTriplets runs
+  // the network on them. createPixelTriplets re-runs this kernel with a larger list if more pairs pass than it holds.
+  struct SelectPixelTripletsFromMap {
     ALPAKA_FN_ACC void operator()(Acc3D const& acc,
                                   ModulesConst modules,
                                   ModulesPixelConst modulesPixel,
@@ -716,12 +603,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   SegmentsConst segments,
                                   PixelSeedsConst pixelSeeds,
                                   PixelSegmentsConst pixelSegments,
-                                  Triplets triplets,
+                                  TripletsConst triplets,
                                   TripletsOccupancyConst tripletsOccupancy,
-                                  PixelTriplets pixelTriplets,
+                                  SelectedPT3Pairs selected,
                                   unsigned int* connectedPixelSize,
                                   unsigned int* connectedPixelIndex,
                                   unsigned int nPixelSegments,
+                                  HitsBaseConst hitsBase,
                                   const float ptCut) const {
       for (unsigned int i_pLS : cms::alpakatools::uniform_elements_z(acc, nPixelSegments)) {
         auto iLSModule_max = connectedPixelIndex[i_pLS] + connectedPixelSize[i_pLS];
@@ -736,7 +624,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         uint16_t pixelModuleIndex = modules.nLowerModules();
         unsigned int pixelSegmentIndex = ranges.segmentModuleIndices()[pixelModuleIndex] + i_pLS;
 
-        PixelSeedData pixelData = loadPixelSeedData(pixelSeeds, pixelSegments, mds, segments, pixelSegmentIndex, i_pLS);
+        PixelSeedData pixelData =
+            loadPixelSeedData(acc, pixelSeeds, pixelSegments, mds, segments, pixelSegmentIndex, i_pLS);
 
         for (unsigned int iLSModule :
              cms::alpakatools::uniform_elements_y(acc, connectedPixelIndex[i_pLS], iLSModule_max)) {
@@ -759,16 +648,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           if (nOuterTriplets == 0)
             continue;
 
-          short layer2_adjustment;
-          if (modules.layers()[tripletLowerModuleIndex] == 1) {
-            layer2_adjustment = 1;
-          }  //get upper segment to be in second layer
-          else if (modules.layers()[tripletLowerModuleIndex] == 2) {
-            layer2_adjustment = 0;
-          }  // get lower segment to be in second layer
-          else {
+          // pT3s start from a T3 in the first or second layer
+          if (modules.layers()[tripletLowerModuleIndex] != 1 and modules.layers()[tripletLowerModuleIndex] != 2)
             continue;
-          }
 
           //fetch the triplet
           for (unsigned int outerTripletArrayIndex : cms::alpakatools::uniform_elements_x(acc, nOuterTriplets)) {
@@ -784,66 +666,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             if (triplets.flags()[outerTripletIndex] & kT3LoosePointing)
               continue;
 
-            float pixelRadius, tripletRadius, rPhiChiSquared, rzChiSquared, rPhiChiSquaredInwards, centerX, centerY,
-                pixelRadiusError;
-            bool success = runPixelTripletDefaultAlgo(acc,
-                                                      modules,
-                                                      mds,
-                                                      segments,
-                                                      pixelData,
-                                                      triplets,
-                                                      outerTripletIndex,
-                                                      pixelRadius,
-                                                      tripletRadius,
-                                                      centerX,
-                                                      centerY,
-                                                      rzChiSquared,
-                                                      rPhiChiSquared,
-                                                      rPhiChiSquaredInwards,
-                                                      pixelRadiusError,
-                                                      ptCut);
+            float dBetaInner, dBetaOuter;
+            if (not runPixelTripletDefaultAlgo(
+                    acc, modules, mds, segments, pixelData, triplets, outerTripletIndex, dBetaInner, dBetaOuter, ptCut))
+              continue;
 
-            if (success) {
-              float phi =
-                  mds.anchorPhi()[segments
-                                      .mdIndices()[triplets.segmentIndices()[outerTripletIndex][0]][layer2_adjustment]];
-              float eta =
-                  mds.anchorEta()[segments
-                                      .mdIndices()[triplets.segmentIndices()[outerTripletIndex][0]][layer2_adjustment]];
-              float score = rPhiChiSquared + rPhiChiSquaredInwards;
-              unsigned int totOccupancyPixelTriplets =
-                  alpaka::atomicAdd(acc, &pixelTriplets.totOccupancyPixelTriplets(), 1u, alpaka::hierarchy::Blocks{});
-              if (totOccupancyPixelTriplets >= n_max_pixel_triplets) {
-#ifdef WARNINGS
-                printf("Pixel Triplet excess alert!\n");
-#endif
-              } else {
-                unsigned int pixelTripletIndex =
-                    alpaka::atomicAdd(acc, &pixelTriplets.nPixelTriplets(), 1u, alpaka::hierarchy::Blocks{});
-                addPixelTripletToMemory(modules,
-                                        mds,
-                                        segments,
-                                        triplets,
-                                        pixelTriplets,
-                                        pixelSegmentIndex,
-                                        outerTripletIndex,
-                                        pixelRadius,
-                                        tripletRadius,
-                                        centerX,
-                                        centerY,
-                                        rPhiChiSquared,
-                                        rPhiChiSquaredInwards,
-                                        rzChiSquared,
-                                        pixelTripletIndex,
-                                        pixelData.ptIn,
-                                        eta,
-                                        phi,
-                                        pixelData.eta,
-                                        pixelData.phi,
-                                        pixelRadiusError,
-                                        score);
-                triplets.partOfPT3()[outerTripletIndex] = true;
-              }
+            const LinkTargetRecord target = loadLinkTargetT3(mds, segments, triplets, outerTripletIndex);
+            float linkInputs[dnn::pt3dnn::kInputFeatures];
+            const LinkHelixPoint first = linkHelixAtHit(acc, hitsBase, pixelData, target.anchorHits[0]);
+            computeLinkTargetInputs(
+                acc, hitsBase, triplets, pixelData, target, first, dBetaInner, dBetaOuter, linkInputs);
+
+            const unsigned int slot = alpaka::atomicAdd(acc, selected.nSelected, 1u, alpaka::hierarchy::Blocks{});
+            if (slot < selected.capacity) {
+              selected.indices[2 * slot] = i_pLS;
+              selected.indices[2 * slot + 1] = outerTripletIndex;
+              for (unsigned int inputIdx = 0; inputIdx < dnn::pt3dnn::kInputFeatures; ++inputIdx)
+                selected.inputs[inputIdx * selected.capacity + slot] = linkInputs[inputIdx];
             }
           }  // for outerTripletArrayIndex
         }  // for iLSModule < iLSModule_max
@@ -851,19 +690,99 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // Runs the link network on the selected (pLS, T3) pairs, one pair per thread, and creates the pT3s that pass the
+  // working point.
+  struct AddSelectedPixelTriplets {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  ModulesConst modules,
+                                  ObjectRangesConst ranges,
+                                  MiniDoubletsConst mds,
+                                  SegmentsConst segments,
+                                  PixelSeedsConst pixelSeeds,
+                                  Triplets triplets,
+                                  PixelTriplets pixelTriplets,
+                                  SelectedPT3Pairs selected,
+                                  const unsigned int nSelected) const {
+      const unsigned int pixelSegmentOffset = ranges.segmentModuleIndices()[modules.nLowerModules()];
+      for (unsigned int pairIdx : cms::alpakatools::uniform_elements(acc, nSelected)) {
+        const unsigned int i_pLS = selected.indices[2 * pairIdx];
+        const unsigned int outerTripletIndex = selected.indices[2 * pairIdx + 1];
+        float linkInputs[dnn::pt3dnn::kInputFeatures];
+        for (unsigned int inputIdx = 0; inputIdx < dnn::pt3dnn::kInputFeatures; ++inputIdx)
+          linkInputs[inputIdx] = selected.inputs[inputIdx * selected.capacity + pairIdx];
+        const float logit = lst::pt3dnn::runInference(acc, linkInputs);
+
+        const float pixelPt = pixelSeeds.ptIn()[i_pLS];
+        const float pixelEta = pixelSeeds.eta()[i_pLS];
+        if (not lst::pt3dnn::passWP<dnn::pt3dnn::pT3WP>(acc, logit, pixelPt, pixelEta))
+          continue;
+
+        const unsigned int pixelSegmentIndex = pixelSegmentOffset + i_pLS;
+        const float pixelRadius = pixelPt * kR1GeVf;
+        const float pixelRadiusError = pixelSeeds.ptErr()[i_pLS] * kR1GeVf;
+        const float tripletRadius = triplets.radius()[outerTripletIndex];
+        // eta and phi at the T3 mini-doublet in the second layer (the outer one of its inner segment if it starts in
+        // layer 1)
+        const short layer2_adjustment =
+            modules.layers()[triplets.lowerModuleIndices()[outerTripletIndex][0]] == 1 ? 1 : 0;
+        float phi =
+            mds.anchorPhi()[segments.mdIndices()[triplets.segmentIndices()[outerTripletIndex][0]][layer2_adjustment]];
+        float eta =
+            mds.anchorEta()[segments.mdIndices()[triplets.segmentIndices()[outerTripletIndex][0]][layer2_adjustment]];
+        // the duplicate removal keeps the lower score, i.e. the more likely link
+        float score = -logit;
+        unsigned int totOccupancyPixelTriplets =
+            alpaka::atomicAdd(acc, &pixelTriplets.totOccupancyPixelTriplets(), 1u, alpaka::hierarchy::Blocks{});
+        if (totOccupancyPixelTriplets >= n_max_pixel_triplets) {
+#ifdef WARNINGS
+          printf("Pixel Triplet excess alert!\n");
+#endif
+        } else {
+          unsigned int pixelTripletIndex =
+              alpaka::atomicAdd(acc, &pixelTriplets.nPixelTriplets(), 1u, alpaka::hierarchy::Blocks{});
+          addPixelTripletToMemory(modules,
+                                  mds,
+                                  segments,
+                                  triplets,
+                                  pixelTriplets,
+                                  pixelSegmentIndex,
+                                  outerTripletIndex,
+                                  pixelRadius,
+                                  tripletRadius,
+                                  0.f,
+                                  0.f,
+                                  pixelTripletIndex,
+                                  pixelPt,
+                                  eta,
+                                  phi,
+                                  pixelEta,
+                                  pixelSeeds.phi()[i_pLS],
+                                  pixelRadiusError,
+#ifdef CUT_VALUE_DEBUG
+                                  linkInputs,
+                                  logit,
+#endif
+                                  score);
+          triplets.partOfPT3()[outerTripletIndex] = true;
+        }
+      }  // for pairIdx
+    }
+  };
+
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runTripletDefaultAlgoPPBB(TAcc const& acc,
-                                                                ModulesConst modules,
-                                                                MiniDoubletsConst mds,
-                                                                SegmentsConst segments,
-                                                                const PixelSeedData& pixelData,
-                                                                uint16_t segmentInnerModuleIndex,
-                                                                uint16_t segmentOuterModuleIndex,
-                                                                unsigned int segmentIndex,
-                                                                unsigned int segmentMD0Index,
-                                                                unsigned int segmentMD1Index,
-                                                                const float ptCut) {
-    float dPhi, betaIn, betaOut, pt_beta, zLo, zHi, zLoPointed, zHiPointed, dPhiCut, betaOutCut;
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkPointing computeLinkPointingPPBB(TAcc const& acc,
+                                                                      ModulesConst modules,
+                                                                      MiniDoubletsConst mds,
+                                                                      SegmentsConst segments,
+                                                                      const PixelSeedData& pixelData,
+                                                                      uint16_t segmentInnerModuleIndex,
+                                                                      uint16_t segmentOuterModuleIndex,
+                                                                      unsigned int segmentIndex,
+                                                                      unsigned int segmentMD0Index,
+                                                                      unsigned int segmentMD1Index,
+                                                                      const float ptCut) {
+    float dPhi, betaIn, betaOut, pt_beta, zLo, zHi, zLoPointed, zHiPointed;
+    LinkPointing pointing;
 
     const float rt_InLo = pixelData.rt_InLo;
     const float rt_InUp = pixelData.rt_InUp;
@@ -886,14 +805,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float rt_InOut = rt_InUp;
 
     float ptIn = pixelData.ptIn;
-    float ptSLo = ptIn;
     float px = pixelData.px;
     float py = pixelData.py;
     float pz = pixelData.pz;
-    float ptErr = pixelData.ptErr;
     float etaErr = pixelData.etaErr;
-    ptSLo = alpaka::math::max(acc, ptCut, ptSLo - 10.0f * alpaka::math::max(acc, ptErr, 0.005f * ptSLo));
-    ptSLo = alpaka::math::min(acc, 10.0f, ptSLo);
     float alpha1GeV_OutLo =
         alpaka::math::asin(acc, alpaka::math::min(acc, rt_OutLo * k2Rinv1GeVf / ptCut, kSinAlphaMax));
     // Outer segment beginning rt divided by inner segment beginning rt;
@@ -922,7 +837,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     zHi = z_InUp + dRtRelZ + (z_InUp + dLum) * rtRelDiff * dzDrtScaleHi + (zpitch_InOut + zpitch_OutLo);
     zLo = z_InUp - dRtRelZ + (z_InUp - dLum) * rtRelDiff * dzDrtScaleLo - (zpitch_InOut + zpitch_OutLo);
     if ((z_OutLo < zLo) || (z_OutLo > zHi))
-      return false;
+      return pointing;
 
     const float cosh2Eta = 1.f + (pz * pz) / (ptIn * ptIn);
 
@@ -952,10 +867,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     zLoPointed = z_InUp + dzMean - dzErr;
     zHiPointed = z_InUp + dzMean + dzErr;
     if ((z_OutLo < zLoPointed) || (z_OutLo > zHiPointed))
-      return false;
-
-    const float pvOffset = 0.1f / rt_OutLo;
-    dPhiCut = alpha1GeV_OutLo + alpaka::math::sqrt(acc, muls2 + pvOffset * pvOffset);
+      return pointing;
+    pointing.passedWindows = true;
 
     //no dphipos cut
     float midPointX = 0.5f * (x_InLo + x_OutLo);
@@ -965,8 +878,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float diffY = y_OutLo - y_InLo;
 
     dPhi = cms::alpakatools::deltaPhi(acc, midPointX, midPointY, diffX, diffY);
-    if (alpaka::math::abs(acc, dPhi) > dPhiCut)
-      return false;
 
     //lots of array accesses below this...
 
@@ -985,8 +896,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float tl_axis_x = x_OutUp - x_InUp;
     float tl_axis_y = y_OutUp - y_InUp;
     float drt_tl_axis = alpaka::math::sqrt(acc, tl_axis_x * tl_axis_x + tl_axis_y * tl_axis_y);
-    if (drt_tl_axis < 0.2f)  // avoid very uncertain math. Sub-optimal: could change a ref point
-      return true;
+    if (drt_tl_axis < 0.2f) {  // avoid very uncertain math. Sub-optimal: could change a ref point
+      pointing.earlyAccept = true;
+      return pointing;
+    }
 
     float tl_axis_highEdge_x = tl_axis_x;
     float tl_axis_highEdge_y = tl_axis_y;
@@ -1056,7 +969,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const float betaOutMMSF = (alpaka::math::abs(acc, betaOutRHmin + betaOutRHmax) > 0)
                                   ? (2.f * betaOut / alpaka::math::abs(acc, betaOutRHmin + betaOutRHmax))
-                                  : 0.;
+                                  : 0.f;
     betaOutRHmin *= betaOutMMSF;
     betaOutRHmax *= betaOutMMSF;
 
@@ -1087,33 +1000,28 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const float dBetaROut2 = dBetaROut * dBetaROut;
 
-    //FIXME: need faster version
-    betaOutCut = alpaka::math::asin(acc, alpaka::math::min(acc, drt_tl_axis * k2Rinv1GeVf / ptCut, kSinAlphaMax)) +
-                 (0.02f / sdOut_d) + alpaka::math::sqrt(acc, dBetaLum2 + dBetaMuls2);
-
-    //Cut #6: The real beta cut
-    if (alpaka::math::abs(acc, betaOut) >= betaOutCut)
-      return false;
     const float dBetaRes = 0.02f / alpaka::math::min(acc, alpaka::math::min(acc, sdOut_d, drt_InSeg), drt_tl_axis);
     const float dBetaCut2 = (dBetaRes * dBetaRes * 2.0f + dBetaMuls2 + dBetaLum2 + dBetaRIn2 + dBetaROut2 +
                              0.25f * (betaOutRHmin - betaOutRHmax) * (betaOutRHmin - betaOutRHmax));
-    float dBeta = betaIn - betaOut;
-    return dBeta * dBeta <= dBetaCut2;
+    pointing.dBeta = betaIn - betaOut;
+    pointing.dBetaCut2 = dBetaCut2;
+    return pointing;
   }
 
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runTripletDefaultAlgoPPEE(TAcc const& acc,
-                                                                ModulesConst modules,
-                                                                MiniDoubletsConst mds,
-                                                                SegmentsConst segments,
-                                                                const PixelSeedData& pixelData,
-                                                                uint16_t segmentInnerModuleIndex,
-                                                                uint16_t segmentOuterModuleIndex,
-                                                                unsigned int segmentIndex,
-                                                                unsigned int segmentMD0Index,
-                                                                unsigned int segmentMD1Index,
-                                                                const float ptCut) {
-    float dPhi, betaIn, betaOut, pt_beta, rtLo, rtHi, dPhiCut, betaOutCut;
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE LinkPointing computeLinkPointingPPEE(TAcc const& acc,
+                                                                      ModulesConst modules,
+                                                                      MiniDoubletsConst mds,
+                                                                      SegmentsConst segments,
+                                                                      const PixelSeedData& pixelData,
+                                                                      uint16_t segmentInnerModuleIndex,
+                                                                      uint16_t segmentOuterModuleIndex,
+                                                                      unsigned int segmentIndex,
+                                                                      unsigned int segmentMD0Index,
+                                                                      unsigned int segmentMD1Index,
+                                                                      const float ptCut) {
+    float dPhi, betaIn, betaOut, pt_beta, rtLo, rtHi;
+    LinkPointing pointing;
 
     bool isPS_OutLo = (modules.moduleType()[segmentInnerModuleIndex] == PS);
 
@@ -1121,7 +1029,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float z_OutLo = mds.anchorZ()[segmentMD0Index];
 
     if (z_InUp * z_OutLo <= 0)
-      return false;
+      return pointing;
 
     const float rt_InLo = pixelData.rt_InLo;
     const float rt_InUp = pixelData.rt_InUp;
@@ -1139,15 +1047,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float y_OutUp = mds.anchorY()[segmentMD1Index];
 
     float ptIn = pixelData.ptIn;
-    float ptSLo = ptIn;
     float px = pixelData.px;
     float py = pixelData.py;
     float pz = pixelData.pz;
-    float ptErr = pixelData.ptErr;
     float etaErr = pixelData.etaErr;
-
-    ptSLo = alpaka::math::max(acc, ptCut, ptSLo - 10.0f * alpaka::math::max(acc, ptErr, 0.005f * ptSLo));
-    ptSLo = alpaka::math::min(acc, 10.0f, ptSLo);
 
     const float zpitch_InLo = 0.05f;
     const float zpitch_OutLo = (isPS_OutLo ? kPixelPSZpitch : kStrip2SZpitch);
@@ -1169,9 +1072,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     rtLo = rt_InUp * (1.f + (z_OutLo - z_InUp - zGeom1) / (z_InUp + dLum) * dzDrtScaleLo) - rtGeom1;
     rtHi = rt_InUp * (1.f + (z_OutLo - z_InUp + zGeom1) / (z_InUp - dLum) * dzDrtScaleHi) + rtGeom1;
 
-    // Cut #2: rt condition
     if ((rt_OutLo < rtLo) || (rt_OutLo > rtHi))
-      return false;
+      return pointing;
 
     const float dzOutIn = z_OutLo - z_InUp;
     const float cosh2Eta = 1.f + (pz * pz) / (ptIn * ptIn);
@@ -1196,14 +1098,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const float rtLo_point = rt_InUp + drtMean - rtWindow;
     const float rtHi_point = rt_InUp + drtMean + rtWindow;
 
-    // Cut #3: rt-z pointed
     if ((rt_OutLo < rtLo_point) || (rt_OutLo > rtHi_point))
-      return false;
-
-    const float alpha1GeV_OutLo =
-        alpaka::math::asin(acc, alpaka::math::min(acc, rt_OutLo * k2Rinv1GeVf / ptCut, kSinAlphaMax));
-    const float pvOffset = 0.1f / rt_OutLo;
-    dPhiCut = alpha1GeV_OutLo + alpaka::math::sqrt(acc, muls2 + pvOffset * pvOffset);
+      return pointing;
+    pointing.passedWindows = true;
 
     float midPointX = 0.5f * (x_InLo + x_OutLo);
     float midPointY = 0.5f * (y_InLo + y_OutLo);
@@ -1212,10 +1109,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float diffY = y_OutLo - y_InLo;
 
     dPhi = cms::alpakatools::deltaPhi(acc, midPointX, midPointY, diffX, diffY);
-
-    // Cut #5: deltaPhiChange
-    if (alpaka::math::abs(acc, dPhi) > dPhiCut)
-      return false;
 
     float alpha_InLo = pixelData.alpha_InLo;
     float alpha_OutLo = __H2F(segments.dPhiChanges()[segmentIndex]);
@@ -1232,8 +1125,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float tl_axis_x = x_OutUp - x_InUp;
     float tl_axis_y = y_OutUp - y_InUp;
     float drt_tl_axis = alpaka::math::sqrt(acc, tl_axis_x * tl_axis_x + tl_axis_y * tl_axis_y);
-    if (drt_tl_axis < 0.2f)  // avoid very uncertain math. Sub-optimal: could change a ref point
-      return true;
+    if (drt_tl_axis < 0.2f) {  // avoid very uncertain math. Sub-optimal: could change a ref point
+      pointing.earlyAccept = true;
+      return pointing;
+    }
 
     float tl_axis_highEdge_x = tl_axis_x;
     float tl_axis_highEdge_y = tl_axis_y;
@@ -1302,7 +1197,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const float betaOutMMSF = (alpaka::math::abs(acc, betaOutRHmin + betaOutRHmax) > 0)
                                   ? (2.f * betaOut / alpaka::math::abs(acc, betaOutRHmin + betaOutRHmax))
-                                  : 0.;
+                                  : 0.f;
     betaOutRHmin *= betaOutMMSF;
     betaOutRHmax *= betaOutMMSF;
 
@@ -1334,21 +1229,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const float dBetaROut2 = dBetaROut * dBetaROut;
 
-    //FIXME: need faster version
-    betaOutCut = alpaka::math::asin(acc, alpaka::math::min(acc, drt_tl_axis * k2Rinv1GeVf / ptCut, kSinAlphaMax)) +
-                 (0.02f / sdOut_d) + alpaka::math::sqrt(acc, dBetaLum2 + dBetaMuls2);
-
-    //Cut #6: The real beta cut
-    if (alpaka::math::abs(acc, betaOut) >= betaOutCut)
-      return false;
-
     float drt_InSeg = rt_InUp - rt_InLo;
 
     const float dBetaRes = 0.02f / alpaka::math::min(acc, alpaka::math::min(acc, sdOut_d, drt_InSeg), drt_tl_axis);
     const float dBetaCut2 = (dBetaRes * dBetaRes * 2.0f + dBetaMuls2 + dBetaLum2 + dBetaRIn2 + dBetaROut2 +
                              0.25f * (betaOutRHmin - betaOutRHmax) * (betaOutRHmin - betaOutRHmax));
-    float dBeta = betaIn - betaOut;
-    return dBeta * dBeta <= dBetaCut2;
+    pointing.dBeta = betaIn - betaOut;
+    pointing.dBetaCut2 = dBetaCut2;
+    return pointing;
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst
