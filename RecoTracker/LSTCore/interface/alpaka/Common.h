@@ -116,12 +116,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         float dcaXY;                        // dcaXY of the circle through the anchors
         float clustSize[Params_T3::kHits];  // strips per cluster, anchor and other hit of each MD
       };
-      HOST_DEVICE_CONSTANT float kWp_prompt[kPtBins][kEtaBins] = {
-          {0.4957f, 0.5052f, 0.5201f, 0.5340f, 0.4275f, 0.4708f, 0.4890f, 0.4932f, 0.5400f, 0.5449f},
-          {0.0302f, 0.0415f, 0.0994f, 0.1791f, 0.1960f, 0.2467f, 0.3227f, 0.3242f, 0.2367f, 0.2187f}};
-      HOST_DEVICE_CONSTANT float kWp_displaced[kPtBins][kEtaBins] = {
-          {0.0334f, 0.0504f, 0.0748f, 0.0994f, 0.1128f, 0.1123f, 0.1118f, 0.1525f, 0.1867f, 0.1847f},
-          {0.0091f, 0.0075f, 0.0350f, 0.0213f, 0.0435f, 0.0676f, 0.1957f, 0.1649f, 0.1080f, 0.1046f}};
+      // smallest prompt + displaced score of a T3
+      HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
+          {5.01e-05f, 5.22e-05f, 7.75e-05f, 1.50e-04f, 2.51e-04f, 2.81e-04f, 1.37e-04f, 1.29e-04f, 1.49e-04f, 7.60e-05f},
+          {1.56e-04f, 1.13e-04f, 5.69e-04f, 4.63e-04f, 7.60e-04f, 1.48e-03f, 6.53e-03f, 4.20e-03f, 1.63e-03f, 9.62e-04f}};
     }  // namespace t3dnn
 
     namespace t5dnn {
