@@ -161,7 +161,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets);
     void createPixelTriplets();
     void createQuintuplets();
-    void pixelLineSegmentCleaning(bool no_pls_dupclean);
+    void pixelLineSegmentCleaning(bool no_pls_dupclean, bool pls_dupclean_pixel_objects);
     void createPixelQuintuplets();
     void createQuadruplets();
 

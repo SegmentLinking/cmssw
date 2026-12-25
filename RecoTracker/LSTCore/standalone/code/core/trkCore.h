@@ -28,7 +28,7 @@ float runTrackCandidate(LSTEvent* event, bool no_pls_dupclean, bool tc_pls_tripl
 float runQuadruplet(LSTEvent* event);
 float runQuintuplet(LSTEvent* event);
 float runPixelQuintuplet(LSTEvent* event);
-float runPixelLineSegment(LSTEvent* event, bool no_pls_dupclean);
+float runPixelLineSegment(LSTEvent* event, bool no_pls_dupclean, bool pls_dupclean_pixel_objects);
 float runpT3(LSTEvent* event);
 
 // --------------------- ======================== ---------------------

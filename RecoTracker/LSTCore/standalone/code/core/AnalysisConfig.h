@@ -132,6 +132,9 @@ public:
   // Boolean to disable pLS duplicate cleaning
   bool no_pls_dupclean;
 
+  // Boolean to skip the duplicate pLS only in the pT5 and pT3 creation when no_pls_dupclean is set
+  bool pls_dupclean_pixel_objects;
+
   // Boolean to enable MD branches
   bool md_branches;
 
