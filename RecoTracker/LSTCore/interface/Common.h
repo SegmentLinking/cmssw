@@ -76,6 +76,10 @@ namespace lst {
     using ArrayUxHits = edm::StdArray<unsigned int, kHits>;
     using ArrayFxEmbed = edm::StdArray<float, kEmbed>;
   };
+  struct Params_MD {
+    static constexpr int kHits = 2;  // anchor hit, other hit
+    using ArrayU8xHits = edm::StdArray<uint8_t, kHits>;
+  };
   struct Params_LS {
     static constexpr int kLayers = 2, kHits = 4;
     using ArrayUxLayers = edm::StdArray<unsigned int, kLayers>;
@@ -84,6 +88,8 @@ namespace lst {
     static constexpr int kLayers = 3, kHits = 6;
     using ArrayU8xLayers = edm::StdArray<uint8_t, kLayers>;
     using ArrayU16xLayers = edm::StdArray<uint16_t, kLayers>;
+    using ArrayFxLayers = edm::StdArray<float, kLayers>;
+    using ArrayU8xHits = edm::StdArray<uint8_t, kHits>;
     using ArrayUxHits = edm::StdArray<unsigned int, kHits>;
   };
   struct Params_pT3 {
