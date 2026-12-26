@@ -519,6 +519,8 @@ void createQuintupletBranches() {
   ana.tx->createBranch<std::vector<float>>("t5x_nT3OutFirst");
   ana.tx->createBranch<std::vector<float>>("t5x_nMDFirstMod");
   ana.tx->createBranch<std::vector<float>>("t5x_dcaXY");
+  ana.tx->createBranch<std::vector<float>>("t5x_circleChi2");
+  ana.tx->createBranch<std::vector<float>>("t5x_rzLineChi2");
 #endif
   ana.tx->createBranch<std::vector<float>>("t5_pt");
   ana.tx->createBranch<std::vector<float>>("t5_eta");        // eta (computed based on last anchor hit's eta)
@@ -1711,6 +1713,8 @@ std::map<unsigned int, unsigned int> setQuintupletBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("t5x_nT3OutFirst", quintuplets.nT3OutFirst()[t5Idx]);
       ana.tx->pushbackToBranch<float>("t5x_nMDFirstMod", quintuplets.nMDFirstMod()[t5Idx]);
       ana.tx->pushbackToBranch<float>("t5x_dcaXY", quintuplets.dcaXY()[t5Idx]);
+      ana.tx->pushbackToBranch<float>("t5x_circleChi2", quintuplets.circleChi2()[t5Idx]);
+      ana.tx->pushbackToBranch<float>("t5x_rzLineChi2", quintuplets.rzLineChi2()[t5Idx]);
 #endif
 
       unsigned int nL = quintuplets.nLayers()[t5Idx];

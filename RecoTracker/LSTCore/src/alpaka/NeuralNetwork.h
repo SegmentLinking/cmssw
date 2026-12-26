@@ -7,6 +7,7 @@
 #include "RecoTracker/LSTCore/interface/alpaka/Common.h"
 #include "RecoTracker/LSTCore/interface/MiniDoubletsSoA.h"
 
+#include "TrackGeometry.h"
 #include "T5NeuralNetworkWeights.h"
 #include "T3NeuralNetworkWeights.h"
 #include "pT3NeuralNetworkWeights.h"
@@ -235,8 +236,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                      const float promptScore2,
                                                      const float dispScore2,
                                                      const dnn::t5dnn::ExtraFeatures& extra,
+                                                     const HelixChi2& chi2,
                                                      float (&output)[dnn::t5dnn::kOutputFeatures]) {
-      constexpr unsigned int kInputFeatures = 35;
+      constexpr unsigned int kInputFeatures = 37;
       constexpr unsigned int kHiddenFeatures = 32;
 
       float eta1 = alpaka::math::abs(acc, mds.anchorEta()[mdIndex1]);  // inner T3 anchor hit 1 eta
@@ -309,7 +311,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           alpaka::math::log10(acc, 1.f + extra.nT3OutMid),
           alpaka::math::log10(acc, 1.f + extra.nT3OutFirst),
           alpaka::math::log10(acc, 1.f + extra.nMDFirstMod),
-          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::kLogDcaMax)};
+          alpaka::math::min(acc, alpaka::math::log10(acc, 1.f + extra.dcaXY), dnn::kLogDcaMax),
+          alpaka::math::log10(acc, 1.f + chi2.circle),
+          alpaka::math::log10(acc, 1.f + chi2.rzLine)};
 
       float x_1[kHiddenFeatures];
       float x_2[kHiddenFeatures];

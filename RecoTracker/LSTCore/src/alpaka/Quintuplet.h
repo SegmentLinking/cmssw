@@ -1732,6 +1732,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                     triplets.promptScore()[outerTripletIndex],
                                                     triplets.displacedScore()[outerTripletIndex],
                                                     t5Feat,
+                                                    helixChi2(acc, modules, mds, t5Md, t5Lm),
                                                     dnnOutput);
     dnnScore = 1.f - dnnOutput[0];
     if (!inference)  // T5-building cut
@@ -2311,6 +2312,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           quintuplets.nT3OutFirst()[quintupletIndex] = t5Feat.nT3OutFirst;
           quintuplets.nMDFirstMod()[quintupletIndex] = t5Feat.nMDFirstMod;
           quintuplets.dcaXY()[quintupletIndex] = t5Feat.dcaXY;
+          const HelixChi2 chi2 = helixChi2(acc, modules, mds, t5Md, t5Lm);
+          quintuplets.circleChi2()[quintupletIndex] = chi2.circle;
+          quintuplets.rzLineChi2()[quintupletIndex] = chi2.rzLine;
         }
 #endif
 
