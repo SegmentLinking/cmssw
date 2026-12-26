@@ -673,8 +673,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   circleCenterX,
                                   circleCenterY);
 
-    bool inference =
-        lst::t3dnn::runInference(acc, mds, firstMDIndex, secondMDIndex, thirdMDIndex, circleRadius, betaIn, t3Scores);
+    bool inference = lst::t3dnn::runInference(
+        acc, mds, firstMDIndex, secondMDIndex, thirdMDIndex, circleRadius, betaIn, t3Feat, t3Scores);
     if (!inference)  // T3-building cut
       return false;
 
