@@ -11,6 +11,8 @@
 #include <string>
 #include <utility>
 
+#include "HeterogeneousCore/AlpakaInterface/interface/config.h"
+
 namespace lstgeometry {
 
   constexpr float kB = 3.8;
@@ -30,14 +32,18 @@ namespace lstgeometry {
 
   // Superbin bins, shared by the pixel maps and the pLSs that look them up. The eta bin is not clamped, so that callers can
   // tell how far out of the range a value is; phi = pi and z >= kZMax go to the last bin.
-  inline int etaBin(float eta) { return static_cast<int>(std::floor((eta + kEtaMax) * (kNEta / (2.f * kEtaMax)))); }
-  inline int phiBin(float phi) {
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE int etaBin(float eta) {
+    return static_cast<int>(std::floor((eta + kEtaMax) * (kNEta / (2.f * kEtaMax))));
+  }
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE int phiBin(float phi) {
     return std::clamp(static_cast<int>((phi + std::numbers::pi_v<float>)*(kNPhi / (2.f * std::numbers::pi_v<float>))),
                       0,
                       static_cast<int>(kNPhi) - 1);
   }
-  inline int zBin(float z) {
-    return std::min(static_cast<int>((std::clamp(z, -kZMax, kZMax) + kZMax) / (2.f * kZMax / kNZ)),
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE int zBin(float z) {
+    // a local copy, as std::clamp takes its bounds by reference and device code cannot refer to kZMax itself
+    constexpr float zMax = kZMax;
+    return std::min(static_cast<int>((std::clamp(z, -zMax, zMax) + zMax) / (2.f * zMax / kNZ)),
                     static_cast<int>(kNZ) - 1);
   }
 

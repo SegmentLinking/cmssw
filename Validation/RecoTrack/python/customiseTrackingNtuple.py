@@ -129,7 +129,13 @@ def customiseTrackingNtupleHLT(process):
     from Configuration.ProcessModifiers.hltPhase2LegacyTracking_cff import hltPhase2LegacyTracking
     from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
     hltPhase2LegacyTracking.toModify(_seedProducers, names = ["hltInitialStepSeeds", "hltHighPtTripletStepSeeds"])
-    trackingLST.toModify(_seedProducers, names = ["hltInitialStepSeeds", "hltInitialStepTrackCandidates"])
+    trackingLST.toModify(_seedProducers, names = ["hltInputLST", "hltInitialStepTrackCandidates"])
+    # where the pixel tracks come from the vector-hit CA, hltInputLST is the host LST input, which makes no seeds: the
+    # pixel seeds are those of hltInitialStepSeeds
+    from Configuration.ProcessModifiers.phase2CAVectorHits_cff import phase2CAVectorHits
+    from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
+    (trackingLST & (phase2CAVectorHits | ngtScouting)).toModify(
+        _seedProducers, names = ["hltInitialStepSeeds", "hltInitialStepTrackCandidates"])
 
     (_seedSelectors, _tmpTask) = _TrackValidation_cff._addSeedToTrackProducers(_seedProducers.names, globals())
     _seedSelectorsTask = cms.Task()
