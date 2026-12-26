@@ -796,20 +796,24 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return static_cast<uint32_t>(key) - 1;
   }
 
-  // Lists the triplets with a score good enough for a track candidate, none of them starting in the endcap. As for the
-  // T4s, those used in a pT5, T5 or pT3 are not taken, also when that one was removed as a duplicate.
+  // Lists the triplets with a pT and a score good enough for a track candidate, none of them starting in the endcap.
+  // As for the T4s, those used in a pT5, T5 or pT3 are not taken, also when that one was removed as a duplicate.
   struct SelectLeftoverT3s {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                   ModulesConst modules,
                                   TripletsConst triplets,
                                   unsigned int nTriplets,
+                                  const float ptCut,
                                   T3RankKey* rankKeys,
                                   unsigned int* nLeftoverT3s) const {
+      const float minRadius = ptCut * kR1GeVf;
       for (unsigned int tripletIndex : cms::alpakatools::uniform_elements(acc, nTriplets)) {
         if (modules.subdets()[triplets.lowerModuleIndices()[tripletIndex][0]] != Barrel)
           continue;
         if (triplets.partOfPT5()[tripletIndex] || triplets.partOfT5()[tripletIndex] ||
             triplets.partOfPT3()[tripletIndex])
+          continue;
+        if (triplets.radius()[tripletIndex] < minRadius)
           continue;
         const float score = triplets.displacedScore()[tripletIndex] / triplets.fakeScore()[tripletIndex];
         if (!(score > dnn::t3dnn::kWpTC))
