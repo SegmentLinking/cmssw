@@ -36,6 +36,8 @@ namespace lst {
                       SOA_COLUMN(float, nT3OutFirst),  // T3s leaving the first MD
                       SOA_COLUMN(float, nMDFirstMod),  // MDs in the first module
                       SOA_COLUMN(float, dcaXY),
+                      SOA_COLUMN(float, circleChi2),  // chi2 of one circle through the five anchors
+                      SOA_COLUMN(float, rzLineChi2),  // chi2 of one r-z line through them
 #endif
                       SOA_COLUMN(FPX, innerRadius));  // inner triplet circle radius (outer: triplets.radius of T3 1)
 

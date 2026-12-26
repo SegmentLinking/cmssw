@@ -141,10 +141,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         float dcaXY;         // dcaXY of the circle through the anchors
         float mdDirMaxPull;  // MD direction pull, largest (not a DNN input: used by the T4 cut)
       };
-      // keeps 0.95 of fully matched T5s per bin
+      // smallest prompt + displaced score of a T5, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.8838f, 0.8933f, 0.9270f, 0.9192f, 0.8223f, 0.8524f, 0.9099f, 0.9383f, 0.9640f, 0.9608f},
-          {0.9761f, 0.9744f, 0.9855f, 0.9765f, 0.9327f, 0.8803f, 0.8803f, 0.8978f, 0.9049f, 0.8822f}};
+          {0.8137f, 0.8166f, 0.8812f, 0.8915f, 0.8358f, 0.8556f, 0.9211f, 0.9472f, 0.9708f, 0.9670f},
+          {0.9149f, 0.9001f, 0.9161f, 0.8317f, 0.7708f, 0.6520f, 0.8150f, 0.9340f, 0.9285f, 0.8863f}};
     }  // namespace t5dnn
 
     namespace pt3dnn {

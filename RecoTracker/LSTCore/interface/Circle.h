@@ -42,6 +42,17 @@ namespace lst {
     return std::make_tuple(radius, regressionCenterX, regressionCenterY);
   }
 
+  // Signed curvature of the circle through three points.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float curvature(
+      TAcc const& acc, float x1, float y1, float x2, float y2, float x3, float y3) {
+    const float dxIn = x2 - x1, dyIn = y2 - y1;
+    const float dxOut = x3 - x2, dyOut = y3 - y2;
+    const float dx = x3 - x1, dy = y3 - y1;
+    return 2.f * (dxIn * dyOut - dyIn * dxOut) /
+           alpaka::math::sqrt(acc, (dxIn * dxIn + dyIn * dyIn) * (dxOut * dxOut + dyOut * dyOut) * (dx * dx + dy * dy));
+  }
+
   // Length of the arc over a chord of a circle; the chord itself when the circle is degenerate.
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE float arcLength(TAcc const& acc, const float chord, const float radius) {

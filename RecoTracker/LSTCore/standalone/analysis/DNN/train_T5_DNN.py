@@ -16,9 +16,10 @@ Recipe:
   * n -> 32 -> 32 -> 3, ReLU, cross-entropy with per-row weights, Adam 3e-3 cosine to 1e-5, 300 epochs, batch 16384;
   * model selection: min over samples of AUC(prompt vs fake) and AUC(displaced vs fake), a sample counting only if its
     val split has >= --sel-min-rows rows per class.
-Inputs (feature groups, --groups; all by default = the shipped 35): base = the 23 geometric inputs (anchor-hit
+Inputs (feature groups, --groups; all by default = the shipped 37): base = the 23 geometric inputs (anchor-hit
 eta/phi/z/r and deltas, log10 radii), t3raw = the 6 parent-T3 DNN scores, mddir = MD-direction log-LR mean/max,
-density = log10(1+x) of T3s leaving the middle / first MD and MDs in the first module, dca = clipped log10(1+dcaXY).
+density = log10(1+x) of T3s leaving the middle / first MD and MDs in the first module, dca = clipped log10(1+dcaXY),
+helix = log10(1+chi2) of the common circle and of the r-z line of the five anchor hits.
 All are rebuilt exactly as NeuralNetwork.h t5dnn::runInference computes them; before training the script checks that
 the current weights header, evaluated on the rebuilt inputs, reproduces the written t5_dnnScore (= 1 - P(fake)).
 Permutation importance per feature and group is saved; use drop-one-group retrains (several seeds) to check that each
@@ -41,7 +42,8 @@ import numpy as np
 T0 = time.time()
 
 KETA_NORM, KPHI_NORM, KZ_MAX, KR_MAX = 2.5, math.pi, 267.2349854, 110.1099396  # dnn::t5dnn constants (Common.h)
-T5X = ["mdDirMeanW", "mdDirMaxW", "nT3OutMid", "nT3OutFirst", "nMDFirstMod", "dcaXY"]  # t5x_* debug branches
+T5X = ["mdDirMeanW", "mdDirMaxW", "nT3OutMid", "nT3OutFirst", "nMDFirstMod", "dcaXY",
+       "circleChi2", "rzLineChi2"]  # t5x_* debug branches
 BASE = ["eta1", "absPhi1", "z1", "r1"] + [f"{q}{b}{a}" for a, b in [(1, 2), (2, 3), (3, 4), (4, 5)]
                                           for q in ("dEta", "dPhi", "dZ", "dR")] + ["logRin", "logRbridge", "logRout"]
 GROUPS = {
@@ -50,6 +52,7 @@ GROUPS = {
     "mddir": ["mdDirMeanW", "mdDirMaxW"],
     "density": ["log1p_nT3OutMid", "log1p_nT3OutFirst", "log1p_nMDFirstMod"],
     "dca": ["log1p_dcaXY"],
+    "helix": ["log1p_circleChi2", "log1p_rzLineChi2"],
 }
 SHIPPED = [n for g in GROUPS.values() for n in g]  # input order of t5dnn::runInference
 
@@ -72,7 +75,10 @@ def load_sample(pattern):
     for ic, fn in enumerate(files):
         done = fn + ".done"
         prov.append(open(done).read().strip() if os.path.exists(done) else "NO .done FILE")
-        a = uproot.open(fn)["tree"].arrays(t5b + t3b)
+        tree = uproot.open(fn)["tree"]
+        # an older reference run lacks the newest inputs
+        t5b = [b for b in t5b if b in tree or not b.startswith("t5x_")]
+        a = tree.arrays(t5b + t3b)
         n = ak.num(a["t5_pt"])
         i0, i1 = a["t5_t3_idx0"], a["t5_t3_idx1"]
         # five anchor hits: inner T3 slots 0,2,4 and outer T3 slots 2,4
@@ -127,6 +133,8 @@ def build_features(H, f):
     for n in ("nT3OutMid", "nT3OutFirst", "nMDFirstMod"):
         X["log1p_" + n] = np.log10(1.0 + f["t5x_" + n])
     X["log1p_dcaXY"] = np.clip(np.log10(1.0 + f["t5x_dcaXY"]), 0.0, 1.4913617)  # log10(1 + 30 cm), dnn::kLogDcaMax
+    for n in ("circleChi2", "rzLineChi2"):
+        X["log1p_" + n] = np.log10(1.0 + f["t5x_" + n])
     return X
 
 
