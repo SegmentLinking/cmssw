@@ -283,17 +283,6 @@ std::vector<unsigned int> getModuleIdxsFromT5(LSTEvent* event, unsigned int T5) 
 }
 
 //____________________________________________________________________________________________
-std::vector<unsigned int> getModuleIdxsFromT3(LSTEvent* event, unsigned int T3) {
-  std::vector<unsigned int> hits = getHitsFromT3(event, T3);
-  std::vector<unsigned int> module_idxs;
-  auto hitsEvt = event->getHits<HitsExtendedSoA>();
-  for (auto& hitIdx : hits) {
-    module_idxs.push_back(hitsEvt.moduleIndices()[hitIdx]);
-  }
-  return module_idxs;
-}
-
-//____________________________________________________________________________________________
 std::vector<HitType> getHitTypesFromT5(LSTEvent* event, unsigned int T5) {
   return {Params_T5::kHits, HitType::Phase2OT};
 }

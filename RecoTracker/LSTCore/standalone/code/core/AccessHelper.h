@@ -34,7 +34,6 @@ std::vector<unsigned int> getLSsFromT3(LSTEvent* event, unsigned int T3);
 std::vector<unsigned int> getMDsFromT3(LSTEvent* event, unsigned int T3);
 std::vector<unsigned int> getHitsFromT3(LSTEvent* event, unsigned int T3);
 std::vector<lst::HitType> getHitTypesFromT3(LSTEvent* event, unsigned int T3);
-std::vector<unsigned int> getModuleIdxsFromT3(LSTEvent* event, unsigned int T3);
 std::tuple<std::vector<unsigned int>, std::vector<lst::HitType>> getHitIdxsAndHitTypesFromT3(LSTEvent* event,
                                                                                              unsigned T3);
 

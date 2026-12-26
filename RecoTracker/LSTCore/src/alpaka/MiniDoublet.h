@@ -177,6 +177,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mds.outerX()[idx] = hitsBase.xs()[outerHitIndex];
     mds.outerY()[idx] = hitsBase.ys()[outerHitIndex];
     mds.outerZ()[idx] = hitsBase.zs()[outerHitIndex];
+    mds.clustSize()[idx][0] = alpaka::math::min(acc, hitsBase.clustsize()[anchorHitIndex], kMaxClustSize);
+    mds.clustSize()[idx][1] = alpaka::math::min(acc, hitsBase.clustsize()[outerHitIndex], kMaxClustSize);
 #ifdef CUT_VALUE_DEBUG
     mds.outerRt()[idx] = hitsExtended.rts()[outerHitIndex];
     mds.outerPhi()[idx] = hitsExtended.phis()[outerHitIndex];
