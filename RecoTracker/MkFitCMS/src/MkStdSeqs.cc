@@ -509,8 +509,9 @@ namespace mkfit {
     }
 
     // pixelPriority = false is the phase-1 pixelseed cleaner; true adds the pixel-priority rules.
-    // ptAdaptive adds the low-pT fraction for pairs consistent with one particle and the unique-hit keep rule, and uses
-    // eta instead of cot(theta) and phi at the point of closest approach to the beam spot in the direction tests.
+    // ptAdaptive adds the low-pT fraction for pairs consistent with one particle and the unique-hit keep rule, uses eta
+    // instead of cot(theta) and phi at the point of closest approach to the beam spot in the direction tests, and
+    // compares the shared hits with the hits of the track that would be removed instead of the shorter track.
     template <bool pixelPriority, bool ptAdaptive>
     void clean_duplicates_sharedhits_pixelseed_impl(TrackVec &tracks,
                                                     const IterationConfig &itconf,
@@ -676,7 +677,9 @@ namespace mkfit {
 
           auto sharedCount = 0;
           auto sharedFirst = 0;
-          const auto minFoundHits = std::min(trk.nFoundHits(), track2.nFoundHits());
+          const bool iWins = pixelOrScoreWins(itrack, jtrack);
+          const Track &loser = iWins ? track2 : trk;
+          const auto nHitsRef = ptAdaptive ? loser.nFoundHits() : std::min(trk.nFoundHits(), track2.nFoundHits());
 
           for (int i = 0; i < trk.nTotalHits(); ++i) {
             if (trk.getHitIdx(i) < 0)
@@ -694,20 +697,13 @@ namespace mkfit {
                 sharedCount += 1;
               if (j == 0 && i == 0 && a == c && b == d)
                 sharedFirst += 1;
-
-              if ((sharedCount - sharedFirst) >= ((minFoundHits - sharedFirst) * frac))
-                continue;
             }
-            if ((sharedCount - sharedFirst) >= ((minFoundHits - sharedFirst) * frac))
-              continue;
           }
 
           //selection here - 11percent fraction of shared hits to label a duplicate
-          if ((sharedCount - sharedFirst) >= ((minFoundHits - sharedFirst) * frac)) {
-            const bool iWins = pixelOrScoreWins(itrack, jtrack);
+          if ((sharedCount - sharedFirst) >= ((nHitsRef - sharedFirst) * frac)) {
             if constexpr (ptAdaptive) {
               // Keep a high-pT would-be duplicate that still has many hits of its own (e.g. a nearby track in a jet).
-              const Track &loser = iWins ? track2 : trk;
               if (itconf.dc_minUniqueHitsToKeep > 0 && loser.pT() >= itconf.dc_minPtUniqueHitsToKeep &&
                   loser.nFoundHits() - sharedCount >= itconf.dc_minUniqueHitsToKeep)
                 continue;

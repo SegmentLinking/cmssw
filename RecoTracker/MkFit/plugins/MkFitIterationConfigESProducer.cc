@@ -63,9 +63,10 @@ void MkFitIterationConfigESProducer::fillDescriptions(edm::ConfigurationDescript
   desc.add<double>("backwardSearchPromptMaxD0", 0.0)
       ->setComment("Candidates with |d0| to the beam spot below this (cm) need new hits on only one pixel layer");
   // parameters of phase2:clean_duplicates_sharedhits_pixelpriority_ptadaptive (ignored by other cleaners)
-  desc.add<double>("duplicateCleaningLowPtFraction", 0.10)
+  desc.add<double>("duplicateCleaningLowPtFraction", 0.05)
       ->setComment(
-          "Shared-hit fraction for pairs whose harder track is below duplicateCleaningLowPtRampStart (< 0: off)");
+          "Shared-hit fraction, relative to the hits of the track that would be removed, for pairs whose harder track "
+          "is below duplicateCleaningLowPtRampStart (< 0: off)");
   desc.add<double>("duplicateCleaningLowPtRampStart", 5.0)
       ->setComment("pT (GeV) of the harder track below which the low-pT fraction applies fully");
   desc.add<double>("duplicateCleaningLowPtRampEnd", 10.0)

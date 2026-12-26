@@ -162,9 +162,10 @@ namespace mkfit {
     // dc_lowPtRampEnd, provided the two tracks are consistent with one particle: relative 1/pT difference at most
     // dc_lowPtMaxRelDiffInvPt, same charge (if dc_lowPtRequireSameCharge), both tracks with |d0| to the beam spot below
     // dc_lowPtMaxD0, and dR(eta, phi) below dc_lowPtMaxDRTimesPt / pT of the harder track (each check off if <= 0).
+    // Both shared-hit fractions refer to the hits of the track that would be removed, not of the shorter track.
     // A track with pT >= dc_minPtUniqueHitsToKeep that would be removed is kept if it has at least
     // dc_minUniqueHitsToKeep (if > 0) found hits not shared with the other track.
-    float dc_fracSharedHitsLowPt = 0.10;
+    float dc_fracSharedHitsLowPt = 0.05;
     float dc_lowPtRampStart = 5.0;
     float dc_lowPtRampEnd = 10.0;
     float dc_lowPtMaxRelDiffInvPt = 0.10;
