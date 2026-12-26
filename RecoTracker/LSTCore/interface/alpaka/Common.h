@@ -124,6 +124,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
           {2.25e-05f, 3.10e-05f, 5.13e-05f, 9.83e-05f, 2.25e-04f, 2.51e-04f, 1.18e-04f, 1.09e-04f, 1.08e-04f, 5.60e-05f},
           {6.45e-05f, 6.38e-05f, 2.75e-04f, 2.58e-04f, 7.10e-04f, 1.90e-03f, 1.07e-02f, 5.95e-03f, 1.88e-03f, 8.83e-04f}};
+      // smallest ratio of the displaced and fake scores of a T3 as track candidate
+      HOST_DEVICE_CONSTANT float kWpTC = 0.55f;
     }  // namespace t3dnn
 
     namespace t5dnn {

@@ -24,7 +24,7 @@ float runSegment(LSTEvent* event);
 float runT4(LSTEvent* event);
 float runT4x(LSTEvent* event);
 float runT3(LSTEvent* event);
-float runTrackCandidate(LSTEvent* event, bool no_pls_dupclean, bool tc_pls_triplets);
+float runTrackCandidate(LSTEvent* event, bool no_pls_dupclean, bool tc_pls_triplets, bool tc_t3s);
 float runQuadruplet(LSTEvent* event);
 float runQuintuplet(LSTEvent* event);
 float runPixelQuintuplet(LSTEvent* event);

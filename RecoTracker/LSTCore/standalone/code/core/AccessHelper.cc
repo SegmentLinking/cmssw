@@ -532,6 +532,9 @@ std::vector<unsigned int> getLSsFromTC(LSTEvent* event, unsigned int iTC) {
     case lst::LSTObjType::T4:
       return getLSsFromT4(event, objidx);
       break;
+    case lst::LSTObjType::T3:
+      return getLSsFromT3(event, objidx);
+      break;
   }
   throw std::logic_error("Unsupported type " + std::to_string(type));
 }
@@ -559,6 +562,9 @@ std::tuple<std::vector<unsigned int>, std::vector<HitType>> getUnderlyingHitIdxs
       break;
     case lst::LSTObjType::T4:
       return getHitIdxsAndHitTypesFromT4(event, objidx);
+      break;
+    case lst::LSTObjType::T3:
+      return getHitIdxsAndHitTypesFromT3(event, objidx);
       break;
   }
   throw std::logic_error("Unsupported type " + std::to_string(type));

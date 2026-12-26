@@ -158,7 +158,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void createSegmentsWithModuleMap();
     void compactSegments(SegmentCandidatesDeviceCollection const& candidatesDC);
     void createTriplets();
-    void createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets);
+    void createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets, bool tc_t3s);
     void createPixelTriplets();
     void createQuintuplets();
     void pixelLineSegmentCleaning(bool no_pls_dupclean);
@@ -199,6 +199,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     int getNumberOfPixelTrackCandidates();
     int getNumberOfT5TrackCandidates();
     int getNumberOfT4TrackCandidates();
+    int getNumberOfT3TrackCandidates();
 
     unsigned int getNumberOfQuadruplets();
     unsigned int getNumberOfQuadrupletsByLayerBarrel(unsigned int layer);

@@ -12,7 +12,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // A triplet's six hit indices are the anchor and outer hits of its three
   // mini-doublets, reachable through its two segments. They used to be cached in
   // a per-triplet column; recovering them here instead costs one extra
-  // indirection at the three places that consume them and saves 24 bytes on
+  // indirection wherever they are consumed and saves 24 bytes on
   // every triplet slot. This is exactly the gather addTripletToMemory performed.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void getTripletMDIndices(SegmentsConst segments,
                                                           TripletsConst triplets,
