@@ -13,6 +13,9 @@ from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
 from Configuration.ProcessModifiers.trackingMkFitHighPtTripletStep_cff import trackingMkFitHighPtTripletStep
 from Configuration.Eras.Modifier_trackingPhase2PU140_cff import trackingPhase2PU140
 
+# T3s are only seeds of mkFit
+(trackingLST & ~trackingMkFitHighPtTripletStep).toModify(lstProducer, tcT3s = False)
+
 (trackingPhase2PU140 & trackingMkFitHighPtTripletStep & seedingLST & trackingLST).toModify(lstProducer,
     ptCut = cms.double(0.6),
     nopLSDupClean = cms.bool(True),

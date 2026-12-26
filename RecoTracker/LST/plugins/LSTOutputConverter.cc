@@ -174,13 +174,17 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
   LogDebug("LSTOutputConverter") << "nTrackCandidates " << nTrackCandidates;
   for (unsigned int i = 0; i < nTrackCandidates; i++) {
     auto iType = lstOutput_view.trackCandidateType()[i];
-    bool const isT5orT4 = (iType == lst::LSTObjType::T5 || iType == lst::LSTObjType::T4);
+    // A T3 is too short for a track of its own: it only seeds the track building.
+    if (iType == lst::LSTObjType::T3 && !(produceSeeds_ && includeNonpLSTSs_))
+      continue;
+    bool const isOTOnly =
+        (iType == lst::LSTObjType::T5 || iType == lst::LSTObjType::T4 || iType == lst::LSTObjType::T3);
     const auto iSeed = lstOutput_view.pixelSeedIndex()[i];
-    if (!isT5orT4 && iSeed >= pixelSeeds.size())
+    if (!isOTOnly && iSeed >= pixelSeeds.size())
       throw cms::Exception("LogicError") << "LST pixel seed index " << iSeed << " out of range: " << pixelSeeds.size()
                                          << " input pixel seeds";
-    // T5 and T4 candidates have no pixel seed
-    const auto pixelSeed = isT5orT4 ? edm::Ref<TrajectorySeedCollection>() : pixelSeeds[iSeed];
+    // T5, T4 and T3 candidates have no pixel seed
+    const auto pixelSeed = isOTOnly ? edm::Ref<TrajectorySeedCollection>() : pixelSeeds[iSeed];
     const bool dropHitsOTpL =
         iType == lst::LSTObjType::pLS && dropOTHitsPurePLS_ &&
         std::prev(pixelSeed->recHits().end())->geographicalId().subdetId() > PixelSubdetector::PixelEndcap &&
@@ -191,7 +195,7 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
     TrajectorySeed seed;
     edm::RefToBase<TrajectorySeed> seedRef;
     edm::OwnVector<TrackingRecHit> recHits;
-    if (!isT5orT4 && !dropHitsOTpL) {
+    if (!isOTOnly && !dropHitsOTpL) {
       seed = *pixelSeed;
       seedRef = edm::RefToBase<TrajectorySeed>(pixelSeed);
 
@@ -238,14 +242,14 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
       });
 
       // For T5/T4: makeSeed is needed whenever seeds or TCs are produced, since the resulting
-      // seed is the only source of initial state for T5/T4 track candidates.
+      // seed is the only source of initial state for their track candidates. T3s are only seeds.
       // For other pT objects: makeSeed is only needed for seed output.
-      if ((isT5orT4 && (produceSeeds_ || produceTrackCandidates_)) ||
-          (!isT5orT4 && produceSeeds_ && includeNonpLSTSs_)) {
+      if ((isOTOnly && (produceSeeds_ || produceTrackCandidates_)) ||
+          (!isOTOnly && produceSeeds_ && includeNonpLSTSs_)) {
         hitsForSeed.clear();
         hitsForSeed.reserve(recHits.size());
         for (auto const& hit : recHits) {
-          if (isT5orT4 && hitsForSeed.size() < 2) {
+          if (isOTOnly && hitsForSeed.size() < 2) {
             // The helix starts from two hits on different modules and not on a PS strip sensor: two hits of one
             // module give no curvature, and a strip hit is not measured along the strip.
             const DetId detId = hit.geographicalId();
@@ -262,10 +266,10 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
         if (seeds.empty()) {
           edm::LogInfo("LSTOutputConverter") << "failed to convert a LST object to a seed" << i << " " << iType << " "
                                              << lstOutput_view.pixelSeedIndex()[i];
-          if (isT5orT4)
+          if (isOTOnly)
             continue;
         }
-        if (isT5orT4) {
+        if (isOTOnly) {
           seed = seeds[0];
           seedRef = edm::RefToBase<TrajectorySeed>(edm::Ref(outputTSRP, outputTS.size()));
         }
@@ -306,7 +310,7 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
         outputpLSTS.emplace_back(seed);
     }
 
-    if (!produceTrackCandidates_)
+    if (!produceTrackCandidates_ || iType == lst::LSTObjType::T3)
       continue;
 
     TrajectoryStateOnSurface tsos =
@@ -321,12 +325,12 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
       PTrajectoryStateOnDet st =
           trajectoryStateTransform::persistentState(tsosPair.first, recHits[0].det()->geographicalId().rawId());
 
-      if (!includeT5s_ && isT5orT4)
+      if (!includeT5s_ && isOTOnly)
         continue;
 
       auto tc = TrackCandidate(recHits, seed, st, seedRef);
       outputTC.emplace_back(tc);
-      if (isT5orT4) {
+      if (isOTOnly) {
         outputT4T5TC.emplace_back(tc);
         outputNopLSTC.emplace_back(tc);
       } else {
