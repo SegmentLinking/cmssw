@@ -1,8 +1,7 @@
-# Retraining the T3, T5 and T4 DNNs
+# Retraining the T3, T5 and T4 DNNs and the embeddings
 
-Order: T3, T5, T4. Install each new DNN before making the samples of the next one: the T5 and T4 DNNs read the scores
-of their two T3s, and T5s take T3s away from T4s. The T5 embedding (`embed_train.ipynb`) also reads the T3 scores. It
-was kept, not retrained, when the T3 DNN changed in 2026-12.
+Order: T3, T5, T4, embeddings. Install each new DNN before making the samples of the next one: the T5 and T4 DNNs read
+the scores of their two T3s, T5s take T3s away from T4s, and the embedding of a T5 also reads the T3 scores.
 
 ## 1. Training samples
 
@@ -19,6 +18,8 @@ In `standalone/LST/Makefile`, `CXXFLAGS_CPU`, replace `-Ofast -fno-reciprocal-ma
 `-O3 -ffp-contract=off -fno-fast-math`, also only for the samples. The ntuple takes the T5 and T4 inputs from a second
 calculation after the selection. With fast math the two round differently, and the input check of `train_T5_DNN.py`
 fails.
+
+For the embeddings (`train_embedding_DNN.py`, options `--t5 --t5dnn --pls`) every cut stays on.
 
 Build with the DNN input branches (`-d`) and run every input file of the samples:
 
@@ -72,26 +73,33 @@ and used with `export CMSSW_SEARCH_PATH=<directory>:$CMSSW_SEARCH_PATH` after `s
 
 ## 2. Training
 
-The command in the docstring of `train_T{3,5,4}_DNN.py` is the one of the shipped model. Each script first checks that
-the DNN of the current weights header, evaluated on the rebuilt inputs, gives the scores in the ntuples.
+The command in the docstring of `train_T{3,5,4}_DNN.py` and `train_embedding_DNN.py` is the one of the shipped model.
+Each script first checks that the DNN of the current weights header, evaluated on the rebuilt inputs, gives the scores
+or the T5 embeddings in the ntuples (the ntuples have no embeddings of the pixel seeds).
+`--start-from-current` continues from these weights, those of the version before (`git log` of the header). Start from
+random weights when the inputs change, and compare several seeds then: they differ by more than most changes of the code.
 `--max-fakes` thins the fakes below 5 GeV of a sample, so that all of it fits into the memory of the GPU.
 
 ## 3. Working point and installation
 
 `wp_T{3,5,4}_DNN.py --export` writes the weights header and the `kWp` table, `install_T{3,5,4}_WP.py` puts them into
 `src/alpaka` and `interface/alpaka/Common.h`, then run clang-format on the weights header. The shipped tables let
-a fixed number of fakes per bin pass in ttbar and QCD together. The numbers are in the records
-`T{3,5,4}_DNN_WP_tables.md`, under `1.0` (T3) and `fakes1.0` (T5, T4), and `--targets` reads them from there. They are
-counts, valid for the held-out events of the samples above.
+a fixed number of fakes per bin pass in ttbar and QCD together. The table of the T4s has a second limit, the number of
+T4s from prompt particles, which are duplicates of pixel tracks. In the complete detector T5s take most of their T3s
+away, with a dead layer in the barrel there are many of them. The scripts read these numbers from the records
+`T{3,5,4}_DNN_WP_tables.md` (under `1.0` for the T3, `fakes1.0` for the T5, `Target` for the T4). They are counts, valid
+for the held-out events of the samples above. A bin with fewer entries than its target gets no cut. Above 5 GeV some
+bins have few entries: the cut rests on about ten fake T5s or less at |eta| > 2 and on less than a hundred prompt T4s
+at |eta| < 1.5, and can move a lot with the next training.
 
 For other samples the target has to be measured again:
 
-- T3, without `--targets`: the reference is the T3 DNN that made the training samples, with the cut in `--common-h`
-  (default: this `Common.h`). Make the samples with the T3 DNN that is to be replaced, in code that already writes the
-  new inputs. The script reads a single table `kWp`, not the two tables `kWp_prompt` and `kWp_displaced` of older code.
-- T5 and T4, `--ref-run pu=... --ref-run qcd=...` instead of `--targets`: the reference is a run of the version to
-  compare with on the same events. Build it with `lst_make_tracklooper -mCd`, remove no cut, and run the pu and qcd
-  chunks with `--t5 --t5dnn --t4 --t4dnn`. One reference run serves both.
+- `--targets samples --common-h <file>`: the reference is the DNN that made the training samples, with the cut in the
+  `Common.h` of that version. Make the samples with the DNN that is to be replaced, in code that already writes the new
+  inputs. The T3 script reads a single table `kWp`, not the two tables `kWp_prompt` and `kWp_displaced` of older code.
+- T5 and T4, `--ref-run pu=... --ref-run qcd=...`: the reference is a run of another version on the same events. Build
+  it with `lst_make_tracklooper -mCd`, remove no cut, and run the pu and qcd chunks with `--t5 --t5dnn --t4 --t4dnn`.
+  One reference run serves both.
 
 `T{3,5,4}_DNN_WP_tables.md` are the records of all tables (`--md`). `parity_T{3,5,4}_DNN.py` compares the C++ scores
 of the installed DNN with the model in python.

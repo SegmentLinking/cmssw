@@ -5,7 +5,7 @@ Training samples: README.md; ttbar, QCD jets and displaced muons, all with pileu
 Recipe, where it differs from the T5 one: the classes keep their natural ratio (--natural-weights --no-tier), because
 the T3 scores also rank single T3s against a background far larger than the signal; true T3s of particles below the
 pT that LST can reconstruct are dropped (--min-true-pt); T3s that no track candidate uses count more
-(--leftover-weight), because the same scores select T3s as track candidates; true displaced T3s above 5 GeV, which are
+(--leftover-weight), so that the scores also work for these T3s; true displaced T3s above 5 GeV, which are
 rare in ttbar and QCD, are joined by those of the displaced muons (--displaced-only) and get more weight where all of
 them in a bin of pT and dcaXY are below a fixed fraction of the fakes (--min-displaced). Above 3 cm of dcaXY the
 fraction is ten times smaller (--min-displaced-far), because a larger one finds few more muons and lets more fakes with
@@ -24,7 +24,7 @@ Shipped model:
   python3 train_T3_DNN.py --lab pu='samples_t3/pu/chunk_*.root' --lab qcd='samples_t3/qcd/chunk_*.root' \
       --lab mu='samples_t3/mu/chunk_*.root' --displaced-only mu --share qcd=0.25 --ref pu --max-fakes 1.5e7 --no-tier \
       --natural-weights --min-true-pt 0.85 --leftover-weight 30 --min-displaced 0.03 --min-displaced-far 0.003 \
-      --select loss --epochs 60 --batch 32768 --tag sel
+      --select loss --start-from-current --lr 3e-4 --epochs 30 --batch 32768 --tag sel
 """
 import glob
 import importlib.util

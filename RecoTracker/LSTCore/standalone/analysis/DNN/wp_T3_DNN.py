@@ -5,9 +5,9 @@ The T3 creation cut (t3dnn::runInference) is one per-bin table on the true-T3 sc
 pass = P(prompt) + P(displaced) > kWp[pt][eta], pt bin = (radius * k2Rinv1GeVf * 2 > 5 GeV), eta bin = 0.25-wide on
 |eta| of the first anchor hit (last bin open).
 A table with fake fraction x keeps, per bin, x times a target number of fakes in ttbar and QCD together, as for the T5
-and the T4, derived on the held-out (val + test) events of the training split. The target is recorded in
-T3_DNN_WP_tables.md (--targets), or it is the number that passes the T3 DNN of the training samples (their scores, the
-cut of --common-h). The shipped table is 1.0.
+and the T4, derived on the held-out (val + test) events of the training split. The target is the one recorded in
+T3_DNN_WP_tables.md, or with --targets samples the number that passes the T3 DNN of the training samples (their scores,
+the cut in --common-h). The shipped table is 1.0.
 --export writes <out>_T3NeuralNetworkWeights.h and <out>_kWp.h; install both with install_T3_WP.py.
   python3 wp_T3_DNN.py --model models/t3dnn_sel.pt --out wp/sel.json --export 1.0
 """
@@ -47,9 +47,10 @@ def pass_current(common_h, scores, ptb, eb):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
-    ap.add_argument("--fakes", type=float, nargs="+", default=[1.0, 0.9, 0.8, 0.7], help="times the current fakes")
-    ap.add_argument("--targets", help="record with the target fakes per bin, instead of the T3 DNN of the samples")
-    ap.add_argument("--common-h", default=os.path.join(HERE, "../../../interface/alpaka/Common.h"))
+    ap.add_argument("--fakes", type=float, nargs="+", default=[1.0, 0.9, 0.8, 0.7], help="times the target fakes")
+    ap.add_argument("--targets", default=os.path.join(HERE, "T3_DNN_WP_tables.md"),
+                    help="record with the target fakes per bin, or samples: count those of the T3 DNN of the samples")
+    ap.add_argument("--common-h", default=wp5.COMMON_H, help="the Common.h with the cut of the T3 DNN of the samples")
     ap.add_argument("--export", type=float, help="write the weights header + the kWp table for this fake fraction")
     ap.add_argument("--out", required=True)
     ap.add_argument("--md", help="also write a markdown record of all tables and kept fractions")
@@ -86,7 +87,8 @@ def main():
         g = np.isin(evt, rng.permutation(ev)[int(0.6 * len(ev)):]) & ok
         held[nm] = [c[g] for c in cols]
     score, ptb, eb, _, fake, _, cur = (np.concatenate(c) for c in zip(*held.values()))
-    target = wp5.recorded_counts(a.targets, "1.0") if a.targets else wp5.count_bins(fake & cur, ptb, eb)
+    measured = a.targets == "samples"
+    target = wp5.count_bins(fake & cur, ptb, eb) if measured else wp5.recorded_counts(a.targets, "1.0")
     for x in a.fakes:
         tabs[x] = dict(zip(("wp", "n"), wp5.table_at_fakes(score, fake, ptb, eb, x * target)))
     for nm, (score, ptb, eb, vxy, fake, sig, cur) in held.items():

@@ -7,15 +7,15 @@ At equal fake retention this beat separate prompt/displaced tables (an OR spends
 tables are derived on the held-out (val + test) events of the training split:
   * retention r keeps the fraction r of FULLY matched (pMatched > 0.95) T5s of the reference sample per bin;
   * fakes<x>: x times a target of fakes per bin, all samples together (ttbar alone has few fakes above 5 GeV and says
-    little about jets). The target is the count of another version, either recorded in T5_DNN_WP_tables.md (--targets)
-    or taken from ntuples of the same events made by it, its T5 cut on (--ref-run). The shipped table is fakes1.0.
+    little about jets). The target is the one recorded in T5_DNN_WP_tables.md, or it is measured: in ntuples of the
+    same events made by another version, its T5 cut on (--ref-run), or as what the T5 DNN of the training samples lets
+    pass (--targets samples: their scores, the cut in --common-h). The shipped table is fakes1.0.
 The choice is made on the deployed efficiency / fake / duplicate rates; the kept fractions printed here orient only.
 
 Printed per sample: kept fraction of fakes / prompt / displaced bands for the current table (t5_dnnScore vs kWp in
 Common.h) and for each new table. --export writes <out>_T5NeuralNetworkWeights.h (standardisation folded into
 layer 1) and <out>_kWp.h; install both with install_T5_WP.py.
-  python3 wp_T5_DNN.py --model models/t5dnn_sel.pt --out wp/sel.json --export fakes1.0 \
-      --targets T5_DNN_WP_tables.md
+  python3 wp_T5_DNN.py --model models/t5dnn_sel.pt --out wp/sel.json --export fakes1.0
 """
 import argparse
 import glob
@@ -30,6 +30,7 @@ K2RINV1GEV2 = 2.99792458e-3 * 3.8  # k2Rinv1GeVf * 2
 ETA_SIZE, NETA = 0.25, 10
 VXY_BANDS = [(1.0, 5.0), (5.0, 25.0), (25.0, 1e9)]
 HERE = os.path.dirname(os.path.abspath(__file__))
+COMMON_H = os.path.join(HERE, "../../../interface/alpaka/Common.h")
 spec = importlib.util.spec_from_file_location("tr", os.path.join(HERE, "train_T5_DNN.py"))
 tr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tr)
@@ -51,13 +52,13 @@ def table(p, sel, ptb, etab, ret):
 
 
 def table_at_fakes(p, fake, ptb, etab, target):
-    """Per-bin threshold that target (per bin) of the fake rows pass."""
+    """Per-bin threshold that target (per bin) of the fake rows pass: 0, no cut, if there are not more of them."""
     wp, n = np.zeros((2, NETA)), np.zeros((2, NETA), int)
     for i in range(2):
         for j in range(NETA):
             v = np.sort(p[fake & (ptb == i) & (etab == j)])[::-1]
-            n[i, j] = min(int(target[i][j]), max(len(v) - 1, 0))
-            wp[i, j] = v[n[i, j]] if len(v) else 0.0
+            n[i, j] = min(int(target[i][j]), len(v))
+            wp[i, j] = v[n[i, j]] if n[i, j] < len(v) else 0.0
     return wp, n
 
 
@@ -88,7 +89,7 @@ def current_table(common_h, ns="t5dnn"):
 
 
 def recorded_counts(md, key):
-    """The counts per bin that write_md recorded for a table."""
+    """The counts per bin that write_md recorded for a table or a target."""
     line = re.search(r"kept per bin: (.*)", open(md).read().split(f"### {key}\n")[1])[1]
     return np.array([[int(n) for n in r.split(",")] for r in line.split(" / ")])
 
@@ -105,6 +106,8 @@ def write_md(res, path, title, cut_text, keys, fmt=".4f", counted="Rows per bin 
         for rule, d in R.items():
             L.append(f"| {rule} | " + " | ".join(f"{d[c][0] / max(d[c][1], 1):.4f}" for c in cls) + " |")
         L.append("")
+    for k, t in res.get("targets", {}).items():
+        L += [f"### {k}", "", "kept per bin: " + " / ".join(",".join(str(int(x)) for x in r) for r in t), ""]
     L += ["## Tables", ""]
     for k in keys:
         t = res["tables"][k]
@@ -126,7 +129,7 @@ def write_header(ck, path, obj):
          for i in (2, 4)]
 
     def carr(v):
-        return ", ".join(f"{x:.8g}f" for x in v)
+        return ", ".join(f"{x:#.8g}f" for x in v)
     nin, nh = len(ck["feature_names"]), ck["arch"][1]
     guard, ns = f"RecoTracker_LSTCore_src_alpaka_{obj}NeuralNetworkWeights_h", f"{obj.lower()}dnn"
     out = [f"#ifndef {guard}", f"#define {guard}", "", "#include <alpaka/alpaka.hpp>", "",
@@ -146,9 +149,10 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--retention", type=float, nargs="+", default=[0.9, 0.93, 0.95, 0.97, 0.98, 0.99])
     ap.add_argument("--ref-run", action="append", default=[], help="NAME=glob, ntuples of the reference version")
-    ap.add_argument("--targets", help="record with the target fakes per bin, instead of --ref-run")
+    ap.add_argument("--targets", default=os.path.join(HERE, "T5_DNN_WP_tables.md"),
+                    help="record with the target fakes per bin, or samples: count those of the T5 DNN of the samples")
     ap.add_argument("--fakes", type=float, nargs="+", default=[1.2, 1.0, 0.8], help="times the reference fakes")
-    ap.add_argument("--common-h", default=os.path.join(HERE, "../../../interface/alpaka/Common.h"))
+    ap.add_argument("--common-h", default=COMMON_H, help="the Common.h with the cut of the T5 DNN of the samples")
     ap.add_argument("--export", help="write the weights header + this kWp table, e.g. 0.95 or fakes1.0")
     ap.add_argument("--out", required=True)
     ap.add_argument("--md", help="also write a markdown record of all tables and kept fractions")
@@ -199,13 +203,13 @@ def main():
             for r in a.retention:
                 tabs[str(r)] = dict(zip(("wp", "n"), table(score, full, ptb, eb, r)))
         kept[nm] = (score, ptb, eb, fake, f["t5_dnnScore"][g] > cur[ptb, eb], classes, R)
-    if a.targets:
-        target = recorded_counts(a.targets, "fakes1.0")
-    if refs or a.targets:
-        assert a.targets or set(refs) == set(labs), "a reference run is needed for every sample"
-        score, ptb, eb, fake = (np.concatenate(c) for c in list(zip(*kept.values()))[:4])
-        for x in a.fakes:
-            tabs[f"fakes{x}"] = dict(zip(("wp", "n"), table_at_fakes(score, fake, ptb, eb, x * target)))
+    assert not refs or set(refs) == set(labs), "a reference run is needed for every sample"
+    score, ptb, eb, fake, cur_pass = (np.concatenate(c) for c in list(zip(*kept.values()))[:5])
+    if not refs:
+        measured = a.targets == "samples"
+        target = count_bins(fake & cur_pass, ptb, eb) if measured else recorded_counts(a.targets, "fakes1.0")
+    for x in a.fakes:
+        tabs[f"fakes{x}"] = dict(zip(("wp", "n"), table_at_fakes(score, fake, ptb, eb, x * target)))
     for nm, (score, ptb, eb, fake, passes_cur, classes, R) in kept.items():
         passes = {"current": passes_cur}
         passes.update({f"new_{r}": score > t["wp"][ptb, eb] for r, t in tabs.items()})

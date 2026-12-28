@@ -27,7 +27,7 @@ input earns its place.
 
 Shipped model:
   python3 train_T5_DNN.py --lab pu='samples_t5/pu/chunk_*.root' --lab qcd='samples_t5/qcd/chunk_*.root' \
-      --share qcd=0.25 --ref pu --max-fakes 1.5e7 --tag sel
+      --share qcd=0.25 --ref pu --max-fakes 1.5e7 --start-from-current --lr 3e-4 --epochs 100 --tag sel
 """
 import argparse
 import glob
@@ -243,6 +243,8 @@ def main(spec=None):
     ap.add_argument("--weights", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                      "../../../src/alpaka/" + spec.WEIGHTS),
                     help="current weights header, for the parity check of the rebuilt inputs")
+    ap.add_argument("--start-from-current", action="store_true",
+                    help="start from the current weights instead of random ones (use a smaller --lr)")
     ap.add_argument("--tag", required=True)
     a = ap.parse_args()
 
@@ -344,6 +346,13 @@ def main(spec=None):
     model = torch.nn.Sequential(torch.nn.Linear(len(names), a.hidden), torch.nn.ReLU(),
                                 torch.nn.Linear(a.hidden, a.hidden), torch.nn.ReLU(),
                                 torch.nn.Linear(a.hidden, 3)).to(dev)
+    if a.start_from_current:
+        assert names == [n for g in spec.GROUPS.values() for n in g], "the current DNN needs all inputs"
+        layers = list(read_header_mlp(a.weights))
+        layers[0], layers[1] = layers[0] * sd[:, None], layers[1] + mu @ layers[0]  # inputs are standardised here
+        with torch.no_grad():
+            for p, v in zip(model.parameters(), layers):
+                p.copy_(T_(v.T.astype(np.float32)))
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs, eta_min=a.lr_min)
     ce = torch.nn.CrossEntropyLoss(reduction="none")

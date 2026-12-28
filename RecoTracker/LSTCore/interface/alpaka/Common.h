@@ -93,11 +93,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     constexpr unsigned int kEtaBins = 10;
     HOST_DEVICE_CONSTANT float kLogDcaMax = 1.4913617f;  // log10(1 + 30 cm)
 
+    namespace t5embdnn {
+      // largest squared distance of two T5s of the same particle, written with the weights
+      HOST_DEVICE_CONSTANT float kMaxDuplicateD2 = 0.096f;
+    }  // namespace t5embdnn
+
     namespace plsembdnn {
       HOST_DEVICE_CONSTANT float kEta_norm = 4.0f;
       HOST_DEVICE_CONSTANT float kEtaErr_norm = 0.00139f;
+      // largest distance of a pixel seed to a T5 of the same particle, written with the weights
       HOST_DEVICE_CONSTANT float kWP[kEtaBins] = {
-          0.9235f, 0.8974f, 0.9061f, 0.9431f, 0.8262f, 0.7998f, 0.7714f, 0.7017f, 0.6749f, 0.6624f};
+          0.8020f, 0.7642f, 0.8345f, 0.7931f, 0.8528f, 0.8738f, 0.6627f, 0.4839f, 0.4275f, 0.3932f};
     }  // namespace plsembdnn
 
     namespace t3dnn {
@@ -120,8 +126,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kMaxInwardChi2 = 1e4f;
       // smallest prompt + displaced score of a T3
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {2.25e-05f, 3.10e-05f, 5.13e-05f, 9.83e-05f, 2.25e-04f, 2.51e-04f, 1.18e-04f, 1.09e-04f, 1.08e-04f, 5.60e-05f},
-          {6.45e-05f, 6.38e-05f, 2.75e-04f, 2.58e-04f, 7.10e-04f, 1.90e-03f, 1.07e-02f, 5.95e-03f, 1.88e-03f, 8.83e-04f}};
+          {2.71e-05f, 3.84e-05f, 6.80e-05f, 1.54e-04f, 3.60e-04f, 4.87e-04f, 4.33e-04f, 4.10e-04f, 3.81e-04f, 2.69e-04f},
+          {5.47e-05f, 6.17e-05f, 2.65e-04f, 3.56e-04f, 8.43e-04f, 2.05e-03f, 1.55e-02f, 1.09e-02f, 2.47e-03f, 4.08e-04f}};
     }  // namespace t3dnn
 
     namespace t5dnn {
@@ -141,8 +147,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       };
       // smallest prompt + displaced score of a T5, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.8137f, 0.8166f, 0.8812f, 0.8915f, 0.8358f, 0.8556f, 0.9211f, 0.9472f, 0.9708f, 0.9670f},
-          {0.9149f, 0.9001f, 0.9161f, 0.8317f, 0.7708f, 0.6520f, 0.8150f, 0.9340f, 0.9285f, 0.8863f}};
+          {0.6602f, 0.6763f, 0.8005f, 0.8220f, 0.7213f, 0.7569f, 0.8616f, 0.9037f, 0.9383f, 0.9442f},
+          {0.6835f, 0.6647f, 0.6756f, 0.5549f, 0.4632f, 0.3046f, 0.6880f, 0.9032f, 0.8630f, 0.4608f}};
     }  // namespace t5dnn
 
     namespace pt3dnn {
@@ -176,8 +182,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
       // smallest displaced score of a T4, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.0436f, 0.0720f, 0.0979f, 0.1262f, 0.0891f, 0.1119f, 0.2786f, 0.2139f, 0.1444f, 0.0690f},
-          {0.0086f, 0.2216f, 0.0827f, 0.0893f, 0.0340f, 0.0185f, 0.0858f, 0.0884f, 0.4896f, 0.0777f}};
+          {0.0441f, 0.0765f, 0.0982f, 0.1396f, 0.0944f, 0.1342f, 0.2709f, 0.1909f, 0.1267f, 0.0746f},
+          {0.0020f, 0.1801f, 0.0761f, 0.0676f, 0.0493f, 0.0443f, 0.1148f, 0.0882f, 0.2694f, 0.0796f}};
     }  // namespace t4dnn
 
   }  // namespace dnn

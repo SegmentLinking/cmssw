@@ -13,9 +13,9 @@ Inputs (--groups, all by default = the shipped 33):
     density = T3s leaving the shared MD 1 and MD 0; MDs in the first module
     dca     = dcaXY of that circle
 The script checks that the current weights header, evaluated on the rebuilt inputs, reproduces the written T4 scores.
-Production model of 2026-12 (the seed matters for the T4: compare several):
+Production model of 2026-12:
   python3 train_T4_DNN.py --lab pu='samples_t4/pu/chunk_*.root' --lab qcd='samples_t4/qcd/chunk_*.root' \
-      --share qcd=0.25 --ref pu --max-fakes 1.5e7 --no-tier --seed 2 --tag sel
+      --share qcd=0.25 --ref pu --max-fakes 1.5e7 --no-tier --start-from-current --lr 3e-4 --epochs 100 --tag sel
 """
 import glob
 import importlib.util
