@@ -305,12 +305,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       const float basePhi = __H2F(quintuplets.phi()[refT5Index]);
       const uint8_t refStartLogicalLayer = quintuplets.logicalLayers()[refT5Index][0];
 
-      // Hoist ref data once: hit indices and embedding read every candidate iteration otherwise.
-      float refEmbed[Params_T5::kEmbed];
-      CMS_UNROLL_LOOP
-      for (unsigned int e = 0; e < Params_T5::kEmbed; ++e)
-        refEmbed[e] = quintuplets.t5Embed()[refT5Index][e];
-
+      // Hoist the hit indices of the reference once: read every candidate iteration otherwise.
       constexpr unsigned int kRefHits = 2 * Params_T5::kBaseLayers;
       unsigned int refHits[kRefHits];
       CMS_UNROLL_LOOP
@@ -344,16 +339,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
         const float candidatePhi = __H2F(quintuplets.phi()[testT5Index]);
         if (alpaka::math::abs(acc, cms::alpakatools::deltaPhi(acc, basePhi, candidatePhi)) > 0.1f)
-          return;
-
-        // Embedding distance against hoisted refEmbed.
-        float embedDistance2 = 0.f;
-        CMS_UNROLL_LOOP
-        for (unsigned int embedIndex = 0; embedIndex < Params_T5::kEmbed; ++embedIndex) {
-          const float diff = refEmbed[embedIndex] - quintuplets.t5Embed()[testT5Index][embedIndex];
-          embedDistance2 += diff * diff;
-        }
-        if (embedDistance2 > 1.0f)
           return;
 
         int unmatchedLayerSlot = -1;
@@ -554,12 +539,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                 d2 += diff * diff;
               }
 
-              // 99th percentile of true-dup d2 distribution measured on 100 PU200 events.
-              constexpr float d2Thresh = 0.25f;
               constexpr int minNHitsForDup_T5 = 5;
               // Duplicate regardless of the embedding at this many shared hits.
               constexpr int nHitsForHardDup_T5 = 10;
-              if ((nMatched >= minNHitsForDup_T5 && d2 < d2Thresh) || nMatched >= nHitsForHardDup_T5) {
+              if ((nMatched >= minNHitsForDup_T5 && d2 < dnn::t5embdnn::kMaxDuplicateD2) ||
+                  nMatched >= nHitsForHardDup_T5) {
                 const float dnnScore2 = quintuplets.dnnScore()[jx];
                 const bool ixLoses = (dnnScore1 < dnnScore2) || (dnnScore1 == dnnScore2 && ix < jx);
                 if (ixLoses)

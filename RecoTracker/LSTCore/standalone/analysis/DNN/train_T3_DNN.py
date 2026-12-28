@@ -25,7 +25,7 @@ Production model of 2026-12:
   python3 train_T3_DNN.py --lab pu='samples_t3/pu/chunk_*.root' --lab qcd='samples_t3/qcd/chunk_*.root' \
       --lab mu='samples_t3/mu/chunk_*.root' --displaced-only mu --share qcd=0.25 --ref pu --max-fakes 1.5e7 --no-tier \
       --natural-weights --min-true-pt 0.85 --leftover-weight 30 --min-displaced 0.03 --min-displaced-far 0.003 \
-      --select loss --epochs 60 --batch 32768 --tag sel
+      --select loss --start-from-current --lr 3e-4 --epochs 30 --batch 32768 --tag sel
 """
 import glob
 import importlib.util
