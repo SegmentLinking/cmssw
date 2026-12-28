@@ -25,11 +25,7 @@ namespace lst {
                       SOA_COLUMN(float, regressionCenterY),
                       SOA_COLUMN(float, dnnScore),
 #ifdef CUT_VALUE_DEBUG
-                      SOA_COLUMN(FPX, bridgeRadius),    // "middle"/bridge triplet radius
-                      SOA_COLUMN(float, rzChiSquared),  // r-z only chi2
-                      SOA_COLUMN(float, chiSquared),
-                      SOA_COLUMN(float, dBeta1),
-                      SOA_COLUMN(float, dBeta2),
+                      SOA_COLUMN(FPX, bridgeRadius),  // "middle"/bridge triplet radius
                       SOA_COLUMN(float, mdDirMeanW),  // T5 DNN extra inputs: MD direction, mean and largest
                       SOA_COLUMN(float, mdDirMaxW),
                       SOA_COLUMN(float, nT3OutMid),    // T3s leaving the middle MD

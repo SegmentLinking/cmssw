@@ -289,14 +289,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   PixelTripletsConst pixelTriplets,
                                   TrackCandidatesBase candsBase,
                                   TrackCandidatesExtended candsExtended,
-                                  SegmentsConst segments,
                                   SegmentsOccupancyConst segmentsOccupancy,
                                   PixelSeedsConst pixelSeeds,
                                   PixelSegments pixelSegments,
-                                  MiniDoubletsConst mds,
-                                  HitsBaseConst hitsBase,
-                                  QuintupletsConst quintuplets,
-                                  QuadrupletsConst quadruplets) const {
+                                  QuintupletsConst quintuplets) const {
       int pixelModuleIndex = modules.nLowerModules();
       unsigned int nPixels = segmentsOccupancy.nSegments()[pixelModuleIndex];
       for (unsigned int pixelArrayIndex : cms::alpakatools::uniform_elements_y(acc, nPixels)) {
@@ -734,7 +730,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   uint16_t nLowerModules,
                                   Quadruplets quadruplets,
                                   QuadrupletsOccupancyConst quadrupletsOccupancy,
-                                  TripletsConst triplets,
                                   TrackCandidatesBase candsBase,
                                   TrackCandidatesExtended candsExtended,
                                   ObjectRangesConst ranges,

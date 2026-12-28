@@ -426,11 +426,7 @@ void createLineSegmentBranches() {
   ana.tx->createBranch<std::vector<float>>("ls_rtLos");
   ana.tx->createBranch<std::vector<float>>("ls_rtHis");
   ana.tx->createBranch<std::vector<float>>("ls_dPhis");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiMins");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiMaxs");
   ana.tx->createBranch<std::vector<float>>("ls_dPhiChanges");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiChangeMins");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiChangeMaxs");
   ana.tx->createBranch<std::vector<float>>("ls_dAlphaInners");
   ana.tx->createBranch<std::vector<float>>("ls_dAlphaOuters");
   ana.tx->createBranch<std::vector<float>>("ls_dAlphaInnerOuters");
@@ -482,9 +478,6 @@ void createQuadrupletBranches() {
   ana.tx->createBranch<std::vector<float>>("t4_eta");
   ana.tx->createBranch<std::vector<float>>("t4_phi");
   ana.tx->createBranch<std::vector<int>>("t4_isDup");
-#ifdef CUT_VALUE_DEBUG
-  ana.tx->createBranch<std::vector<float>>("t4_rzChiSquared");
-#endif
   ana.tx->createBranch<std::vector<float>>("t4_pMatched");
   ana.tx->createBranch<std::vector<float>>("t4_sim_vxy");
   ana.tx->createBranch<std::vector<float>>("t4_sim_vz");
@@ -1234,11 +1227,8 @@ std::map<unsigned int, unsigned int> setLineSegmentBranches(LSTEvent* event,
       float dAlphaOuter = segments.dAlphaOuters()[lsIdx];
       float dAlphaInnerOuter = segments.dAlphaInnerOuters()[lsIdx];
       float dPhi = segments.dPhis()[lsIdx];
-      float dPhiMin = segments.dPhiMins()[lsIdx];
-      float dPhiMax = segments.dPhiMaxs()[lsIdx];
-      float dPhiChange = segments.dPhiChanges()[lsIdx];
-      float dPhiChangeMin = segments.dPhiChangeMins()[lsIdx];
-      float dPhiChangeMax = segments.dPhiChangeMaxs()[lsIdx];
+      // not stored for pixel segments
+      float dPhiChange = isPLS ? event->getInput().pixelSeeds().deltaPhi()[iLS] : segments.dPhiChanges()[lsIdx];
 #endif
 
       // Write out the ntuple
@@ -1255,11 +1245,7 @@ std::map<unsigned int, unsigned int> setLineSegmentBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("ls_rtHis", rtHi);
       ana.tx->pushbackToBranch<float>("ls_rtLos", rtLo);
       ana.tx->pushbackToBranch<float>("ls_dPhis", dPhi);
-      ana.tx->pushbackToBranch<float>("ls_dPhiMins", dPhiMin);
-      ana.tx->pushbackToBranch<float>("ls_dPhiMaxs", dPhiMax);
       ana.tx->pushbackToBranch<float>("ls_dPhiChanges", dPhiChange);
-      ana.tx->pushbackToBranch<float>("ls_dPhiChangeMins", dPhiChangeMin);
-      ana.tx->pushbackToBranch<float>("ls_dPhiChangeMaxs", dPhiChangeMax);
       ana.tx->pushbackToBranch<float>("ls_dAlphaInners", dAlphaInner);
       ana.tx->pushbackToBranch<float>("ls_dAlphaOuters", dAlphaOuter);
       ana.tx->pushbackToBranch<float>("ls_dAlphaInnerOuters", dAlphaInnerOuter);
@@ -1528,7 +1514,6 @@ std::map<unsigned int, unsigned int> setQuadrupletBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("t4_outerRadius", __H2F(quadruplets.outerRadius()[t4Idx]));
       ana.tx->pushbackToBranch<float>("t4_pMatched", percent_matched);
 #ifdef CUT_VALUE_DEBUG
-      ana.tx->pushbackToBranch<float>("t4_rzChiSquared", quadruplets.rzChiSquared()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4_promptScore", quadruplets.promptScore()[t4Idx]);
 #endif
       ana.tx->pushbackToBranch<float>("t4_displacedScore", quadruplets.displacedScore()[t4Idx]);
@@ -3092,83 +3077,6 @@ std::tuple<float, float, float, std::vector<unsigned int>, std::vector<HitType>>
   unsigned int pT5 = trackCandidatesExtended.directObjectIndices()[idx];
   unsigned int pLS = getpLSFrompT5(event, pT5);
   unsigned int T5Index = getT5FrompT5(event, pT5);
-
-  //=================================================================================
-  // Some history and geometry lesson...
-  // For a given T3, we compute two angles. (NOTE: This is a bit weird!)
-  // Historically, T3 were created out of T4, which we used to build a long time ago.
-  // So for the sake of argument let's discuss T4 first.
-  // For a T4, we have 4 mini-doublets.
-  // Therefore we have 4 "anchor hits".
-  // Therefore we have 4 xyz points.
-  //
-  //
-  //       *
-  //       |\
-  //       | \
-  //       |1 \
-  //       |   \
-  //       |  * \
-  //       |
-  //       |
-  //       |
-  //       |
-  //       |
-  //       |  * /
-  //       |   /
-  //       |2 /
-  //       | /
-  //       |/
-  //       *
-  //
-  //
-  // Then from these 4 points, one can approximate a some sort of "best" fitted circle trajectory,
-  // and obtain "tangential" angles from 1st and 4th hits.
-  // See the carton below.
-  // The "*" are the 4 physical hit points
-  // angle 1 and 2 are the "tangential" angle for a "circle" from 4 * points.
-  // Please note, that a straight line from first two * and the latter two * are NOT the
-  // angle 1 and angle 2. (they were called "beta" angles)
-  // But rather, a slightly larger angle.
-  // Because 4 * points would be on a circle, and a tangential line on the circles
-  // would deviate from the points on circles.
-  //
-  // In the early days of LST, there was an iterative algorithm (devised by Slava) to
-  // obtain the angle beta1 and 2 _without_ actually performing a 4 point circle fit.
-  // Hence, the beta1 and beta2 were quickly estimated without too many math operations
-  // and afterwards (beta1-beta2) was computed to obtain what we call a "delta-beta" values.
-  //
-  // For a real track, the deltabeta ~ 0, for fakes, it'd have a flat distribution.
-  //
-  // However, after some time we abandonded the T4s, and moved to T3s.
-  // In T3, however, now we have the following cartoon:
-  //
-  //       *
-  //       |\
-  //       | \
-  //       |1 \
-  //       |   \
-  //       |  * X   (* here are "two" MDs but really just one)
-  //       |   /
-  //       |2 /
-  //       | /
-  //       |/
-  //       *
-  //
-  // With the "four" *'s (really just "three") you can still run the iterative beta calculation,
-  // which is what we still currently do, we still get two beta1 and beta2
-  // But! high school geometry tells us that 3 points = ONLY 1 possible CIRCLE!
-  // There is really nothing to "fit" here.
-  // YET we still compute these in T3, out of legacy method of how we used to treat T4s.
-  //
-  // Hence, in the below code, "betaIn_in" and "betaOut_in" if we performed
-  // a circle fit they would come out by definition identical values.
-  // But due to our approximate iterative beta calculation method, they come out different values.
-  // So if we are "cutting on" abs(deltaBeta) = abs(betaIn_in - betaOut_in) < threshold,
-  // what does that even mean?
-  //
-  // Anyhow, as of now, we compute 2 beta's for T3s, and T5 has two T3s.
-  // And from there we estimate the pt's and we compute pt_T5.
 
   // pixel pt
   const float pt_pLS = pixelSeeds.ptIn()[pLS];

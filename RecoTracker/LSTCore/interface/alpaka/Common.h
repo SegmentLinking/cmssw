@@ -56,9 +56,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // count reject a candidate that creation accepts.
   HOST_DEVICE_CONSTANT float kCountCutSlack = 1.001f;
   HOST_DEVICE_CONSTANT float kDeltaZLum = 15.0;
-  HOST_DEVICE_CONSTANT float kPixelPSZpitch = 0.15;
   HOST_DEVICE_CONSTANT float kStripPSZpitch = 2.4;
-  HOST_DEVICE_CONSTANT float kStrip2SZpitch = 5.0;
   HOST_DEVICE_CONSTANT float kWidth2S = 0.009;
   HOST_DEVICE_CONSTANT float kDisks2SMinRadius = 60.0;
   HOST_DEVICE_CONSTANT float kWidthPS = 0.01;

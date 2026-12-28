@@ -20,8 +20,7 @@ namespace lst {
                       SOA_COLUMN(float, displacedScore),  // DNN confidence score for real (displaced) t3
                       SOA_COLUMN(int8_t, charge),         // +-1
 #ifdef CUT_VALUE_DEBUG
-                      SOA_COLUMN(FPX, betaIn),  // beta/chord angle of the inner segment
-                      SOA_COLUMN(float, betaInCut),
+                      SOA_COLUMN(FPX, betaIn),                       // beta/chord angle of the inner segment
                       SOA_COLUMN(Params_T3::ArrayFxLayers, mdDirW),  // T3 DNN extra inputs: MD direction of each MD
                       SOA_COLUMN(float, rzResidual),                 // z of the middle MD relative to the r-z line
                       SOA_COLUMN(Params_T3::ArrayFxLayers, nMDMod),  // MDs in the module of each MD
@@ -30,10 +29,9 @@ namespace lst {
                       SOA_COLUMN(float, hitSharing),  // MDs that use a hit, product over the six hits
                       SOA_COLUMN(float, inwardChi2),  // chi2 of the best segment that continues the T3 inwards
 #endif
-                      SOA_COLUMN(bool, partOfPT5),  // is it used in a pT5
-                      SOA_COLUMN(bool, partOfT5),   // is it used in a T5
-                      SOA_COLUMN(bool, partOfPT3),  // is it used in a pT3
-                      SOA_COLUMN(uint8_t, flags));  // T3Flag bits
+                      SOA_COLUMN(bool, partOfPT5),   // is it used in a pT5
+                      SOA_COLUMN(bool, partOfT5),    // is it used in a T5
+                      SOA_COLUMN(bool, partOfPT3));  // is it used in a pT3
 
   using TripletsSoA = TripletsSoALayout<>;
   using Triplets = TripletsSoA::View;
@@ -85,8 +83,8 @@ namespace lst {
   using TripletsListRangesSoABlocks = TripletsListRangesSoABlocksLayout<>;
 
   // Creation-time buffers, sized by the loose count and freed after CompactTriplets: the builder's step-1
-  // candidate segment pairs with their flags, and the columns the builder computes.
-  GENERATE_SOA_LAYOUT(TripletsScratchSoALayout, SOA_COLUMN(ArrayUx2, segmentIndices), SOA_COLUMN(uint8_t, flags));
+  // candidate segment pairs (isEmpty: a slot without one), and the columns the builder computes.
+  GENERATE_SOA_LAYOUT(TripletsScratchSoALayout, SOA_COLUMN(ArrayUx2, segmentIndices), SOA_COLUMN(uint8_t, isEmpty));
 
   using TripletsScratch = TripletsScratchSoALayout<>::View;
 
@@ -98,10 +96,8 @@ namespace lst {
                       SOA_COLUMN(float, fakeScore),
                       SOA_COLUMN(float, promptScore),
                       SOA_COLUMN(float, displacedScore),
-                      SOA_COLUMN(int8_t, charge),
 #ifdef CUT_VALUE_DEBUG
                       SOA_COLUMN(FPX, betaIn),
-                      SOA_COLUMN(float, betaInCut),
                       SOA_COLUMN(Params_T3::ArrayFxLayers, mdDirW),  // T3 DNN extra inputs: MD direction of each MD
                       SOA_COLUMN(float, rzResidual),                 // z of the middle MD relative to the r-z line
                       SOA_COLUMN(Params_T3::ArrayFxLayers, nMDMod),  // MDs in the module of each MD
@@ -110,7 +106,7 @@ namespace lst {
                       SOA_COLUMN(float, hitSharing),  // MDs that use a hit, product over the six hits
                       SOA_COLUMN(float, inwardChi2),  // chi2 of the best segment that continues the T3 inwards
 #endif
-                      SOA_COLUMN(uint8_t, flags));
+                      SOA_COLUMN(int8_t, charge));
 
   using TripletsBuildSoA = TripletsBuildSoALayout<>;
   using TripletsBuild = TripletsBuildSoA::View;
