@@ -2051,18 +2051,6 @@ void LSTEvent::createQuadruplets() {
                       nTripletSlots,
                       ptCut_);
 
-  // Several y blocks per module: the T4s of a dense jet module are not left to one block.
-  constexpr unsigned int kT4DupBlocksPerModule = 16;
-  auto const removeDupQuadrupletsAfterBuild_workDiv = cms::alpakatools::make_workdiv<Acc3D>(
-      {std::max<unsigned int>(nEligibleT4Modules, 1u), kT4DupBlocksPerModule, 1u}, {1, 16, 16});
-
-  alpaka::exec<Acc3D>(queue_,
-                      removeDupQuadrupletsAfterBuild_workDiv,
-                      RemoveDupQuadrupletsAfterBuild{},
-                      quadrupletsDC_->view().quadruplets(),
-                      quadrupletsDC_->const_view().quadrupletsOccupancy(),
-                      rangesDC_->const_view());
-
   compactQuadruplets(queue_, nEligibleT4Modules);
 
   if (objectsStatistics_) {
