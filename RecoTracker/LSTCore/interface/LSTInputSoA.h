@@ -21,7 +21,6 @@ namespace lst {
                       SOA_COLUMN(unsigned int, firstHit),
                       SOA_COLUMN(uint8_t, nHits),
                       SOA_COLUMN(uint8_t, hitDetBits),  // IT 0, OT 1 up to min(nHits, 8)
-                      SOA_COLUMN(float, deltaPhi),
                       SOA_COLUMN(unsigned int, seedIdx),
                       SOA_COLUMN(int, charge),
                       SOA_COLUMN(int, superbin),

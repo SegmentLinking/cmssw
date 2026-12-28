@@ -55,7 +55,6 @@ namespace lst {
     std::vector<unsigned int> firstHit_vec;
     std::vector<uint8_t> nHits_vec;
     std::vector<uint8_t> hitDetBits_vec;
-    std::vector<float> deltaPhi_vec;
     std::vector<float> ptIn_vec;
     std::vector<float> ptErr_vec;
     std::vector<float> px_vec;
@@ -87,7 +86,6 @@ namespace lst {
     phi_vec.reserve(n_see);
     charge_vec.reserve(n_see);
     seedIdx_vec.reserve(n_see);
-    deltaPhi_vec.reserve(n_see);
     trkX.reserve(4 * n_see);
     trkY.reserve(4 * n_see);
     trkZ.reserve(4 * n_see);
@@ -190,7 +188,6 @@ namespace lst {
         phi_vec.push_back(phi);
         charge_vec.push_back(charge);
         seedIdx_vec.push_back(iSeed);
-        deltaPhi_vec.push_back(pixelSegmentDeltaPhiChange);
 
         hitIdxs.push_back(see_hitIdx[iSeed][0]);
         hitIdxs.push_back(see_hitIdx[iSeed][1]);
@@ -244,7 +241,6 @@ namespace lst {
     std::copy_n(firstHit_vec.data(), nPixelSeeds, pixelSeeds.firstHit().data());
     std::copy_n(nHits_vec.data(), nPixelSeeds, pixelSeeds.nHits().data());
     std::copy_n(hitDetBits_vec.data(), nPixelSeeds, pixelSeeds.hitDetBits().data());
-    std::copy_n(deltaPhi_vec.data(), nPixelSeeds, pixelSeeds.deltaPhi().data());
     std::copy_n(ptIn_vec.data(), nPixelSeeds, pixelSeeds.ptIn().data());
     std::copy_n(ptErr_vec.data(), nPixelSeeds, pixelSeeds.ptErr().data());
     std::copy_n(px_vec.data(), nPixelSeeds, pixelSeeds.px().data());

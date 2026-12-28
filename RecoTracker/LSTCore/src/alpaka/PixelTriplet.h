@@ -24,7 +24,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float circleCenterX, circleCenterY, circleRadius;
     float x_InLo, y_InLo, z_InLo, rt_InLo;  // pixel inner MD (pLSMD0)
     float x_InUp, y_InUp, z_InUp, rt_InUp;  // pixel outer MD (pLSMD1)
-    float alpha_InLo;                       // pixel segment dPhiChange
     int charge;
     uint8_t nHits;
     uint8_t hitDetBits;
@@ -61,7 +60,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     pixelData.y_InUp = mds.anchorY()[pixelMD1];
     pixelData.z_InUp = mds.anchorZ()[pixelMD1];
     pixelData.rt_InUp = mds.anchorRt()[pixelMD1];
-    pixelData.alpha_InLo = __H2F(segments.dPhiChanges()[pixelSegmentIndex]);
     return pixelData;
   }
 
@@ -780,10 +778,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             if (triplets.partOfPT5()[outerTripletIndex])
               continue;  //don't create pT3s for T3s accounted in pT5s
 
-            // Triplets admitted only by the widened pointing bound are used only in quintuplets.
-            if (triplets.flags()[outerTripletIndex] & kT3LoosePointing)
-              continue;
-
             float pixelRadius, tripletRadius, rPhiChiSquared, rzChiSquared, rPhiChiSquaredInwards, centerX, centerY,
                 pixelRadiusError;
             bool success = runPixelTripletDefaultAlgo(acc,
@@ -851,6 +845,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // betaOut is taken at the chord of the outer segment, add the bending of the track along it.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void addOuterSegmentBending(
+      TAcc const& acc, float betaIn, float& betaOut, float pt, float sdOut_dr, bool useBetaInSign) {
+    betaOut += alpaka::math::copysign(
+        acc,
+        alpaka::math::asin(acc, alpaka::math::min(acc, sdOut_dr * k2Rinv1GeVf / pt, kSinAlphaMax)),
+        useBetaInSign ? betaIn : betaOut);
+  }
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runTripletDefaultAlgoPPBB(TAcc const& acc,
                                                                 ModulesConst modules,
@@ -863,7 +867,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                 unsigned int segmentMD0Index,
                                                                 unsigned int segmentMD1Index,
                                                                 const float ptCut) {
-    float dPhi, betaIn, betaOut, pt_beta, zLo, zHi, zLoPointed, zHiPointed, dPhiCut, betaOutCut;
+    float dPhi, betaIn, betaOut, zLo, zHi, zLoPointed, zHiPointed, dPhiCut, betaOutCut;
 
     const float rt_InLo = pixelData.rt_InLo;
     const float rt_InUp = pixelData.rt_InUp;
@@ -970,7 +974,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     //lots of array accesses below this...
 
-    float alpha_InLo = pixelData.alpha_InLo;
     float alpha_OutLo = __H2F(segments.dPhiChanges()[segmentIndex]);
 
     bool isEC_lastLayer =
@@ -1031,21 +1034,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
 
     //beta computation
-    //innerOuterAnchor - innerInnerAnchor
-    const float rt_InSeg =
-        alpaka::math::sqrt(acc, (x_InUp - x_InLo) * (x_InUp - x_InLo) + (y_InUp - y_InLo) * (y_InUp - y_InLo));
-
     //no betaIn cut for the pixels
-    pt_beta = ptIn;
-
-    int lIn = 0;
-    int lOut = isEC_lastLayer ? 11 : 5;
     float sdOut_dr =
         alpaka::math::sqrt(acc, (x_OutUp - x_OutLo) * (x_OutUp - x_OutLo) + (y_OutUp - y_OutLo) * (y_OutUp - y_OutLo));
     float sdOut_d = rt_OutUp - rt_OutLo;
     bool useBetaInSign = drt_tl_axis < sdOut_dr && drt_tli < sdOut_dr;  // pLS ends inside the LS
 
-    runDeltaBetaIterations(acc, betaIn, betaOut, pt_beta, rt_InSeg, sdOut_dr, drt_tl_axis, lIn, useBetaInSign);
+    addOuterSegmentBending(acc, betaIn, betaOut, ptIn, sdOut_dr, useBetaInSign);
     // wrap around pi (do for all)
     if (alpaka::math::abs(acc, betaIn) > kPi / 2.f || alpaka::math::abs(acc, betaOut) > kPi / 2.f) {
       betaIn = cms::alpakatools::reducePhiRange(acc, kPi - betaIn);
@@ -1060,20 +1055,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     betaOutRHmin *= betaOutMMSF;
     betaOutRHmax *= betaOutMMSF;
 
-    float pt_beta_trunc =
-        alpaka::math::min(acc, alpaka::math::abs(acc, pt_beta), kPt_betaMax);  // truncated to kPt_betaMax
+    const float pt_beta_trunc = alpaka::math::min(acc, ptIn, kPt_betaMax);
     const float dBetaMuls2 = thetaMuls2 * 16.f / (pt_beta_trunc * pt_beta_trunc);
-    const float alphaInAbsReg =
-        alpaka::math::max(acc,
-                          alpaka::math::abs(acc, alpha_InLo),
-                          alpaka::math::asin(acc, alpaka::math::min(acc, rt_InUp * k2Rinv1GeVf / 3.0f, kSinAlphaMax)));
     const float alphaOutAbsReg =
         alpaka::math::max(acc,
                           alpaka::math::abs(acc, alpha_OutLo),
                           alpaka::math::asin(acc, alpaka::math::min(acc, rt_OutLo * k2Rinv1GeVf / 3.0f, kSinAlphaMax)));
-    const float dBetaInLum = lIn < 11 ? 0.0f : alpaka::math::abs(acc, alphaInAbsReg * kDeltaZLum / z_InUp);
-    const float dBetaOutLum = lOut < 11 ? 0.0f : alpaka::math::abs(acc, alphaOutAbsReg * kDeltaZLum / z_OutLo);
-    const float dBetaLum2 = (dBetaInLum + dBetaOutLum) * (dBetaInLum + dBetaOutLum);
+    const float dBetaLum = isEC_lastLayer ? alpaka::math::abs(acc, alphaOutAbsReg * kDeltaZLum / z_OutLo) : 0.0f;
+    const float dBetaLum2 = dBetaLum * dBetaLum;
 
     const float sinDPhi = alpaka::math::sin(acc, dPhi);
     const float dBetaRIn2 = 0;  // TODO-RH
@@ -1113,7 +1102,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                 unsigned int segmentMD0Index,
                                                                 unsigned int segmentMD1Index,
                                                                 const float ptCut) {
-    float dPhi, betaIn, betaOut, pt_beta, rtLo, rtHi, dPhiCut, betaOutCut;
+    float dPhi, betaIn, betaOut, rtLo, rtHi, dPhiCut, betaOutCut;
 
     bool isPS_OutLo = (modules.moduleType()[segmentInnerModuleIndex] == PS);
 
@@ -1217,7 +1206,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     if (alpaka::math::abs(acc, dPhi) > dPhiCut)
       return false;
 
-    float alpha_InLo = pixelData.alpha_InLo;
     float alpha_OutLo = __H2F(segments.dPhiChanges()[segmentIndex]);
 
     bool isEC_lastLayer =
@@ -1279,19 +1267,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     //beta computation
     //no betaIn cut for the pixels
-    const float rt_InSeg =
-        alpaka::math::sqrt(acc, (x_InUp - x_InLo) * (x_InUp - x_InLo) + (y_InUp - y_InLo) * (y_InUp - y_InLo));
-
-    pt_beta = ptIn;
-
-    int lIn = 0;
-    int lOut = isEC_lastLayer ? 11 : 5;
     float sdOut_dr =
         alpaka::math::sqrt(acc, (x_OutUp - x_OutLo) * (x_OutUp - x_OutLo) + (y_OutUp - y_OutLo) * (y_OutUp - y_OutLo));
     float sdOut_d = rt_OutUp - rt_OutLo;
     bool useBetaInSign = drt_tl_axis < sdOut_dr && drt_tli < sdOut_dr;  // pLS ends inside the LS
 
-    runDeltaBetaIterations(acc, betaIn, betaOut, pt_beta, rt_InSeg, sdOut_dr, drt_tl_axis, lIn, useBetaInSign);
+    addOuterSegmentBending(acc, betaIn, betaOut, ptIn, sdOut_dr, useBetaInSign);
     // wrap around pi (do for all)
     if (alpaka::math::abs(acc, betaIn) > kPi / 2.f || alpaka::math::abs(acc, betaOut) > kPi / 2.f) {
       betaIn = cms::alpakatools::reducePhiRange(acc, kPi - betaIn);
@@ -1306,21 +1287,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     betaOutRHmin *= betaOutMMSF;
     betaOutRHmax *= betaOutMMSF;
 
-    float pt_beta_trunc = alpaka::math::min(
-        acc, alpaka::math::abs(acc, pt_beta), kPt_betaMax);  //need to confirm the range-out value of 7 GeV
+    // need to confirm the range-out value of 7 GeV
+    const float pt_beta_trunc = alpaka::math::min(acc, ptIn, kPt_betaMax);
     const float dBetaMuls2 = thetaMuls2 * 16.f / (pt_beta_trunc * pt_beta_trunc);
 
-    const float alphaInAbsReg =
-        alpaka::math::max(acc,
-                          alpaka::math::abs(acc, alpha_InLo),
-                          alpaka::math::asin(acc, alpaka::math::min(acc, rt_InUp * k2Rinv1GeVf / 3.0f, kSinAlphaMax)));
     const float alphaOutAbsReg =
         alpaka::math::max(acc,
                           alpaka::math::abs(acc, alpha_OutLo),
                           alpaka::math::asin(acc, alpaka::math::min(acc, rt_OutLo * k2Rinv1GeVf / 3.0f, kSinAlphaMax)));
-    const float dBetaInLum = lIn < 11 ? 0.0f : alpaka::math::abs(acc, alphaInAbsReg * kDeltaZLum / z_InUp);
-    const float dBetaOutLum = lOut < 11 ? 0.0f : alpaka::math::abs(acc, alphaOutAbsReg * kDeltaZLum / z_OutLo);
-    const float dBetaLum2 = (dBetaInLum + dBetaOutLum) * (dBetaInLum + dBetaOutLum);
+    const float dBetaLum = isEC_lastLayer ? alpaka::math::abs(acc, alphaOutAbsReg * kDeltaZLum / z_OutLo) : 0.0f;
+    const float dBetaLum2 = dBetaLum * dBetaLum;
 
     const float sinDPhi = alpaka::math::sin(acc, dPhi);
     const float dBetaRIn2 = 0;  // TODO-RH

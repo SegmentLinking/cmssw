@@ -22,9 +22,6 @@ namespace lst {
   // Named types for LST objects
   enum LSTObjType : int8_t { T5 = 4, pT3 = 5, pT5 = 7, pLS = 8, T4 = 9 };
 
-  // Packed per-triplet flags, non-overlapping bits.
-  enum T3Flag : uint8_t { kT3LoosePointing = 0b0001 };
-
   enum class HitType : int { Pixel = 0, Invalid = 3, Phase2OT = 4 };  // as in TrackingNtuple.cc
 
   constexpr unsigned int kPixelModuleId = 1;
@@ -53,6 +50,9 @@ namespace lst {
 
   constexpr float kB = lstgeometry::kB;
   constexpr float kC = lstgeometry::kC;
+
+  constexpr float kPixelPSZpitch = 0.15f;  // length of the macro-pixels [cm]
+  constexpr float kStrip2SZpitch = 5.f;    // length of the 2S strips [cm]
 
 // Half precision wrapper functions.
 #if defined(FP16_Base)

@@ -4,8 +4,6 @@
 #include <limits>
 
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
-#include "FWCore/Utilities/interface/isFinite.h"
-#include "FWCore/Utilities/interface/CMSUnrollLoop.h"
 
 #include "RecoTracker/LSTCore/interface/ObjectRangesSoA.h"
 #include "RecoTracker/LSTCore/interface/MiniDoubletsSoA.h"
@@ -14,14 +12,12 @@
 #include "RecoTracker/LSTCore/interface/QuadrupletsSoA.h"
 #include "RecoTracker/LSTCore/interface/alpaka/Common.h"
 #include "RecoTracker/LSTCore/interface/ModulesSoA.h"
-#include "RecoTracker/LSTCore/interface/EndcapGeometry.h"
-#include "RecoTracker/LSTCore/interface/ObjectRangesSoA.h"
 #include "RecoTracker/LSTCore/interface/Circle.h"
 
-#include "Quintuplet.h"
-#include "TripletAccessors.h"
-
 #include "NeuralNetwork.h"
+#include "Quintuplet.h"
+#include "TrackGeometry.h"
+#include "TripletAccessors.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void addQuadrupletToMemory(ModulesConst modules,
@@ -40,10 +36,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                             float pt,
                                                             float eta,
                                                             float phi,
-                                                            uint8_t layer,
                                                             unsigned int quadrupletIndex,
-                                                            float rzChiSquared,
-                                                            float dBeta,
                                                             float promptScore,
                                                             float displacedScore,
                                                             float fakeScore,
@@ -64,9 +57,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     quadruplets.innerRadius()[quadrupletIndex] = __F2H(innerRadius);
     quadruplets.outerRadius()[quadrupletIndex] = __F2H(outerRadius);
     quadruplets.pt()[quadrupletIndex] = __F2H(pt);
-#ifdef CUT_VALUE_DEBUG
-    quadruplets.layer()[quadrupletIndex] = layer;
-#endif
     quadruplets.logicalLayers()[quadrupletIndex][0] =
         getLogicalLayer(modules, triplets.lowerModuleIndices()[innerTripletIndex][0]);
     quadruplets.logicalLayers()[quadrupletIndex][1] =
@@ -96,217 +86,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     quadruplets.regressionRadius()[quadrupletIndex] = regressionRadius;
 #ifdef CUT_VALUE_DEBUG
-    quadruplets.rzChiSquared()[quadrupletIndex] = rzChiSquared;
-    quadruplets.dBeta()[quadrupletIndex] = dBeta;
     quadruplets.promptScore()[quadrupletIndex] = promptScore;
     quadruplets.nonAnchorRegressionRadius()[quadrupletIndex] = nonAnchorRegressionRadius;
 #endif
     quadruplets.regressionCenterX()[quadrupletIndex] = regressionCenterX;
     quadruplets.regressionCenterY()[quadrupletIndex] = regressionCenterY;
-  };
-
-  template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passT4RZConstraint(TAcc const& acc,
-                                                         ModulesConst modules,
-                                                         MiniDoubletsConst mds,
-                                                         unsigned int firstMDIndex,
-                                                         unsigned int secondMDIndex,
-                                                         unsigned int thirdMDIndex,
-                                                         unsigned int fourthMDIndex,
-                                                         uint16_t lowerModuleIndex1,
-                                                         uint16_t lowerModuleIndex2,
-                                                         uint16_t lowerModuleIndex3,
-                                                         uint16_t lowerModuleIndex4,
-                                                         float& rzChiSquared,
-                                                         float inner_pt,
-                                                         float innerRadius,
-                                                         float g,
-                                                         float f,
-                                                         short charge) {
-    //all the values are stored in the unit of cm, in the calculation below we need to be cautious if we want to use the meter unit
-    //get r and z
-    const float rt1 = mds.anchorRt()[firstMDIndex] / 100;
-    const float rt2 = mds.anchorRt()[secondMDIndex] / 100;
-    const float rt3 = mds.anchorRt()[thirdMDIndex] / 100;
-    const float rt4 = mds.anchorRt()[fourthMDIndex] / 100;
-
-    const float z1 = mds.anchorZ()[firstMDIndex] / 100;
-    const float z2 = mds.anchorZ()[secondMDIndex] / 100;
-    const float z3 = mds.anchorZ()[thirdMDIndex] / 100;
-    const float z4 = mds.anchorZ()[fourthMDIndex] / 100;
-
-    // Using lst_layer numbering convention defined in ModuleMethods.h
-    const short layer2 = modules.lstLayers()[lowerModuleIndex2];
-    const short layer3 = modules.lstLayers()[lowerModuleIndex3];
-    const short layer4 = modules.lstLayers()[lowerModuleIndex4];
-
-    // Get the module type of each MD: 0 is ps, 1 is 2s
-    const bool moduleType1 = modules.moduleType()[lowerModuleIndex1];
-    const bool moduleType2 = modules.moduleType()[lowerModuleIndex2];
-    const bool moduleType3 = modules.moduleType()[lowerModuleIndex3];
-    const bool moduleType4 = modules.moduleType()[lowerModuleIndex4];
-
-    // Get the x,y position of each MD
-    const float x1 = mds.anchorX()[firstMDIndex] / 100;
-    const float x2 = mds.anchorX()[secondMDIndex] / 100;
-    const float x3 = mds.anchorX()[thirdMDIndex] / 100;
-    const float x4 = mds.anchorX()[fourthMDIndex] / 100;
-    const float y1 = mds.anchorY()[firstMDIndex] / 100;
-    const float y2 = mds.anchorY()[secondMDIndex] / 100;
-    const float y3 = mds.anchorY()[thirdMDIndex] / 100;
-    const float y4 = mds.anchorY()[fourthMDIndex] / 100;
-
-    float residual = 0;
-    float error2 = 0;
-    // (g,f) is the center of the circle fitted by the innermost 3 points on x,y coordinates
-    float x_center = g / 100, y_center = f / 100;
-    float x_init = x3;
-    float y_init = y3;
-    float z_init = z3;
-    float rt_init = rt3;  //use the third MD as initial point
-
-    if (moduleType3 == 1)  // if MD3 is in 2s layer, use MD2 as initial point
-    {
-      x_init = x2;
-      y_init = y2;
-      z_init = z2;
-      rt_init = rt2;
-    }
-
-    float pt = inner_pt, px = pt * charge * (y_init - y_center) / innerRadius * 100,
-          py = -pt * charge * (x_init - x_center) / innerRadius * 100;
-
-    // But if the initial T4 curve goes across quarters(i.e. cross axis to separate the quarters), need special redeclaration of px,py signs on these to avoid errors
-    if (moduleType3 == 0) {  // 0 is ps
-      if (x4 < x3 && x3 < x2)
-        px = -alpaka::math::abs(acc, px);
-      else if (x4 > x3 && x3 > x2)
-        px = alpaka::math::abs(acc, px);
-      if (y4 < y3 && y3 < y2)
-        py = -alpaka::math::abs(acc, py);
-      else if (y4 > y3 && y3 > y2)
-        py = alpaka::math::abs(acc, py);
-    } else if (moduleType3 == 1)  // 1 is 2s
-    {
-      if (x3 < x2 && x2 < x1)
-        px = -alpaka::math::abs(acc, px);
-      else if (x3 > x2 && x2 > x1)
-        px = alpaka::math::abs(acc, px);
-      if (y3 < y2 && y2 < y1)
-        py = -alpaka::math::abs(acc, py);
-      else if (y3 > y2 && y2 > y1)
-        py = alpaka::math::abs(acc, py);
-    }
-
-    //to get pz, we use pt/pz=ds/dz, ds is the arclength between MD1 and MD3.
-    float AO = alpaka::math::sqrt(acc, (x1 - x_center) * (x1 - x_center) + (y1 - y_center) * (y1 - y_center));
-    float BO =
-        alpaka::math::sqrt(acc, (x_init - x_center) * (x_init - x_center) + (y_init - y_center) * (y_init - y_center));
-    float AB2 = (x1 - x_init) * (x1 - x_init) + (y1 - y_init) * (y1 - y_init);
-    float dPhi = alpaka::math::acos(acc, (AO * AO + BO * BO - AB2) / (2 * AO * BO));
-    float ds = innerRadius / 100 * dPhi;
-
-    float pz = (z_init - z1) / ds * pt;
-    float p = alpaka::math::sqrt(acc, px * px + py * py + pz * pz);
-
-    float a = -2.f * k2Rinv1GeVf * 100 * charge;
-
-    float zsi, rtsi;
-    short layeri;
-    bool moduleTypei;
-    rzChiSquared = 0;
-    float zs[] = {z2, z3, z4}, rts[] = {rt2, rt3, rt4};
-    short layers[] = {layer2, layer3, layer4};
-    bool moduleTypes[] = {moduleType2, moduleType3, moduleType4};
-    for (size_t i = 2; i < 5; i++) {
-      size_t j = i - 2;
-      zsi = zs[j];
-      rtsi = rts[j];
-      layeri = layers[j];
-      moduleTypei = moduleTypes[j];
-
-      if (moduleType3 == 0) {  //0: ps
-        if (i == 3)
-          continue;
-      } else {
-        if (i == 2)
-          continue;
-      }
-      // calculation is copied from PixelTriplet.cc computePT3RZChiSquared
-      float diffr = 0, diffz = 0;
-
-      float rou = a / p;
-      // for endcap
-      float s = (zsi - z_init) * p / pz;
-      float x = x_init + px / a * alpaka::math::sin(acc, rou * s) - py / a * (1 - alpaka::math::cos(acc, rou * s));
-      float y = y_init + py / a * alpaka::math::sin(acc, rou * s) + px / a * (1 - alpaka::math::cos(acc, rou * s));
-      diffr = (rtsi - alpaka::math::sqrt(acc, x * x + y * y)) * 100;
-
-      // for barrel
-      if (layeri <= 6) {
-        float paraA =
-            rt_init * rt_init + 2 * (px * px + py * py) / (a * a) + 2 * (y_init * px - x_init * py) / a - rtsi * rtsi;
-        float paraB = 2 * (x_init * px + y_init * py) / a;
-        float paraC = 2 * (y_init * px - x_init * py) / a + 2 * (px * px + py * py) / (a * a);
-        float A = paraB * paraB + paraC * paraC;
-        float B = 2 * paraA * paraB;
-        float C = paraA * paraA - paraC * paraC;
-        float sol1 = (-B + alpaka::math::sqrt(acc, B * B - 4 * A * C)) / (2 * A);
-        float sol2 = (-B - alpaka::math::sqrt(acc, B * B - 4 * A * C)) / (2 * A);
-        float solz1 = alpaka::math::asin(acc, sol1) / rou * pz / p + z_init;
-        float solz2 = alpaka::math::asin(acc, sol2) / rou * pz / p + z_init;
-        float diffz1 = (solz1 - zsi) * 100;
-        float diffz2 = (solz2 - zsi) * 100;
-        diffz = edm::isNotFinite(diffz1) ? diffz2
-                : edm::isNotFinite(diffz2)
-                    ? diffz1
-                    : ((alpaka::math::abs(acc, diffz1) < alpaka::math::abs(acc, diffz2)) ? diffz1 : diffz2);
-      }
-      residual = (layeri > 6) ? diffr : diffz;
-
-      // error
-      error2 = moduleTypei == 0 ? kPixelPSZpitch * kPixelPSZpitch : kStrip2SZpitch * kStrip2SZpitch;
-
-      //check the tilted module, side: PosZ, NegZ, Center(for not tilted)
-      if (i == 2 || i == 3) {
-        uint16_t moduleIndex = (i == 2) ? lowerModuleIndex2 : lowerModuleIndex3;
-        float drdz = alpaka::math::abs(acc, modules.drdzs()[moduleIndex]);
-        short side = modules.sides()[moduleIndex];
-        short subdets = modules.subdets()[moduleIndex];
-        const bool isEndcapOrCenter = (subdets == lst::Endcap) or (side == lst::Center);
-        residual = (layeri <= 6 && ((side == Center) or (drdz < 1))) ? diffz : diffr;
-        float projection_missing2 = 1.f;
-        if (drdz < 1)
-          projection_missing2 = isEndcapOrCenter ? 1.f : 1 / (1 + drdz * drdz);  // cos(atan(drdz)), if dr/dz<1
-        if (drdz > 1)
-          projection_missing2 =
-              isEndcapOrCenter ? 1.f : (drdz * drdz) / (1 + drdz * drdz);  //sin(atan(drdz)), if dr/dz>1
-        error2 = error2 * projection_missing2;
-      }
-      rzChiSquared += 12 * (residual * residual) / error2;
-    }
-    // for set rzchi2 cut
-    // if the 4 points are linear, helix calculation gives nan
-    if (inner_pt > 100 || edm::isNotFinite(rzChiSquared)) {
-      float slope;
-      const bool isPSPS2S = moduleType1 == 0 and moduleType2 == 0 and moduleType3 == 1;
-      slope = isPSPS2S ? (z2 - z1) / (rt2 - rt1) : (z3 - z1) / (rt3 - rt1);
-      float residual4_linear = (layer4 <= 6) ? ((z4 - z1) - slope * (rt4 - rt1)) : ((rt4 - rt1) - (z4 - z1) / slope);
-
-      // creating a chi squared type quantity
-      // 0-> PS, 1->2S
-      residual4_linear = (moduleType4 == 0) ? residual4_linear / kPixelPSZpitch : residual4_linear / kStrip2SZpitch;
-      residual4_linear = residual4_linear * 100;
-
-      rzChiSquared = 12 * (residual4_linear * residual4_linear);
-      return rzChiSquared < 11.678f;
-    }
-    float eta1 = alpaka::math::abs(acc, mds.anchorEta()[firstMDIndex]);
-    uint8_t bin_index = (eta1 > 2.5f) ? (25 - 1) : static_cast<unsigned int>(eta1 / 0.1f);
-    float chi2_cuts[] = {63.0164, 49.1308, 57.8446, 71.1812, 64.1492, 45.2832, 78.2952, 82.1582, 60.5490,
-                         80.5764, 62.4270, 35.7822, 18.0594, 15.3724, 5.5182,  10.1174, 12.8028, 7.4696,
-                         8.9536,  10.6174, 30.9070, 28.2214, 46.5556, 36.7286, 52.6552};
-    return rzChiSquared < chi2_cuts[bin_index];
   };
 
   template <alpaka::concepts::Acc TAcc>
@@ -327,20 +111,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                float& regressionCenterY,
                                                                float& regressionRadius,
                                                                float& nonAnchorRegressionRadius,
-                                                               float& chiSquared,
-                                                               const float ptCut,
-                                                               float& rzChiSquared,
-                                                               float& nonAnchorChiSquared,
-                                                               float& dBeta,
                                                                float& promptScore,
                                                                float& displacedScore,
                                                                float& fakeScore) {
-    // require both T3s to have the same charge
-    const short innerT3charge = triplets.charge()[innerTripletIndex];
-    const short outerT3charge = triplets.charge()[outerTripletIndex];
-    if (innerT3charge != outerT3charge)
-      return false;
-
     unsigned int firstSegmentIndex = triplets.segmentIndices()[innerTripletIndex][0];
     unsigned int secondSegmentIndex = triplets.segmentIndices()[innerTripletIndex][1];
     unsigned int thirdSegmentIndex = triplets.segmentIndices()[outerTripletIndex][1];
@@ -360,82 +133,30 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float y3 = mds.anchorY()[thirdMDIndex];
     float y4 = mds.anchorY()[fourthMDIndex];
 
-    float inner_circleCenterX = triplets.centerX()[innerTripletIndex];
-    float inner_circleCenterY = triplets.centerY()[innerTripletIndex];
     float innerRadius = triplets.radius()[innerTripletIndex];
     float outerRadius = triplets.radius()[outerTripletIndex];
-    float inner_pt = 2 * k2Rinv1GeVf * innerRadius;
-    float pt = (innerRadius + outerRadius) * k2Rinv1GeVf;
 
-    // only run dBeta selector for low/high pT to avoid removing displaced efficiency
-    if (pt > 10 || pt < 1) {
-      if (not runQuintupletdBetaAlgoSelector(acc,
-                                             modules,
-                                             mds,
-                                             segments,
-                                             lowerModuleIndex1,
-                                             lowerModuleIndex2,
-                                             lowerModuleIndex3,
-                                             lowerModuleIndex4,
-                                             firstSegmentIndex,
-                                             thirdSegmentIndex,
-                                             firstMDIndex,
-                                             secondMDIndex,
-                                             thirdMDIndex,
-                                             fourthMDIndex,
-                                             dBeta,
-                                             ptCut))
-        return false;
-    } else {
-      dBeta = 0;
-    }
-
-    if (not passT4RZConstraint(acc,
-                               modules,
-                               mds,
-                               firstMDIndex,
-                               secondMDIndex,
-                               thirdMDIndex,
-                               fourthMDIndex,
-                               lowerModuleIndex1,
-                               lowerModuleIndex2,
-                               lowerModuleIndex3,
-                               lowerModuleIndex4,
-                               rzChiSquared,
-                               inner_pt,
-                               innerRadius,
-                               inner_circleCenterX,
-                               inner_circleCenterY,
-                               innerT3charge))
+    const uint16_t t4Lm[Params_T4::kLayers] = {
+        lowerModuleIndex1, lowerModuleIndex2, lowerModuleIndex3, lowerModuleIndex4};
+    const unsigned int t4Md[Params_T4::kLayers] = {firstMDIndex, secondMDIndex, thirdMDIndex, fourthMDIndex};
+    const auto path = anchorPath(acc, mds, t4Md);
+    if (not passHelixCuts(acc, modules, path, t4Lm, rzLineChi2(modules, path, t4Lm)))
       return false;
 
     // 4 categories for sigmas
-    float sigmas2[4], delta1[4], delta2[4], slopes[4];
+    float delta1[4], delta2[4], slopes[4];
     bool isFlat[4];
 
     float xVec[] = {x1, x2, x3, x4};
     float yVec[] = {y1, y2, y3, y4};
 
-    const uint16_t lowerModuleIndices[] = {lowerModuleIndex1, lowerModuleIndex2, lowerModuleIndex3, lowerModuleIndex4};
+    computeSigmasForRegression(acc, modules, t4Lm, delta1, delta2, slopes, isFlat, Params_T4::kLayers);
+    regressionRadius = computeRadiusUsingRegression(
+        acc, Params_T4::kLayers, xVec, yVec, delta1, delta2, slopes, isFlat, regressionCenterX, regressionCenterY);
 
-    computeSigmasForRegression(acc, modules, lowerModuleIndices, delta1, delta2, slopes, isFlat, Params_T4::kLayers);
-    regressionRadius = computeRadiusUsingRegression(acc,
-                                                    Params_T4::kLayers,
-                                                    xVec,
-                                                    yVec,
-                                                    delta1,
-                                                    delta2,
-                                                    slopes,
-                                                    isFlat,
-                                                    regressionCenterX,
-                                                    regressionCenterY,
-                                                    sigmas2,
-                                                    chiSquared);
-
-    //compute the other chisquared
+    // the same with the other hits
     //non anchor is always shifted for tilted and endcap!
-    float nonAnchorSigmas2[4], nonAnchorDelta1[Params_T4::kLayers], nonAnchorDelta2[Params_T4::kLayers],
-        nonAnchorSlopes[Params_T4::kLayers];
+    float nonAnchorDelta1[Params_T4::kLayers], nonAnchorDelta2[Params_T4::kLayers], nonAnchorSlopes[Params_T4::kLayers];
     float nonAnchorxs[] = {mds.outerX()[firstMDIndex],
                            mds.outerX()[secondMDIndex],
                            mds.outerX()[thirdMDIndex],
@@ -450,7 +171,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     computeSigmasForRegression(acc,
                                modules,
-                               lowerModuleIndices,
+                               t4Lm,
                                nonAnchorDelta1,
                                nonAnchorDelta2,
                                nonAnchorSlopes,
@@ -467,13 +188,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                              nonAnchorSlopes,
                                                              nonAnchorisFlat,
                                                              nonAnchorRegressionG,
-                                                             nonAnchorRegressionF,
-                                                             nonAnchorSigmas2,
-                                                             nonAnchorChiSquared);
+                                                             nonAnchorRegressionF);
 
-    const uint16_t t4Lm[Params_T4::kLayers] = {
-        lowerModuleIndex1, lowerModuleIndex2, lowerModuleIndex3, lowerModuleIndex4};
-    const unsigned int t4Md[Params_T4::kLayers] = {firstMDIndex, secondMDIndex, thirdMDIndex, fourthMDIndex};
     const auto t4Feat = computeDnnFeatures<Params_T4::kLayers, 0, 1, 3, 1>(
         acc, modules, mds, mdOccupancy, tripletCountsByMD, t4Lm, t4Md);
     // Reject if an MD's second hit is 6 sigma or more off the T4 direction.
@@ -509,31 +225,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     if (!inference) {
       return false;
     }
-    nonAnchorChiSquared = computeChiSquared(acc,
-                                            Params_T4::kLayers,
-                                            nonAnchorxs,
-                                            nonAnchorys,
-                                            nonAnchorDelta1,
-                                            nonAnchorDelta2,
-                                            nonAnchorSlopes,
-                                            isFlat,
-                                            regressionCenterX,
-                                            regressionCenterY,
-                                            regressionRadius);
-
     return true;
   };
 
-  // Outer-triplet filters shared by the T4 counting and creation kernels
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passT4OuterTripletFilters(TripletsConst triplets,
-                                                                unsigned int outerTripletIndex,
-                                                                short innerCharge) {
-    if (triplets.flags()[outerTripletIndex] & kT3LoosePointing)
-      return false;
+  // Outer-triplet filters, same charge and pT cut (mean radius of both triplets), for the T4 counting and creation kernels
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passT4OuterTripletFilters(
+      TripletsConst triplets, unsigned int outerTripletIndex, short innerCharge, float innerRadius, const float ptCut) {
     if (triplets.partOfPT5()[outerTripletIndex] || triplets.partOfT5()[outerTripletIndex] ||
         triplets.partOfPT3()[outerTripletIndex])
       return false;
-    return triplets.charge()[outerTripletIndex] == innerCharge;
+    return triplets.charge()[outerTripletIndex] == innerCharge &&
+           (innerRadius + triplets.radius()[outerTripletIndex]) * k2Rinv1GeVf >= ptCut;
   }
 
   // Full T4 selection of one (inner, outer) triplet pair; a passing pair gets the next slot of lowerModule1's range.
@@ -548,7 +250,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                        Quadruplets quadruplets,
                                                        QuadrupletsOccupancy quadrupletsOccupancy,
                                                        ObjectRangesConst ranges,
-                                                       const float ptCut,
                                                        unsigned int innerTripletIndex,
                                                        unsigned int outerTripletIndex,
                                                        uint16_t lowerModule1,
@@ -562,8 +263,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const uint16_t lowerModule4 = lmIdx[outerTripletIndex][2];
 
     float outerRadius = triplets.radius()[outerTripletIndex];
-    float rzChiSquared, dBeta, nonAnchorChiSquared, regressionCenterX, regressionCenterY, regressionRadius,
-        nonAnchorRegressionRadius, chiSquared, promptScore, displacedScore, fakeScore;
+    float regressionCenterX, regressionCenterY, regressionRadius, nonAnchorRegressionRadius, promptScore,
+        displacedScore, fakeScore;
 
     float pt = (innerRadius + outerRadius) * k2Rinv1GeVf;
 
@@ -584,11 +285,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                             regressionCenterY,
                                             regressionRadius,
                                             nonAnchorRegressionRadius,
-                                            chiSquared,
-                                            ptCut,
-                                            rzChiSquared,
-                                            nonAnchorChiSquared,
-                                            dBeta,
                                             promptScore,
                                             displacedScore,
                                             fakeScore);
@@ -627,10 +323,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                               pt,
                               eta,
                               phi,
-                              layer,
                               quadrupletIndex,
-                              rzChiSquared,
-                              dBeta,
                               promptScore,
                               displacedScore,
                               fakeScore,
@@ -689,10 +382,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   Quadruplets quadruplets,
                                   QuadrupletsOccupancy quadrupletsOccupancy,
                                   ObjectRangesConst ranges,
-                                  const float ptCut,
                                   unsigned int const* __restrict__ t3ConnectedLSMax,
                                   T4PassMaskType const* __restrict__ t4PassMask,
-                                  const unsigned int nTriplets) const {
+                                  const unsigned int nTriplets,
+                                  const float ptCut) const {
       const auto& segIdx = triplets.segmentIndices();
       const auto& lmIdx = triplets.lowerModuleIndices();
 
@@ -714,7 +407,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
         for (unsigned int outerIndex : cms::alpakatools::uniform_elements_x(acc, nOuterTripletsByLS)) {
           const unsigned int outerTripletIndex = tripletsBySegment.tripletIndex()[outerOffset + outerIndex];
-          if (!passT4OuterTripletFilters(triplets, outerTripletIndex, innerCharge))
+          if (!passT4OuterTripletFilters(triplets, outerTripletIndex, innerCharge, innerRadius, ptCut))
             continue;
           if (densePair && outerIndex < kT4PassMaskBits && !((t4PassMask[innerTripletIndex] >> outerIndex) & 1u))
             continue;
@@ -729,7 +422,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                            quadruplets,
                            quadrupletsOccupancy,
                            ranges,
-                           ptCut,
                            innerTripletIndex,
                            outerTripletIndex,
                            lowerModule1,
@@ -760,11 +452,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   TripletsRangesConst tripletsRangesBySegment,
                                   MiniDoubletsOccupancyConst mdOccupancy,
                                   TripletCountsConst tripletCountsByMD,
-                                  const float ptCut,
                                   unsigned int* __restrict__ t3ConnectedLSMax,
                                   unsigned int* __restrict__ moduleT4Max,
                                   T4PassMaskType* __restrict__ t4PassMask,
-                                  const unsigned int nTriplets) const {
+                                  const unsigned int nTriplets,
+                                  const float ptCut) const {
       // Flat over the (densely stored) inner triplets, each one handled by the threads of one block, so the
       // atomicAdd below with hierarchy::Threads{} requires one block in x.
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1));
@@ -784,10 +476,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           continue;  //don't create T4s for T3s accounted in T5s
         if (partOfPT3[innerTripletIndex])
           continue;  //don't create T4s for T3s accounted in pT3s
-        // Triplets admitted only by the widened pointing bound are used only in quintuplets.
-        if (triplets.flags()[innerTripletIndex] & kT3LoosePointing)
-          continue;
         const short innerCharge = triplets.charge()[innerTripletIndex];
+        const float innerRadius = triplets.radius()[innerTripletIndex];
 
         const uint16_t lowerModule2 = lmIdx[innerTripletIndex][1];
         if (tripletsOcc.nTriplets()[lowerModule2] == 0)
@@ -801,7 +491,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         const auto outerOffset = tripletsRangesBySegment.offset()[secondSegIdx];
         for (unsigned int outerIndex : cms::alpakatools::uniform_elements_x(acc, nOuterTripletsByLS)) {
           const unsigned int outerTripletIndex = tripletsBySegment.tripletIndex()[outerOffset + outerIndex];
-          if (!passT4OuterTripletFilters(triplets, outerTripletIndex, innerCharge))
+          if (!passT4OuterTripletFilters(triplets, outerTripletIndex, innerCharge, innerRadius, ptCut))
             continue;
 
           if (!densePair) {
@@ -811,8 +501,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             const uint16_t lowerModule3 = lmIdx[outerTripletIndex][1];
             const uint16_t lowerModule4 = lmIdx[outerTripletIndex][2];
 
-            float rzChiSquared, dBeta, nonAnchorChiSquared, regressionCenterX, regressionCenterY, regressionRadius,
-                nonAnchorRegressionRadius, chiSquared, promptScore, displacedScore, fakeScore;
+            float regressionCenterX, regressionCenterY, regressionRadius, nonAnchorRegressionRadius, promptScore,
+                displacedScore, fakeScore;
 
             const bool ok = runQuadrupletDefaultAlgo(acc,
                                                      modules,
@@ -831,11 +521,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                      regressionCenterY,
                                                      regressionRadius,
                                                      nonAnchorRegressionRadius,
-                                                     chiSquared,
-                                                     ptCut,
-                                                     rzChiSquared,
-                                                     nonAnchorChiSquared,
-                                                     dBeta,
                                                      promptScore,
                                                      displacedScore,
                                                      fakeScore);

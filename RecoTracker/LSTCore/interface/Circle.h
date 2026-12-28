@@ -1,7 +1,10 @@
 #ifndef RecoTracker_LSTCore_interface_Circle_h
 #define RecoTracker_LSTCore_interface_Circle_h
 
+#include <limits>
 #include <tuple>
+
+#include <alpaka/alpaka.hpp>
 
 #include "FWCore/Utilities/interface/isFinite.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
@@ -15,7 +18,11 @@ namespace lst {
 
     //first anchor hit - (x1,y1), second anchor hit - (x2,y2), third anchor hit - (x3, y3)
 
-    float denomInv = 1.0f / ((y1 - y3) * (x2 - x3) - (x1 - x3) * (y2 - y3));
+    float denom = (y1 - y3) * (x2 - x3) - (x1 - x3) * (y2 - y3);
+    // Three points on a straight line: take the largest circle that a float can tell from the line.
+    if (denom == 0.f)
+      denom = std::numeric_limits<float>::epsilon() * ((x1 - x3) * (x1 - x3) + (y1 - y3) * (y1 - y3));
+    float denomInv = 1.0f / denom;
 
     float xy1sqr = x1 * x1 + y1 * y1;
 
@@ -29,10 +36,9 @@ namespace lst {
 
     float c = ((x2 * y3 - x3 * y2) * xy1sqr + (x3 * y1 - x1 * y3) * xy2sqr + (x1 * y2 - x2 * y1) * xy3sqr) * denomInv;
 
-    if (((y1 - y3) * (x2 - x3) - (x1 - x3) * (y2 - y3) == 0) ||
-        (regressionCenterX * regressionCenterX + regressionCenterY * regressionCenterY - c < 0)) {
+    if (regressionCenterX * regressionCenterX + regressionCenterY * regressionCenterY - c < 0) {
 #ifdef WARNINGS
-      printf("three collinear points or FATAL! r^2 < 0!\n");
+      printf("FATAL! r^2 < 0!\n");
 #endif
       radius = -1.f;
     } else

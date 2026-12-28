@@ -26,10 +26,7 @@ namespace lst {
                       SOA_COLUMN(FPX, outerRadius),  // outer triplet radius
 #ifdef CUT_VALUE_DEBUG
                       SOA_COLUMN(float, nonAnchorRegressionRadius),
-                      SOA_COLUMN(float, rzChiSquared),  // r-z only chi2
                       SOA_COLUMN(float, promptScore),
-                      SOA_COLUMN(int, layer),
-                      SOA_COLUMN(float, dBeta),
                       SOA_COLUMN(float, mdDirMeanW),  // T4 DNN extra inputs, as for T5: MD direction, mean and largest
                       SOA_COLUMN(float, mdDirMaxW),
                       SOA_COLUMN(float, nT3OutMid),    // T3s leaving the middle MD

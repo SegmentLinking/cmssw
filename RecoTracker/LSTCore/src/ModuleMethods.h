@@ -282,7 +282,6 @@ namespace lst {
     uint16_t* host_nModules = &modules_view.nModules();
     uint16_t* host_nLowerModules = &modules_view.nLowerModules();
     std::span<uint16_t> host_partnerModuleIndices = modules_view.partnerModuleIndices();
-    std::span<int> host_lstLayers = modules_view.lstLayers();
 
     //reassign detIdToIndex indices here
     nLowerModules = (nModules - 1) / 2;
@@ -366,9 +365,6 @@ namespace lst {
         host_drdzs[index] = (subdet == Barrel) ? tiltedGeometry.getDrDz(detId) : 0;
       }
 
-      host_lstLayers[index] =
-          layer + 6 * (subdet == lst::Endcap) + 5 * (subdet == lst::Endcap and host_moduleType[index] == lst::TwoS);
-
       host_edgeDx[index] = 0.f;
       host_edgeDy[index] = 0.f;
       if (subdet == lst::Endcap and host_moduleType[index] == lst::TwoS) {
@@ -378,8 +374,8 @@ namespace lst {
         if (found == geoDetIds.end() || *found != detId)
           throw std::runtime_error("2S endcap module missing from the endcap geometry: detId " + std::to_string(detId));
         float const edgePhi = endcapGeometry.geoMapPhi_buf[std::distance(geoDetIds.begin(), found)];
-        host_edgeDx[index] = 2.5f * std::cos(edgePhi);
-        host_edgeDy[index] = 2.5f * std::sin(edgePhi);
+        host_edgeDx[index] = 0.5f * kStrip2SZpitch * std::cos(edgePhi);
+        host_edgeDy[index] = 0.5f * kStrip2SZpitch * std::sin(edgePhi);
       }
     }
 
@@ -406,6 +402,13 @@ namespace lst {
             host_isGloballyInner[index] = std::abs(host_z[index]) < std::abs(host_z[partnerIdx]);
           }
           host_isGloballyInner[partnerIdx] = !host_isGloballyInner[index];
+        }
+        if (host_moduleType[index] == lst::PS) {
+          // The macro-pixels point away from the beam line in the endcap, and partly along z in the tilted barrel.
+          const float radialPart =
+              host_subdets[index] == Endcap ? 1.f : std::sin(std::atan(std::abs(host_drdzs[index])));
+          host_edgeDx[index] = 0.5f * kPixelPSZpitch * radialPart * std::cos(host_phi[index]);
+          host_edgeDy[index] = 0.5f * kPixelPSZpitch * radialPart * std::sin(host_phi[index]);
         }
       }
     }
