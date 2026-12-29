@@ -13,7 +13,7 @@ SCENARIOS = ['procModifier:' + menu for menu in MENUS] + ['customise', 'validati
                                                           'validateHitStates',
                                                           'otherHostReader', 'unscheduledHostReader',
                                                           'hostReaderInInitialStep', 'muonSeedsSelector',
-                                                          'deviceSeedRows']
+                                                          'deviceSeedRows', 'mkSeeder']
 
 
 def runScenario(scenario):
@@ -274,6 +274,18 @@ def runScenario(scenario):
             checkHostCopies(process, muon, process.HLTPhase2L3MuonsIOSequence, 'phase2MuonSeedsSelector')
         else:
             checkNoHostCopies(process, 'phase2MuonSeedsSelector without the muon mkFit step')
+    elif scenario == 'mkSeeder':
+        # phase2MkSeeder: the seeder (outside the initial step) reads the device EventOfHits and its pixel index map,
+        # not the host copies of _keepHostHits
+        from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
+        process = menuProcess(MENUS[0], trackingMkFitAlpaka, phase2MkSeeder)
+        readers = [label for label, module in process.producers_().items()
+                   if module.type_() in mkFitAlpaka._DEVICE_EOH_READERS and inSequence(process, label)]
+        check(len(readers) >= 2, 'phase2MkSeeder: the seeder modules %s are scheduled' % readers)
+        hosts = tuple(label + mkFitAlpaka.HOST for label in (mkFitAlpaka.EOH, mkFitAlpaka.PIX_HITS, mkFitAlpaka.OT_HITS))
+        for label in readers:
+            dump = getattr(process, label).dumpPython()
+            check(not any('"%s"' % h in dump for h in hosts), 'phase2MkSeeder: %s reads no host copy' % label)
     elif scenario == 'deviceSeedRows':
         # pixel seeds other than the CA's with a producer of their generic device rows: the device LST input from the
         # rows (with the state at the last pixel hit as in hltInputLST), the hand-off with all their hits
