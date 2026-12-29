@@ -526,7 +526,7 @@ void LSTEvent::createSegmentsWithModuleMap() {
     addSegmentsToEventExplicit();
   }
 
-  // Last reader of the build-only MD columns (FillCompactSegments in compactSegments reads them).
+  // Last reader of the build-only MD columns (with CUT_VALUE_DEBUG, FillCompactSegments in compactSegments reads them).
   releaseDeviceCollection(miniDoubletsBuildDC_, miniDoubletsBuildHC_);
 }
 
@@ -558,14 +558,16 @@ void LSTEvent::compactSegments(SegmentCandidatesDeviceCollection const& candidat
                       FillCompactSegments{},
                       modules_.const_view().modules(),
                       miniDoubletsDC_->const_view().miniDoublets(),
-                      miniDoubletsBuildDC_->const_view(),
                       miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
                       rangesDC_->const_view(),
                       candidatesDC.const_view().candidates(),
                       candidatesDC.const_view().segmentsOccupancy(),
                       compactOffsets_buf.data(),
-                      segmentsDC_->view().segments(),
-                      ptCut_);
+#ifdef CUT_VALUE_DEBUG
+                      miniDoubletsBuildDC_->const_view(),
+                      ptCut_,
+#endif
+                      segmentsDC_->view().segments());
 
   alpaka::exec<Acc1D>(queue_,
                       cms::alpakatools::make_workdiv<Acc1D>(1, 1024),

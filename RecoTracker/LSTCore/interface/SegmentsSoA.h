@@ -17,9 +17,7 @@ namespace lst {
                       SOA_COLUMN(FPX, zLos),
                       SOA_COLUMN(FPX, rtHis),
                       SOA_COLUMN(FPX, rtLos),
-                      SOA_COLUMN(FPX, dAlphaInners),
-                      SOA_COLUMN(FPX, dAlphaOuters),
-                      SOA_COLUMN(FPX, dAlphaInnerOuters),
+                      SOA_COLUMN(FPX, chi2s),
 #endif
                       SOA_COLUMN(uint16_t, outerLowerModuleIndices),
                       SOA_COLUMN(Params_LS::ArrayUxLayers, mdIndices))

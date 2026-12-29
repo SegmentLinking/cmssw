@@ -17,6 +17,33 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
+  // Axes of a sensor: u across the strips (transverse), n the normal of the sensor.
+  struct SensorFrame {
+    float ux, uy;
+    float nx, ny, nzAbs;
+
+    // The tilted modules of the two sides are mirror images.
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE float nz(const float z) const {
+      return nx * nx + ny * ny > 0.f && z < 0.f ? -nzAbs : nzAbs;
+    }
+  };
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SensorFrame sensorFrame(TAcc const& acc,
+                                                         ModulesConst modules,
+                                                         const uint16_t lowerModuleIndex) {
+    if (modules.subdets()[lowerModuleIndex] == Barrel) {
+      const float cphi = alpaka::math::cos(acc, modules.phi()[lowerModuleIndex]);
+      const float sphi = alpaka::math::sin(acc, modules.phi()[lowerModuleIndex]);
+      return {-sphi, cphi, cphi, sphi, modules.drdzs()[lowerModuleIndex]};
+    }
+    const float slope = modules.dxdys()[lowerModuleIndex];
+    if (!edm::isFinite(slope))
+      return {0.f, 1.f, 0.f, 0.f, 1.f};
+    const float ux = 1.f / alpaka::math::sqrt(acc, 1.f + slope * slope);
+    return {ux, slope * ux, 0.f, 0.f, 1.f};
+  }
+
   // Pre-computed module-constant data for MiniDoublet kernels.
   // Populated once per module to avoid redundant SoA loads in the inner hit-pair loop.
   struct ModuleMDData {
@@ -28,6 +55,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float miniTilt2;             // 0 for non-tilted and endcap
     float miniMulsAndPVoff;      // miniMuls^2 + miniPVoff^2
     float sqrtMiniMulsAndPVoff;  // sqrt(miniMulsAndPVoff), valid for barrel flat
+
+    SensorFrame frame;
 
     unsigned int iL;  // layer - 1
 
@@ -72,35 +101,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       tx = -tx;
       ty = -ty;
     }
-    // t = unit tangent of the circle at the MD anchor (plus cotTheta along z); in the module frame,
-    // u = direction across the strips in the sensor plane, n = sensor normal (tilted barrel via drdz, endcap = z).
-    float ux, uy, nx, ny, nz;
-    if (modules.subdets()[lowerModuleIndex] == Barrel) {
-      const float cphi = alpaka::math::cos(acc, modules.phi()[lowerModuleIndex]);
-      const float sphi = alpaka::math::sin(acc, modules.phi()[lowerModuleIndex]);
-      ux = -sphi;
-      uy = cphi;
-      nx = cphi;
-      ny = sphi;
-      nz = ((az > 0.f) - (az < 0.f)) * modules.drdzs()[lowerModuleIndex];
-    } else {
-      const float slope = modules.dxdys()[lowerModuleIndex];
-      ux = 0.f;
-      uy = 1.f;
-      if (edm::isFinite(slope)) {
-        ux = 1.f / alpaka::math::sqrt(acc, 1.f + slope * slope);
-        uy = slope * ux;
-      }
-      nx = 0.f;
-      ny = 0.f;
-      nz = 1.f;
-    }
+    // t = unit tangent of the circle at the MD anchor, plus cotTheta along z
+    const SensorFrame frame = sensorFrame(acc, modules, lowerModuleIndex);
+    const float nz = frame.nz(az);
     const float dx = mds.outerX()[mdIndex] - ax;
     const float dy = mds.outerY()[mdIndex] - ay;
     const float dz = mds.outerZ()[mdIndex] - az;
-    const float vu = tx * ux + ty * uy;
-    const float vn = tx * nx + ty * ny + cotTheta * nz;
-    const float residual = (dx * ux + dy * uy) - vu * (dx * nx + dy * ny + dz * nz) / vn;
+    const float vu = tx * frame.ux + ty * frame.uy;
+    const float vn = tx * frame.nx + ty * frame.ny + cotTheta * nz;
+    const float residual = (dx * frame.ux + dy * frame.uy) - vu * (dx * frame.nx + dy * frame.ny + dz * nz) / vn;
     const float width = (modules.moduleType()[lowerModuleIndex] == PS) ? kWidthPS : kWidth2S;
     return alpaka::math::abs(acc, residual) / (width * kSigmaPerWidth);
   }
@@ -147,10 +156,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       outerHitIndex = upperHitIdx;
     }
 
+#ifdef CUT_VALUE_DEBUG
     mdsBuild.dphichanges()[idx] = dPhiChange;
     mdsBuild.dphis()[idx] = dPhi;
     mdsBuild.dzs()[idx] = dz;
-#ifdef CUT_VALUE_DEBUG
     mds.shiftedXs()[idx] = shiftedX;
     mds.shiftedYs()[idx] = shiftedY;
     mds.shiftedZs()[idx] = shiftedZ;
@@ -177,6 +186,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mds.outerX()[idx] = hitsBase.xs()[outerHitIndex];
     mds.outerY()[idx] = hitsBase.ys()[outerHitIndex];
     mds.outerZ()[idx] = hitsBase.zs()[outerHitIndex];
+    const float dx = mds.outerX()[idx] - anchorX;
+    const float dy = mds.outerY()[idx] - anchorY;
+    const float nz = mod.frame.nz(anchorZ);
+    const float across = dx * mod.frame.ux + dy * mod.frame.uy;
+    const float gap = dx * mod.frame.nx + dy * mod.frame.ny + (mds.outerZ()[idx] - anchorZ) * nz;
+    mdsBuild.planeX()[idx] = gap * mod.frame.ux - across * mod.frame.nx;
+    mdsBuild.planeY()[idx] = gap * mod.frame.uy - across * mod.frame.ny;
+    mdsBuild.planeZ()[idx] = -across * nz;
     mds.clustSize()[idx][0] = alpaka::math::min(acc, hitsBase.clustsize()[anchorHitIndex], kMaxClustSize);
     mds.clustSize()[idx][1] = alpaka::math::min(acc, hitsBase.clustsize()[outerHitIndex], kMaxClustSize);
 #ifdef CUT_VALUE_DEBUG
@@ -215,7 +232,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                     float noShiftedDphi,
                                                     float noShiftedDPhiChange,
                                                     unsigned int idx) {
-    ModuleMDData mod;
+    ModuleMDData mod{};  // the directions of pixel mini-doublets are not used, their frame stays zero
     mod.lowerModuleIndex = lowerModuleIdx;
     mod.moduleType = modules.moduleType()[lowerModuleIdx];
     mod.moduleLayerType = modules.moduleLayerType()[lowerModuleIdx];
@@ -762,6 +779,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mod.slope = modules.dxdys()[lowerModuleIndex];
     mod.drdz = modules.drdzs()[lowerModuleIndex];
     mod.moduleSep = moduleGapSize(modules, lowerModuleIndex);
+    mod.frame = sensorFrame(acc, modules, lowerModuleIndex);
 
     // Pre-compute dPhiThreshold module-constant parts
     float rLayNominal = (mod.subdet == Barrel) ? kMiniRminMeanBarrel[mod.iL] : kMiniRminMeanEndcap[mod.iL];

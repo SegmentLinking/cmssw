@@ -35,9 +35,14 @@ namespace lst {
 
   // Build-only MD columns (MD creation -> segment creation), in their own collection released after the LS stage
   GENERATE_SOA_LAYOUT(MiniDoubletsBuildSoALayout,
+#ifdef CUT_VALUE_DEBUG
                       SOA_COLUMN(float, dphichanges),
                       SOA_COLUMN(float, dzs),
                       SOA_COLUMN(float, dphis),
+#endif
+                      SOA_COLUMN(float, planeX),  // normal of the plane through both hits along the strips
+                      SOA_COLUMN(float, planeY),
+                      SOA_COLUMN(float, planeZ),
                       SOA_COLUMN(unsigned int, connectedMax))
 
   using MiniDoubletsBuildSoA = MiniDoubletsBuildSoALayout<>;

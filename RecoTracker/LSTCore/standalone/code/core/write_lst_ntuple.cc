@@ -365,10 +365,10 @@ void createMiniDoubletBranches() {
   ana.tx->createBranch<std::vector<int>>("md_rawIdx");  // raw index in the SoA
 #endif
   ana.tx->createBranch<std::vector<bool>>("md_isPLS");
-  ana.tx->createBranch<std::vector<float>>("md_pt");   // pt (computed based on delta phi change)
   ana.tx->createBranch<std::vector<float>>("md_eta");  // eta (computed based on anchor hit's eta)
   ana.tx->createBranch<std::vector<float>>("md_phi");  // phi (computed based on anchor hit's phi)
 #ifdef CUT_VALUE_DEBUG
+  ana.tx->createBranch<std::vector<float>>("md_pt");  // pt (computed based on delta phi change)
   ana.tx->createBranch<std::vector<float>>("md_dphi");
   ana.tx->createBranch<std::vector<float>>("md_dphichange");
   ana.tx->createBranch<std::vector<float>>("md_dz");
@@ -424,9 +424,7 @@ void createLineSegmentBranches() {
   ana.tx->createBranch<std::vector<float>>("ls_rtHis");
   ana.tx->createBranch<std::vector<float>>("ls_dPhis");
   ana.tx->createBranch<std::vector<float>>("ls_dPhiChanges");
-  ana.tx->createBranch<std::vector<float>>("ls_dAlphaInners");
-  ana.tx->createBranch<std::vector<float>>("ls_dAlphaOuters");
-  ana.tx->createBranch<std::vector<float>>("ls_dAlphaInnerOuters");
+  ana.tx->createBranch<std::vector<float>>("ls_chi2s");
 #endif
   // list of idx of all matched (> 0%) simulated track
   ana.tx->createBranch<std::vector<std::vector<int>>>("ls_simIdxAll");
@@ -961,7 +959,9 @@ std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
   auto const& ranges = event->getRanges();
   auto const& miniDoublets = event->getMiniDoublets<MiniDoubletsSoA>();
   auto const& miniDoubletsOccupancy = event->getMiniDoublets<MiniDoubletsOccupancySoA>();
+#ifdef CUT_VALUE_DEBUG
   auto const& miniDoubletsBuild = event->getMiniDoubletsBuild();
+#endif
 
   // Following are some vectors to keep track of the information to write to the ntuple
   // N.B. following two branches have a length for the entire sim track, but what actually will be written in sim_mdIdxAll branch is NOT that long
@@ -1030,12 +1030,7 @@ std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
       // Construct the anchor hit 3 vector
       lst_math::Hit anchor_hit(anchor_x, anchor_y, anchor_z, lowerHitIndex);
 
-      // Pt is computed via dphichange and the eta and phi are computed based on anchor hit
-      float dphichange = miniDoubletsBuild.dphichanges()[mdIdx];
-      float dphi = miniDoubletsBuild.dphis()[mdIdx];
-      float dz = miniDoubletsBuild.dzs()[mdIdx];
-      float k2Rinv1GeVf = (2.99792458e-3 * 3.8) / 2;
-      float pt = anchor_hit.rt() * k2Rinv1GeVf / sin(dphichange);
+      // The eta and phi are computed based on anchor hit
       float eta = anchor_hit.eta();
       float phi = anchor_hit.phi();
 
@@ -1054,10 +1049,16 @@ std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<int>("md_rawIdx", mdIdx);
 #endif
       ana.tx->pushbackToBranch<bool>("md_isPLS", isPLS);
-      ana.tx->pushbackToBranch<float>("md_pt", pt);
       ana.tx->pushbackToBranch<float>("md_eta", eta);
       ana.tx->pushbackToBranch<float>("md_phi", phi);
 #ifdef CUT_VALUE_DEBUG
+      // Pt is computed via dphichange
+      float dphichange = miniDoubletsBuild.dphichanges()[mdIdx];
+      float dphi = miniDoubletsBuild.dphis()[mdIdx];
+      float dz = miniDoubletsBuild.dzs()[mdIdx];
+      float k2Rinv1GeVf = (2.99792458e-3 * 3.8) / 2;
+      float pt = anchor_hit.rt() * k2Rinv1GeVf / sin(dphichange);
+      ana.tx->pushbackToBranch<float>("md_pt", pt);
       ana.tx->pushbackToBranch<float>("md_dphichange", dphichange);
       ana.tx->pushbackToBranch<float>("md_dphi", dphi);
       ana.tx->pushbackToBranch<float>("md_dz", dz);
@@ -1219,11 +1220,9 @@ std::map<unsigned int, unsigned int> setLineSegmentBranches(LSTEvent* event,
       float zLo = segments.zLos()[lsIdx];
       float rtHi = segments.rtHis()[lsIdx];
       float rtLo = segments.rtLos()[lsIdx];
-      float dAlphaInner = segments.dAlphaInners()[lsIdx];
-      float dAlphaOuter = segments.dAlphaOuters()[lsIdx];
-      float dAlphaInnerOuter = segments.dAlphaInnerOuters()[lsIdx];
       float dPhi = segments.dPhis()[lsIdx];
       // not stored for pixel segments
+      float chi2 = isPLS ? -999.f : segments.chi2s()[lsIdx];
       float dPhiChange = isPLS ? -999.f : segments.dPhiChanges()[lsIdx];
 #endif
 
@@ -1242,9 +1241,7 @@ std::map<unsigned int, unsigned int> setLineSegmentBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("ls_rtLos", rtLo);
       ana.tx->pushbackToBranch<float>("ls_dPhis", dPhi);
       ana.tx->pushbackToBranch<float>("ls_dPhiChanges", dPhiChange);
-      ana.tx->pushbackToBranch<float>("ls_dAlphaInners", dAlphaInner);
-      ana.tx->pushbackToBranch<float>("ls_dAlphaOuters", dAlphaOuter);
-      ana.tx->pushbackToBranch<float>("ls_dAlphaInnerOuters", dAlphaInnerOuter);
+      ana.tx->pushbackToBranch<float>("ls_chi2s", chi2);
 
 #endif
       if (ana.md_branches) {

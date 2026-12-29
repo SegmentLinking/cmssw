@@ -391,7 +391,7 @@ void run_lst() {
   const auto hasClustSize = trk.contains("ph2_clustSize");
   if (!hasClustSize)
     std::cerr << "WARNING: no ph2_clustSize in the input. The T3 DNN reads cluster widths of zero and accepts too many "
-                 "fake triplets."
+                 "fake triplets, and the direction test of the segments rejects some true ones."
               << std::endl;
   if (ana.verbose >= 1) {
     std::cout << "hasClustSize = " << hasClustSize << std::endl;
