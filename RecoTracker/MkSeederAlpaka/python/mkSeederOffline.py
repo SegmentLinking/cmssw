@@ -123,4 +123,76 @@ def customizeHighPtTripletStepForMkSeeder(process):
         setattr(process.lstInputProducer, k, v)
     for k, v in LST.items():
         setattr(process.lstProducer, k, v)
+    _rewireFullRecoSeedConsumers(process)
+    return process
+
+
+# full reconstruction (RECO, not in reconstruction_trackingOnly): the phase-2 electron seeding reads the legacy LST-input
+# seeds of the two iterations, (1) as the initial seeds of the ECAL-driven electron seeds (ElectronSeedProducer
+# initialSeedsVector, and newCombinedSeeds) and (2) in the seed-hit masks of the tripletElectron seeds (SeedClusterRemoverPhase2
+# chain initialStepSeedClusterMask (old mask highPtTripletStepClusters) -> highPtTripletStepSeedClusterMask ->
+# pixelPairStepSeedClusterMask). With the seeder, a copy of its seeds with their pixel hits, one per layer (<step>SeedsForElectrons,
+# like the legacy triplet / quadruplet seeds: the electron hit-pair matching assumes the two hits on different layers; the
+# ElectronSeed hit mask has 8 bits) takes the place of both: one mask from
+# them (no older mask: highPtTripletStepClusters is gone), then the detachedQuad one.
+_LEGACY_LST_SEEDS = ['initialStepSeeds', 'highPtTripletStepSeeds']
+_SEED_CONSUMERS = (('newCombinedSeeds', 'seedCollections'), ('ecalDrivenElectronSeeds', 'initialSeedsVector'),
+                   ('uncleanedOnlyElectronSeeds', 'initialSeedsVector'))
+ELECTRON_SEEDS = dict(pixelHitsOnly=cms.bool(True), oneHitPerLayer=cms.bool(True), maxHits=cms.uint32(8))
+
+
+def _addWith(process, ref, mods):
+    """add mods to every Task that holds the module ref (the reconstruction Tasks hold the electron seeding modules
+    directly, not only through electronSeedsSeqTask)"""
+    for task in list(process.tasks_().values()):
+        if ref.label_() in task.moduleNames():
+            task.add(*mods)
+
+
+def _rewireFullRecoSeedConsumers(process, step='highPtTripletStep'):
+    if not hasattr(process, 'electronSeedsSeqTask'):
+        return
+    seeds = step + 'SeedsForElectrons'
+    setattr(process, seeds, getattr(process, step + 'SeedsPixelsOnly').clone(**ELECTRON_SEEDS))
+    _addWith(process, process.initialStepSeedClusterMask, [getattr(process, seeds)])
+    for label, par in _SEED_CONSUMERS:
+        if not hasattr(process, label):
+            continue
+        mod = getattr(process, label)
+        old = _labels(getattr(mod, par))
+        if old[:2] != _LEGACY_LST_SEEDS:
+            raise RuntimeError('mkSeederOffline: %s.%s does not start with the legacy LST-input seeds: %s' % (label, par, old))
+        setattr(mod, par, cms.VInputTag([seeds] + list(getattr(mod, par))[2:]))
+    mask = process.initialStepSeedClusterMask
+    if mask.type_() != 'SeedClusterRemoverPhase2' or _labels([mask.trajectories]) != ['initialStepSeeds'] or \
+            _labels([process.pixelPairStepSeedClusterMask.oldClusterRemovalInfo]) != ['highPtTripletStepSeedClusterMask']:
+        raise RuntimeError('mkSeederOffline: unexpected phase-2 electron seed-hit mask chain')
+    mask.trajectories = seeds
+    mask.oldClusterRemovalInfo = ''
+    process.pixelPairStepSeedClusterMask.oldClusterRemovalInfo = 'initialStepSeedClusterMask'
+    for task in process.tasks_().values():
+        while task.remove(process.highPtTripletStepSeedClusterMask):
+            pass
+
+
+def customizeElectronSeedsWithLegacySeeds(process, step='highPtTripletStep'):
+    """Reference option (customise, after the modifier): the electron seeding with the legacy LST-input seeds as in the
+    configuration without the seeder; the legacy initialStep + highPtTripletStep seeding (and the seed-hit mask between
+    them) run on demand for the electrons only, so the electron inputs are those of .716 / .71601."""
+    seeds = step + 'SeedsForElectrons'
+    if not hasattr(process, seeds):
+        return process
+    for label, par in _SEED_CONSUMERS:
+        if hasattr(process, label):
+            mod = getattr(process, label)
+            old = _labels(getattr(mod, par))
+            if old[:1] != [seeds]:
+                raise RuntimeError('mkSeederOffline: %s.%s is not the seeder-wired list: %s' % (label, par, old))
+            setattr(mod, par, cms.VInputTag(_LEGACY_LST_SEEDS + list(getattr(mod, par))[1:]))
+    process.initialStepSeedClusterMask.trajectories = 'initialStepSeeds'
+    process.initialStepSeedClusterMask.oldClusterRemovalInfo = 'highPtTripletStepClusters'
+    process.pixelPairStepSeedClusterMask.oldClusterRemovalInfo = 'highPtTripletStepSeedClusterMask'
+    delattr(process, seeds)
+    _addWith(process, process.initialStepSeedClusterMask,
+             [process.highPtTripletStepSeedClusterMask] + [getattr(process, l) for ls in _LEGACY_SEEDING.values() for l in ls])
     return process

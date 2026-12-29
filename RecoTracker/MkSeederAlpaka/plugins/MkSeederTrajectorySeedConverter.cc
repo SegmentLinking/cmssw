@@ -3,6 +3,10 @@
 // state at the last hit converted by seedTsosOnLastHit(), clones of the hits' TrackingRecHits (by cluster
 // index). Also put: the selected seeds' rows in the seeder's products ("mkFitIndices": their positions in the mkFit
 // seeds of MkSeederSeedConverter, for the pixel tracks) and the scores of all seeds ("scores").
+// Optionally (pixelHitsOnly, maxHits, oneHitPerLayer) the seeds keep only their pixel hits / first hits / first hit per
+// layer, with the state propagated onto the last kept hit's module (e.g. the ECAL-driven electron seeding: pixel-hit seeds,
+// one hit per layer as its hit-pair matching assumes, at most 8 hits in its hit mask);
+// seeds left with fewer than two hits are dropped.
 
 #include <cmath>
 #include <cstdint>
@@ -85,6 +89,9 @@ public:
         propagatorAlongToken_{esConsumes(iConfig.getParameter<edm::ESInputTag>("propagatorAlong"))},
         propagatorOppositeToken_{esConsumes(iConfig.getParameter<edm::ESInputTag>("propagatorOpposite"))},
         propagateToSurface_{iConfig.getParameter<bool>("propagateToSurface")},
+        pixelHitsOnly_{iConfig.getParameter<bool>("pixelHitsOnly")},
+        maxHits_{iConfig.getParameter<unsigned int>("maxHits")},
+        oneHitPerLayer_{iConfig.getParameter<bool>("oneHitPerLayer")},
         seedsPutToken_{produces()},
         indicesPutToken_{produces("mkFitIndices")},
         scoresPutToken_{produces("scores")} {}
@@ -104,6 +111,15 @@ public:
     desc.add<edm::ESInputTag>("propagatorOpposite", edm::ESInputTag{"", "hltESPBwdAnalyticalPropagator"})
         ->setComment("The propagators of the state conversion (seedTsosOnLastHit)");
     desc.add<bool>("propagateToSurface", false)->setComment("Propagate the state onto the last hit's module surface");
+    desc.add<bool>("pixelHitsOnly", false)
+        ->setComment(
+            "Keep only the pixel hits of a seed (the state is then propagated onto the last kept hit's module)");
+    desc.add<unsigned int>("maxHits", 0)
+        ->setComment("Keep at most this many (inner) hits of a seed, 0 = all (the state as for pixelHitsOnly)");
+    desc.add<bool>("oneHitPerLayer", false)
+        ->setComment(
+            "Keep only the first hit on each layer (drop the second hit of module overlaps; the state as for "
+            "pixelHitsOnly): for consumers that assume one hit per layer, such as the electron pixel matching");
     descriptions.addWithDefaultLabel(desc);
   }
 
@@ -143,7 +159,7 @@ public:
     out.reserve(selected.size());
     std::vector<int> indices;
     indices.reserve(selected.size());
-    int nFailed = 0;
+    int nFailed = 0, nShort = 0;
     for (size_t s = 0; s < selected.size(); ++s) {
       // the hits are scattered in memory: those of the seed four ahead prefetched
       if (s + 4 < selected.size())
@@ -155,8 +171,24 @@ public:
         throw cms::Exception("LogicError") << "MkSeederTrajectorySeedConverter: seed " << i << " has no hits";
       edm::OwnVector<TrackingRecHit> recHits;
       recHits.reserve(nHits);
-      for (int k = 0; k < nHits; ++k)
+      int lastLayer = -1;
+      for (int k = 0; k < nHits; ++k) {
+        if (maxHits_ > 0 && recHits.size() >= maxHits_)
+          break;
+        const int layer = hits.hitLayers(i)(k);
+        if (pixelHitsOnly_ && !trackerInfo[layer].is_pixel())
+          continue;
+        // the hits are ordered along the track: overlap hits on one layer are adjacent
+        if (oneHitPerLayer_ && layer == lastLayer)
+          continue;
+        lastLayer = layer;
         recHits.push_back(hitOf(i, k)->clone());
+      }
+      const bool reduced = int(recHits.size()) < nHits;
+      if (reduced && recHits.size() < 2) {
+        ++nShort;
+        continue;
+      }
       const GeomDet *lastDet = recHits.back().det();
       if (lastDet == nullptr)
         throw cms::Exception("LogicError")
@@ -170,7 +202,11 @@ public:
       state.charge = states.charge(i);
       const mkfit::Track track(state, states.chi2(i), int(i), 0, nullptr);
       TrajectoryStateOnSurface tsos;
-      if (!seedTsosOnLastHit(track, *lastDet, magneticField, along, opposite, propagateToSurface_, tsos)) {
+      // a reduced seed's last kept hit is inside the state's (last) hit: propagated opposite to the momentum first
+      const bool converted =
+          reduced ? seedTsosOnLastHit(track, *lastDet, magneticField, opposite, along, true, tsos)
+                  : seedTsosOnLastHit(track, *lastDet, magneticField, along, opposite, propagateToSurface_, tsos);
+      if (!converted) {
         // the device found a state on the plane where the CMSSW propagation does not (float rounding): no seed
         ++nFailed;
         continue;
@@ -183,6 +219,9 @@ public:
     if (nFailed > 0)
       edm::LogWarning("MkSeederTrajectorySeedConverter")
           << nFailed << " of " << selected.size() << " selected seeds failed the state conversion and were dropped";
+    if (nShort > 0)
+      LogDebug("MkSeederTrajectorySeedConverter")
+          << nShort << " of " << selected.size() << " selected seeds have fewer than two hits to keep and were dropped";
     iEvent.emplace(seedsPutToken_, std::move(out));
     iEvent.emplace(indicesPutToken_, std::move(indices));
     iEvent.emplace(scoresPutToken_, std::move(allScores));
@@ -197,6 +236,9 @@ private:
   const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> magneticFieldToken_;
   const edm::ESGetToken<Propagator, TrackingComponentsRecord> propagatorAlongToken_, propagatorOppositeToken_;
   const bool propagateToSurface_;
+  const bool pixelHitsOnly_;
+  const unsigned int maxHits_;
+  const bool oneHitPerLayer_;
   const edm::EDPutTokenT<TrajectorySeedCollection> seedsPutToken_;
   const edm::EDPutTokenT<std::vector<int>> indicesPutToken_;
   const edm::EDPutTokenT<std::vector<float>> scoresPutToken_;
