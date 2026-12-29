@@ -147,8 +147,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       };
       // smallest prompt + displaced score of a T5, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.6602f, 0.6763f, 0.8005f, 0.8220f, 0.7213f, 0.7569f, 0.8616f, 0.9037f, 0.9383f, 0.9442f},
-          {0.6835f, 0.6647f, 0.6756f, 0.5549f, 0.4632f, 0.3046f, 0.6880f, 0.9032f, 0.8630f, 0.4608f}};
+          {0.7790f, 0.8010f, 0.8904f, 0.9144f, 0.8582f, 0.8726f, 0.9274f, 0.9493f, 0.9656f, 0.9704f},
+          {0.7038f, 0.6939f, 0.7025f, 0.5982f, 0.5863f, 0.4343f, 0.8181f, 0.9419f, 0.9184f, 0.6790f}};
     }  // namespace t5dnn
 
     namespace pt3dnn {

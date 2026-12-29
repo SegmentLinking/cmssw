@@ -92,6 +92,9 @@ for the held-out events of the samples above. A bin with fewer entries than its 
 bins have few entries: the cut rests on about ten fake T5s or less at |eta| > 2 and on less than a hundred prompt T4s
 at |eta| < 1.5, and can move a lot with the next training.
 
+The number of fake T5s was halved after the direction tests of the segments and T3s were added. The T5 DNN was not trained
+again, a retraining gave a lower displaced efficiency in QCD at the same number of fakes.
+
 For other samples the target has to be measured again:
 
 - `--targets samples --common-h <file>`: the reference is the DNN that made the training samples, with the cut in the
