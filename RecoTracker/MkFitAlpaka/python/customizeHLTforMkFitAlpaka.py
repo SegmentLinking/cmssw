@@ -46,10 +46,11 @@ _CPE_GENERIC_SUPPORTED = {
 _CPE_LORENTZ_DEFAULTS = {'useLAFromDB': True, 'lAOffset': 0., 'lAWidthBPix': 0., 'lAWidthFPix': 0.,
                          'doLorentzFromAlignment': False, 'useLAWidthFromDB': True, 'Alpha2Order': True}
 # parameters of the menu MkFitFitProducer the device fit honours ('config' only when it is ITERATION_CONFIG); any other
-# non-default value refuses the swap
+# non-default value refuses the swap. The outlier rejection of the MkFitCore final fit (cms-sw#52751: estimateCut,
+# maxNumberOfOutliers, maxFractionOutliers) is passed to the device fit.
 _FIT_HONOURED = {'tracks', 'eventOfHits', 'mkFitPixelHits', 'pixelCPE', 'candCutSel', 'candMinPtCut',
                  'candMinNHitsCut', 'candMinPtRelaxedCut', 'candMinAbsEtaForRelaxedCut', 'mkFitSilent',
-                 'limitConcurrency', 'mightGet'}
+                 'limitConcurrency', 'mightGet', 'estimateCut', 'maxNumberOfOutliers', 'maxFractionOutliers'}
 # MkFitProducer building routines the device implements (MkFinderV2p2); its tunings come with the iteration config, so
 # the device module needs only the name
 _BUILDING_ROUTINES = ('v2p2',)
@@ -157,6 +158,10 @@ def _checkMkFitBuildConfig(mkf):
     if bad:
         raise RuntimeError('customizeHLTforMkFitAlpaka: %s is outside the supported configuration: %s'
                            % (mkf.label_(), '; '.join(bad)))
+
+
+def _menuValue(pset, name, default):
+    return getattr(pset, name).value() if hasattr(pset, name) else default
 
 
 def _checkMkFitFitConfig(menu):
@@ -359,7 +364,11 @@ def _deviceFit(process):
                          esData=cms.ESInputTag('', ES_LABEL), candCutSel=menu.candCutSel,
                          candMinPtCut=menu.candMinPtCut, candMinNHitsCut=menu.candMinNHitsCut,
                          candMinPtRelaxedCut=menu.candMinPtRelaxedCut,
-                         candMinAbsEtaForRelaxedCut=menu.candMinAbsEtaForRelaxedCut, cpe=cms.bool(True),
+                         candMinAbsEtaForRelaxedCut=menu.candMinAbsEtaForRelaxedCut,
+                         estimateCut=cms.double(_menuValue(menu, 'estimateCut', 20.)),
+                         maxNumberOfOutliers=cms.int32(_menuValue(menu, 'maxNumberOfOutliers', 3)),
+                         maxFractionOutliers=cms.double(_menuValue(menu, 'maxFractionOutliers', 0.3)),
+                         cpe=cms.bool(True),
                          storeHitStates=cms.bool(getattr(menu, 'storeHitStates', cms.bool(False)).value()),
                          cpeTables=cms.string(CPE_ES_LABEL), pixelClusters=clusters,
                          pixelClustersSoA=cms.InputTag(clusterModule.src.getModuleLabel()))

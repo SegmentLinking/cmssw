@@ -36,6 +36,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
     MPlex5V<N>* updPar = nullptr;
     MPlex5S<N>* updErr = nullptr;
     MPlexQI<N>* pzSign = nullptr;
+    // the measurement in the local frame (x, y and covariance, after the CPE): the final fit's outlier test
+    MPlex2V<N>* measPar = nullptr;
+    MPlex2S<N>* measErr = nullptr;
   };
 
   template <idx_t N>
@@ -313,7 +316,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
 
   //============================================================================
   // kalmanOperationPlaneLocal, with joseph and localStates final_fit::update_on_plane. bField: the field constants for
-  // use_param_b_field. kPredOut: localStates may ask for the predicted state.
+  // use_param_b_field. kPredOut: localStates may ask for the predicted state and the measurement.
   //============================================================================
 
   template <idx_t N, typename TCpe = NoCpe, bool kPredOut = false>
@@ -369,6 +372,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev {
             *localStates->predPar = L.lp;
           if (localStates->predErr)
             *localStates->predErr = L.err;
+          if (localStates->measPar)
+            *localStates->measPar = M.par;
+          if (localStates->measErr)
+            *localStates->measErr = M.err;
         }
         if (localStates->updPar)
           *localStates->updPar = U.lp;

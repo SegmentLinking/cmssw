@@ -134,8 +134,16 @@ def runScenario(scenario):
         checkNoHostCopies(process, menu + ' with the procModifier')
     elif scenario == 'customise':
         # --customise on a menu loaded without procModifiers; a second application changes nothing
+        menuFit = getattr(menuProcess(MENUS[0]), mkFitAlpaka.FIT)
+        menuOutliers = (menuFit.estimateCut.value(), menuFit.maxNumberOfOutliers.value(),
+                        menuFit.maxFractionOutliers.value())
         process = mkFitAlpaka.customizeHLTforMkFitAlpaka(menuProcess(MENUS[0]))
         checkDeviceChain(process, MENUS[0] + ' with --customise')
+        # the menu fit's outlier rejection (cms-sw#52751) reaches the device fit
+        fit = getattr(process, mkFitAlpaka.FIT_DEVICE)
+        outliers = (fit.estimateCut.value(), fit.maxNumberOfOutliers.value(), fit.maxFractionOutliers.value())
+        check(outliers == menuOutliers, MENUS[0] + ' with --customise: device fit outlier rejection %s (menu %s)'
+              % (outliers, menuOutliers))
         dump = process.dumpPython()
         checkDeviceChain(mkFitAlpaka.customizeHLTforMkFitAlpaka(process), MENUS[0] + ' customised twice')
         check(process.dumpPython() == dump, MENUS[0] + ' customised twice: configuration unchanged')

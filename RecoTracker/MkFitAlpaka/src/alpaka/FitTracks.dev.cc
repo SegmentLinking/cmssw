@@ -1,6 +1,7 @@
 // Device mkFit final fit: kernel instantiation and launch. See src/alpaka/fit/FitKernels.h.
 
 #include <cstdint>
+#include <optional>
 #include <type_traits>
 
 #include <alpaka/alpaka.hpp>
@@ -49,7 +50,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
                    ::mkfitdev::cpe::CpeTables cpe,
                    const ::mkfitdev::cpe::ClusterCpe* clusters,
                    const int32_t* nTracksDev,
-                   ::mkfitdev::TrackHitStates* hitStates) {
+                   ::mkfitdev::TrackHitStates* hitStates,
+                   FitOptions const& options) {
     if (nTracks <= 0)
       return;
     const int stride = nTracks;
@@ -59,7 +61,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
     auto chi2b = make_device_buffer<float[]>(queue, nHitSlots);
     auto order = make_device_buffer<int16_t[]>(queue, nHitSlots);
     auto meta = make_device_buffer<int32_t[]>(queue, 3 * stride);
-    const FitScratch sc{key.data(), chi2f.data(), chi2b.data(), order.data(), meta.data(), stride, hitStates};
+    FitScratch sc{key.data(), chi2f.data(), chi2b.data(), order.data(), meta.data(), stride, hitStates};
+    // the outlier test: the combined chi2 per backward step and the forward predicted local states (capacity x
+    // kMaxTrkHits slots of kLocalStateFloats)
+    std::optional<cms::alpakatools::device_buffer<Device, float[]>> chi2c, fwdPred;
+    if (options.estimateCut > 0.f) {
+      chi2c.emplace(make_device_buffer<float[]>(queue, nHitSlots));
+      fwdPred.emplace(make_device_buffer<float[]>(queue, nHitSlots * kLocalStateFloats));
+      sc.chi2c = chi2c->data();
+      sc.fwdPred = fwdPred->data();
+      sc.nStrided = static_cast<int>(nHitSlots);
+      sc.estimateCut = options.estimateCut;
+      sc.maxOutliers = options.maxOutliers;
+      sc.maxFraction = options.maxFraction;
+    }
     const FitHitAccess ha{es, hits, nPixel, cpe, clusters};
     if constexpr (kNN == 1) {
       // GPU: one thread per track, the fit split into stage kernels

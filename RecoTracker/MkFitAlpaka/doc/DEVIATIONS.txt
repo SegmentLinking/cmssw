@@ -52,6 +52,12 @@ Seed hit order: equal sort keys in input order
     lists of up to 16 hits; in longer lists their order is libstdc++'s introsort order.
   Device: equal keys in input order for any list length (a rank within each LST logical layer in the seed hand-off).
 
+Final fit: refits after an outlier removal one track at a time
+  Reference: MkFitCore refits the tracks that lost a hit in Matriplex groups of the same hit count, and tests them
+    again (estimateCut / maxNumberOfOutliers / maxFractionOutliers, cms-sw#52751).
+  Device: the same outlier test and removal; the refits run per track (N = 1), so the arithmetic of a refit can differ
+    at rounding level from the grouped host refit.
+
 Not a physics difference, but different products: no TrajectorySeed collection is made (hltInitialStepTracks has a
 null seedRef in its TrackExtra and SeedStopInfo sized by the seed count); the state at the beam line comes from the
 device (MkFitAlpakaOutConvStateProducer, the host TSCBLBuilderNoMaterial for the rows outside the closed-form field

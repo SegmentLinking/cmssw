@@ -31,9 +31,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
   using ::mkfitdev::HitSoAConstView;
   using ::mkfitdev::TrackSoAView;
 
+  // Number of floats of a local state (5 parameters, 15 covariance elements in the lower-triangle order).
+  constexpr int kLocalStateFloats = 20;
+
   // Per-thread scratch in global memory, element (h, t) at h * stride + t (coalesced across tracks).
   struct FitScratch {
-    float* key;      // reFitIndices sort key, then the outlier scorer
+    float* key;      // reFitIndices sort key
     float* chi2f;    // per fwd step chi2 (MkFitCore chi2fwd)
     float* chi2b;    // per bkw step chi2 (MkFitCore chi2bkwd)
     int16_t* order;  // reFitIndices output: positions in the hit list, ascending key
@@ -42,7 +45,40 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
     // the per-hit states (storeHitStates, kStates) of track t: hitStates[t]; between the passes of a fit, the entry
     // of a fitted hit holds the forward updated local state there (MkFitter m_fwdLocPar / m_fwdLocErr / m_fwdPzSign)
     ::mkfitdev::TrackHitStates* hitStates = nullptr;
+    // the outlier test (MkBuilder::fit_tracks after cms-sw#52751, MkFitFitProducer estimateCut / maxNumberOfOutliers /
+    // maxFractionOutliers; estimateCut <= 0: off): per backward step the chi2 of the hit against the combination of the
+    // forward and the backward prediction (MkFitCore chi2comb), and the forward predicted local state at each forward
+    // step (slot h * stride + t, float k of a slot at k * nStrided + slot, coalesced across tracks)
+    float* chi2c = nullptr;
+    float* fwdPred = nullptr;
+    int nStrided = 0;  // stride * kMaxTrkHits
+    float estimateCut = 0.f;
+    int maxOutliers = 3;
+    float maxFraction = 0.3f;
+
+    ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE bool outlierTest() const { return estimateCut > 0.f; }
+    ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE int elem(int slot, int k) const { return k * nStrided + slot; }
   };
+
+  // a local state (MPlex5V, MPlex5S lane n) to / from the 20 floats of a scratch slot
+  template <idx_t N>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void storeLocal(
+      FitScratch const& sc, float* base, int slot, const MPlex5V<N>& lp, const MPlex5S<N>& le, int n) {
+    for (int i = 0; i < 5; ++i) {
+      base[sc.elem(slot, i)] = lp.constAt(n, i, 0);
+      for (int j = 0; j <= i; ++j)
+        base[sc.elem(slot, 5 + i * (i + 1) / 2 + j)] = le.constAt(n, i, j);
+    }
+  }
+  template <idx_t N>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void loadLocal(
+      FitScratch const& sc, const float* base, int slot, MPlex5V<N>& lp, MPlex5S<N>& le, int n) {
+    for (int i = 0; i < 5; ++i) {
+      lp.At(n, i, 0) = base[sc.elem(slot, i)];
+      for (int j = 0; j <= i; ++j)
+        le.At(n, i, j) = base[sc.elem(slot, 5 + i * (i + 1) / 2 + j)];
+    }
+  }
 
   struct FitHitAccess {
     ESView es;
@@ -210,9 +246,51 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
     }
   }
 
+  // The outlier test's chi2 at backward step h (MkFitter::bkReFitFitTracks chi2comb): between the two end hits the chi2
+  // of the hit against the combination of the forward and the backward predicted state (neither uses the hit, as
+  // KFTrajectorySmoother); at the ends, or where the combination fails, the backward chi2.
+  template <idx_t N>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void combinedChi2(FitScratch const& sc,
+                                                   const int (&tl)[N],
+                                                   const int (&nl)[N],
+                                                   const int nProc,
+                                                   const int h,
+                                                   const bool combine,
+                                                   const MPlex5V<N>& bkPredPar,
+                                                   const MPlex5S<N>& bkPredErr,
+                                                   const MPlex2V<N>& measPar,
+                                                   const MPlex2S<N>& measErr,
+                                                   const MPlexQF<N>& bkChi2) {
+    MPlex5V<N> fPar, sPar;
+    MPlex5S<N> fErr, sErr;
+    MPlexQI<N> ok(0);
+    if (combine) {
+      for (int s = 0; s < N; ++s) {
+        const int sl = s < nProc ? s : 0;
+        loadLocal(sc, sc.fwdPred, (nl[sl] - 1 - h) * sc.stride + tl[sl], fPar, fErr, s);
+      }
+      final_fit::smooth_local_states(fPar, fErr, bkPredPar, bkPredErr, sPar, sErr, ok, nProc);
+    }
+    for (int s = 0; s < nProc; ++s) {
+      float c = bkChi2.constAt(s, 0, 0);
+      if (combine) {
+        const float r0 = measPar.constAt(s, 0, 0) - sPar.constAt(s, 3, 0);
+        const float r1 = measPar.constAt(s, 1, 0) - sPar.constAt(s, 4, 0);
+        const float s00 = measErr.constAt(s, 0, 0) + sErr.constAt(s, 3, 3);
+        const float s01 = measErr.constAt(s, 0, 1) + sErr.constAt(s, 3, 4);
+        const float s11 = measErr.constAt(s, 1, 1) + sErr.constAt(s, 4, 4);
+        const float det = s00 * s11 - s01 * s01;
+        if (ok.constAt(s, 0, 0) && det > 0.f)
+          c = (r0 * r0 * s11 - 2.f * r0 * r1 * s01 + r1 * r1 * s00) / det;
+      }
+      sc.chi2c[h * sc.stride + tl[s]] = c;
+    }
+  }
+
   // MkFitter::fwdFitFitTracks / bkReFitFitTracks + reFitOutputTracks: no material on a pass's first hit, no charge
   // write-back, a non-finite chi2 keeps the old state (failed fit after bkw); kBkw a template: fwd skips sub-step code.
-  // kStates: the per-hit states (storeHitStates) in sc.hitStates.
+  // kStates: the per-hit states (storeHitStates) in sc.hitStates. With the outlier test (sc.outlierTest()) the forward
+  // pass keeps its predicted local states, the backward pass computes the combined chi2 (combinedChi2).
   template <idx_t N, bool kCpe, bool kBkw, bool kStates>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void fitDirection(FitHitAccess const& ha,
                                                    PropagationFlags const& pfIn,
@@ -279,18 +357,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
       }
     }
     LocalStatesOut<N> loc;
-    MPlex5V<N> lPar;
-    MPlex5S<N> lErr;
+    MPlex5V<N> lPar, pPar;
+    MPlex5S<N> lErr, pErr;
     MPlexQI<N> lPz;
+    MPlex2V<N> mPar;
+    MPlex2S<N> mErr;
+    const bool outlierTest = sc.outlierTest();
     for (int h = 0; h < nFH; ++h) {
       const bool innermost = bkw && h == nFH - 1;
       const bool outermost = bkw ? h == 0 : h == nFH - 1;
+      // the outlier test of the hits between the two ends: the backward prediction and the measurement
+      const bool combine = bkw && outlierTest && !outermost && !innermost;
       // the updated local state at the outermost hit (MkFitter keepLoc / keepBkLoc); with the per-hit states at every
-      // hit, the backward pass's predicted one between the end hits
+      // hit, the backward pass's predicted one between the end hits (also for the outlier test)
       loc = LocalStatesOut<N>{};
       const LocalStatesOut<N>* locPtr = nullptr;
-      if (kStates || outermost) {
-        if (kStates && bkw && !outermost && !innermost) {
+      if (kStates || outermost || combine) {
+        if ((kStates || combine) && bkw && !outermost && !innermost) {
           loc.predPar = &lPar;
           loc.predErr = &lErr;
         } else {
@@ -298,6 +381,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
           loc.updErr = &lErr;
         }
         loc.pzSign = &lPz;
+        locPtr = &loc;
+      }
+      if (combine) {
+        loc.measPar = &mPar;
+        loc.measErr = &mErr;
+      }
+      if (!bkw && outlierTest) {
+        // the forward predicted state at each hit, for the combination in the backward pass (MkFitter m_fwdPredPar)
+        loc.predPar = &pPar;
+        loc.predErr = &pErr;
         locPtr = &loc;
       }
       for (int s = 0; s < N; ++s) {
@@ -338,28 +431,32 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
       }
 
       // final_fit::propagate_update; the backward pass (pass.n_sub = bkw_sub_steps) sub-steps the lanes off their plane
-      final_fit::propagate_update<N, CpeT, bkw, bkw && kStates>(errA,
-                                                                parA,
-                                                                chg,
-                                                                msErr,
-                                                                msPar,
-                                                                norm,
-                                                                dir,
-                                                                pnt,
-                                                                errB,
-                                                                parB,
-                                                                failFlag,
-                                                                outChi2,
-                                                                nProc,
-                                                                pf,
-                                                                bkw ? rc.bkwSubSteps : 1,
-                                                                &noMat,
-                                                                cpeObj,
-                                                                matRadlPtr,
-                                                                matBbxiPtr,
-                                                                msRefPtr,
-                                                                locPtr);
+      final_fit::propagate_update<N, CpeT, bkw, true>(errA,
+                                                      parA,
+                                                      chg,
+                                                      msErr,
+                                                      msPar,
+                                                      norm,
+                                                      dir,
+                                                      pnt,
+                                                      errB,
+                                                      parB,
+                                                      failFlag,
+                                                      outChi2,
+                                                      nProc,
+                                                      pf,
+                                                      bkw ? rc.bkwSubSteps : 1,
+                                                      &noMat,
+                                                      cpeObj,
+                                                      matRadlPtr,
+                                                      matBbxiPtr,
+                                                      msRefPtr,
+                                                      locPtr);
       if constexpr (!bkw) {
+        if (outlierTest) {
+          for (int s = 0; s < nProc; ++s)
+            storeLocal(sc, sc.fwdPred, h * sc.stride + tl[s], pPar, pErr, s);
+        }
         if constexpr (kStates) {
           // the forward updated state, kept in the hit's entry for the backward pass
           for (int s = 0; s < nProc; ++s) {
@@ -397,6 +494,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
           }
         }
       }
+      if constexpr (bkw) {
+        if (outlierTest)
+          combinedChi2(sc, tl, nl, nProc, h, combine, lPar, lErr, mPar, mErr, outChi2);
+      }
       if constexpr (bkw && kStates)
         storeHitStates(sc, tl, nProc, h, nFH, lPar, lErr, lPz, outChi2);
       errA = errB;
@@ -421,59 +522,42 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::mkfitdev::fit {
     }
   }
 
-  // MkBuilder::fit_tracks outlier block for one track, as MkFitCore's walk of a std::multimap keyed by -scorer; returns
-  // the hits removed. An outlier kept by the minimum hit count with no other hit removed is a failed fit (chi2 = -1).
-  constexpr float kEndHitChi2Cut = 20.f;
+  // MkBuilder::fit_tracks outlier test for one track (cms-sw#52751, as KFFittingSmoother): the chi2 of each hit
+  // against the prediction from all other hits (the backward chi2 of the innermost hit, the forward chi2 of the
+  // outermost one, the combined chi2 in between); with outliers, a track of 3 hits is a failed fit (chi2 = -1), else
+  // the worst outlier is removed, or the outermost hit if there are too many. Returns the hits removed (0 or 1).
   ALPAKA_FN_ACC ALPAKA_FN_INLINE int removeOutliers(TrackSoAView trk, int t, FitScratch const& sc, int nFH) {
-    float* scorer = sc.key;  // the sort keys are no longer needed
+    if (!sc.outlierTest())
+      return 0;
+    int nbad = 0, worst = -1;
+    float worstChi2 = 0.f;
     for (int j = 0; j < nFH; ++j) {
-      float& chi2Fwd = sc.chi2f[j * sc.stride + t];
-      float& chi2Bkwd = sc.chi2b[(nFH - 1 - j) * sc.stride + t];
-      if (!::mkfitdev::isFinite(chi2Fwd))
-        chi2Fwd = 1000000;
-      if (!::mkfitdev::isFinite(chi2Bkwd))
-        chi2Bkwd = 1000000;
-      scorer[j * sc.stride + t] = chi2Fwd + chi2Bkwd;
-    }
-    float pt = 1.f / trk[t].params().v[3];  // Track::pT() of the refitted state
-    pt = pt < 0.f ? -pt : pt;
-    // the hits passing the cut, as a bit mask (nFH <= kMaxTrkHits = 64)
-    uint64_t passMask = 0;
-    for (int j = 0; j < nFH; ++j) {
-      const float sj = scorer[j * sc.stride + t];
-      const float chi2Fwd = sc.chi2f[j * sc.stride + t];
-      const float chi2Bkwd = sc.chi2b[(nFH - 1 - j) * sc.stride + t];
-      if ((j == 0 && chi2Bkwd > kEndHitChi2Cut) || (j == nFH - 1 && chi2Fwd > kEndHitChi2Cut) ||
-          (pt > 1 && sj > 20 && chi2Fwd > 8 && chi2Bkwd > 8) || (pt <= 1 && sj > 15 && chi2Fwd > 7 && chi2Bkwd > 7))
-        passMask |= uint64_t(1) << j;
-    }
-    // a passing hit is removed when fewer than nFH - 3 passing hits precede it in the walk (removals so far)
-    int nRemoved = 0;
-    bool blocked = false;
-    for (int j = 0; j < nFH; ++j) {
-      if (!(passMask >> j & 1))
-        continue;
-      const float kj = -scorer[j * sc.stride + t];
-      int rank = 0;  // position in the multimap walk among passing entries
-      for (int j2 = 0; j2 < nFH; ++j2) {
-        const float k2 = -scorer[j2 * sc.stride + t];
-        if ((passMask >> j2 & 1) && (k2 < kj || (k2 == kj && j2 < j)))
-          ++rank;
+      const int jBkw = (nFH - 1 - j) * sc.stride + t;  // the same hit in the backward pass
+      float chi2 = j == 0 ? sc.chi2b[jBkw] : j == nFH - 1 ? sc.chi2f[j * sc.stride + t] : sc.chi2c[jBkw];
+      if (!::mkfitdev::isFinite(chi2))
+        chi2 = 1.e6f;
+      if (chi2 > sc.estimateCut) {
+        ++nbad;
+        if (chi2 > worstChi2) {
+          worstChi2 = chi2;
+          worst = j;
+        }
       }
-      if (rank >= nFH - 3) {
-        blocked = true;  // 3 hits is the minimum
-        continue;
-      }
-      // removeHit(sortedIdxs[nFH - 1 - j]): sortedIdxs = reFitIndices output (first nFH entries)
-      const int m = sc.order[(nFH - 1 - j) * sc.stride + t];
-      auto& hot = trk[t].hits().hot[m];
-      hot.index = ::mkfitdev::fitOutlierIdx(hot.index);
-      trk[t].nFoundHits() = trk[t].nFoundHits() - 1;
-      ++nRemoved;
     }
-    if (blocked && nRemoved == 0)
+    if (nbad == 0)
+      return 0;
+    if (nFH <= 3) {
       trk[t].chi2() = -1.f;
-    return nRemoved;
+      return 0;
+    }
+    if (nbad > sc.maxOutliers || nbad > sc.maxFraction * nFH)
+      worst = nFH - 1;
+    // removeHit(sortedIdxs[nFH - 1 - worst]): sortedIdxs = reFitIndices output (first nFH entries)
+    const int m = sc.order[(nFH - 1 - worst) * sc.stride + t];
+    auto& hot = trk[t].hits().hot[m];
+    hot.index = ::mkfitdev::fitOutlierIdx(hot.index);
+    trk[t].nFoundHits() = trk[t].nFoundHits() - 1;
+    return 1;
   }
 
   // MkBuilder::fit_tracks: TrackerInfo::prop_config().final_fit_pflags and the final fit's FinalFitFlags from the ES

@@ -1,5 +1,6 @@
-// The mkFit final fit on the device in place of MkFitFitProducer (candCutSel, then the fit); produce() does not block
-// on device work except with clusterSource "tracks" (CPU backends), which computes only the selected hits' CPE inputs.
+// The mkFit final fit on the device in place of MkFitFitProducer (candCutSel, then the fit, with its outlier
+// rejection); produce() does not block on device work except with clusterSource "tracks" (CPU backends), which computes
+// only the selected hits' CPE inputs.
 
 #include <algorithm>
 #include <cstdint>
@@ -69,7 +70,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           putToken_{produces()},
           statusToken_{produces()},
           useCpe_{iConfig.getParameter<bool>("cpe")},
-          storeHitStates_{iConfig.getParameter<bool>("storeHitStates")} {
+          storeHitStates_{iConfig.getParameter<bool>("storeHitStates")},
+          fitOptions_{float(iConfig.getParameter<double>("estimateCut")),
+                      iConfig.getParameter<int>("maxNumberOfOutliers"),
+                      float(iConfig.getParameter<double>("maxFractionOutliers"))} {
       if (storeHitStates_)
         hitStatesToken_ = produces();
       if (auto const& queueTag = iConfig.getParameter<edm::InputTag>("eventOfHitsQueue"); !queueTag.label().empty())
@@ -118,6 +122,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<int>("candMinNHitsCut", 0);
       desc.add<double>("candMinPtRelaxedCut", 0);
       desc.add<double>("candMinAbsEtaForRelaxedCut", 0);
+      desc.add<double>("estimateCut", 20.)
+          ->setComment(
+              "outlier rejection of the final fit (MkFitFitProducer): a hit with a chi2 against the prediction from "
+              "the other hits above this is an outlier; <= 0: no outlier rejection");
+      desc.add<int>("maxNumberOfOutliers", 3)->setComment("with more outliers than this, remove the outermost hit");
+      desc.add<double>("maxFractionOutliers", 0.3)
+          ->setComment("with more outliers than this fraction of the hits, remove the outermost hit");
       desc.add<bool>("cpe", true)
           ->setComment("device PixelCPEGeneric with track angles (as MkFitFitProducer); false = no-CPE");
       desc.add<std::string>("cpeTables", "MkFitAlpakaFitCpe");
@@ -206,7 +217,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                  dCpe,
                                  clus.rows,
                                  &out.view().nTracks(),
-                                 hitStates ? hitStates->view().metadata().addressOf_hitStates() : nullptr);
+                                 hitStates ? hitStates->view().metadata().addressOf_hitStates() : nullptr,
+                                 fitOptions_);
       {
         mkfitdev::StatusSources src;
         src.add(&dCounters.data()->nOverflow, ::mkfitdev::kFitOverflow);
@@ -253,6 +265,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const device::EDPutToken<mkfitdev::MkFitStatusDeviceObject> statusToken_;
     const bool useCpe_;
     const bool storeHitStates_;
+    const mkfitdev::fit::FitOptions fitOptions_;
     device::EDPutToken<mkfitdev::TrackHitStatesDeviceCollection> hitStatesToken_;
     ::mkfitdev::handoff::CandCutSel sel_;
     edm::EDGetTokenT<edmNew::DetSetVector<SiPixelCluster>> clusterCollToken_;

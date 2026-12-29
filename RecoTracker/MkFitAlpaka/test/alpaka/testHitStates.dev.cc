@@ -238,7 +238,9 @@ int main(int argc, char** argv) {
                                   {},
                                   nullptr,
                                   nullptr,
-                                  dStates.view().metadata().addressOf_hitStates());
+                                  dStates.view().metadata().addressOf_hitStates(),
+                                  // MkBuilder::FitOutlierRejection's defaults, as in the reference
+                                  dev::mkfitdev::fit::FitOptions{20.f, 3, 0.3f});
 
   PortableHostCollection<mkfitdev::TrackSoA> gotTracks(queue, nTracks);
   PortableHostCollection<mkfitdev::TrackHitStatesSoA> gotStates(queue, nTracks);
