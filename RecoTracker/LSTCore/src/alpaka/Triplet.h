@@ -155,20 +155,24 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return best;
   }
 
-  // T3 DNN inputs beyond the anchor hits, on the circle through the three anchors.
+  // Largest direction pull that two of the three mini-doublets of a T3 may have.
+  HOST_DEVICE_CONSTANT float kMaxSecondDirectionPull = 6.f;
+
+  // Direction test: false if the mini-doublets do not point along the circle through the three anchors. One wrong second
+  // hit is allowed, so the second largest pull decides. T3s that pass get the DNN inputs beyond the anchor hits.
   template <alpaka::concepts::Acc TAcc>
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE dnn::t3dnn::ExtraFeatures computeT3DnnFeatures(
-      TAcc const& acc,
-      ModulesConst modules,
-      MiniDoubletsConst mds,
-      MiniDoubletsOccupancyConst mdOccupancy,
-      SegmentsConst segments,
-      T3Surroundings const& around,
-      const T3HitCoords& hits,
-      const uint16_t (&lm)[Params_T3::kLayers],
-      const unsigned int (&md)[Params_T3::kLayers],
-      const float cx,
-      const float cy) {
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passDirectionTestAndFillFeatures(TAcc const& acc,
+                                                                       ModulesConst modules,
+                                                                       MiniDoubletsConst mds,
+                                                                       MiniDoubletsOccupancyConst mdOccupancy,
+                                                                       SegmentsConst segments,
+                                                                       T3Surroundings const& around,
+                                                                       const T3HitCoords& hits,
+                                                                       const uint16_t (&lm)[Params_T3::kLayers],
+                                                                       const unsigned int (&md)[Params_T3::kLayers],
+                                                                       const float cx,
+                                                                       const float cy,
+                                                                       dnn::t3dnn::ExtraFeatures& feat) {
     const float chx = hits.x3 - hits.x1, chy = hits.y3 - hits.y1;
     const float chord = alpaka::math::sqrt(acc, chx * chx + chy * chy);
     const float chordIn =
@@ -178,11 +182,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const float cotTheta = (hits.z3 - hits.z1) / arcLength(acc, chord, radiusAtFirstAnchor);
     const float rzResidual = hits.z2 - hits.z1 - cotTheta * arcLength(acc, chordIn, radiusAtFirstAnchor);
 
-    dnn::t3dnn::ExtraFeatures feat;
+    float pull[Params_T3::kLayers];
+    for (int i = 0; i < Params_T3::kLayers; ++i)
+      pull[i] = mdDirectionPull(acc, modules, mds, lm[i], md[i], cx, cy, chx, chy, chord, cotTheta);
+    const float secondLargest =
+        alpaka::math::max(acc,
+                          alpaka::math::min(acc, pull[0], pull[1]),
+                          alpaka::math::min(acc, alpaka::math::max(acc, pull[0], pull[1]), pull[2]));
+    if (!(secondLargest < kMaxSecondDirectionPull))
+      return false;
+
     feat.hitSharing = 1.f;
     for (int i = 0; i < Params_T3::kLayers; ++i) {
-      feat.mdDirW[i] =
-          mdDirectionWeight(acc, mdDirectionPull(acc, modules, mds, lm[i], md[i], cx, cy, chx, chy, chord, cotTheta));
+      feat.mdDirW[i] = mdDirectionWeight(acc, pull[i]);
       feat.nMDMod[i] = mdOccupancy.nMDs()[lm[i]];
       for (int j = 0; j < Params_MD::kHits; ++j)
         feat.clustSize[Params_MD::kHits * i + j] = mds.clustSize()[md[i]][j];
@@ -193,7 +205,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     feat.dcaXY = alpaka::math::abs(acc, alpaka::math::sqrt(acc, cx * cx + cy * cy) - radiusAtFirstAnchor);
     feat.inwardChi2 =
         inwardContinuationChi2(acc, modules, mds, segments, around, hits, lm, md[0], cx, cy, radiusAtFirstAnchor);
-    return feat;
+    return true;
   }
 
   template <alpaka::concepts::Acc TAcc>
@@ -244,17 +256,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                              segments.outerLowerModuleIndices()[innerSegmentIndex],
                                                              segments.outerLowerModuleIndices()[outerSegmentIndex]};
     const unsigned int mdIndices[Params_T3::kLayers] = {firstMDIndex, secondMDIndex, thirdMDIndex};
-    t3Feat = computeT3DnnFeatures(acc,
-                                  modules,
-                                  mds,
-                                  mdOccupancy,
-                                  segments,
-                                  around,
-                                  hitCoords,
-                                  lowerModuleIndices,
-                                  mdIndices,
-                                  circleCenterX,
-                                  circleCenterY);
+    if (!passDirectionTestAndFillFeatures(acc,
+                                          modules,
+                                          mds,
+                                          mdOccupancy,
+                                          segments,
+                                          around,
+                                          hitCoords,
+                                          lowerModuleIndices,
+                                          mdIndices,
+                                          circleCenterX,
+                                          circleCenterY,
+                                          t3Feat))
+      return false;
 
     bool inference = lst::t3dnn::runInference(
         acc, mds, firstMDIndex, secondMDIndex, thirdMDIndex, circleRadius, betaIn, t3Feat, t3Scores);

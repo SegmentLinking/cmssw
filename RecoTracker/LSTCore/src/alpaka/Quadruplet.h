@@ -93,6 +93,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     quadruplets.regressionCenterY()[quadrupletIndex] = regressionCenterY;
   };
 
+  // Largest direction pull that a mini-doublet of a T4 may have.
+  HOST_DEVICE_CONSTANT float kMaxT4DirectionPull = 6.f;
+
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool runQuadrupletDefaultAlgo(TAcc const& acc,
                                                                ModulesConst modules,
@@ -192,8 +195,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     const auto t4Feat = computeDnnFeatures<Params_T4::kLayers, 0, 1, 3, 1>(
         acc, modules, mds, mdOccupancy, tripletCountsByMD, t4Lm, t4Md);
-    // Reject if an MD's second hit is 6 sigma or more off the T4 direction.
-    if (t4Feat.mdDirMaxPull >= 6.f)
+    if (t4Feat.mdDirMaxPull >= kMaxT4DirectionPull)
       return false;
 
     bool inference = lst::t4dnn::runInference(acc,
