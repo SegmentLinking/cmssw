@@ -91,6 +91,23 @@ jobs:
           echo "ProcModifiers (Target): $PROCMODIFIERS_TARGET"
           echo "procmodifiers-pr=$PROCMODIFIERS_PR" >> $GITHUB_ENV
           echo "procmodifiers-target=$PROCMODIFIERS_TARGET" >> $GITHUB_ENV
+          # Data PRs: a string or list applies to the PR branch only; a dict can give `pr` and `target` separately
+          DATA_PRS_PR=$(echo "$COMMENT_BODY" | yq -M ".data-prs | select(tag == \"!!map\") | .pr | @csv")
+          DATA_PRS_TARGET=$(echo "$COMMENT_BODY" | yq -M ".data-prs | select(tag == \"!!map\") | .target | @csv")
+          if [[ -z "$DATA_PRS_PR" && -z "$DATA_PRS_TARGET" ]]; then
+            DATA_PRS_PR=$(echo "$COMMENT_BODY" | yq -M ".data-prs | @csv" 2>/dev/null || echo "")
+          fi
+          # Set to empty if null
+          if [[ -z "$DATA_PRS_PR" || "$DATA_PRS_PR" == "null" ]]; then
+            DATA_PRS_PR=""
+          fi
+          if [[ -z "$DATA_PRS_TARGET" || "$DATA_PRS_TARGET" == "null" ]]; then
+            DATA_PRS_TARGET=""
+          fi
+          echo "Data PRs (PR): $DATA_PRS_PR"
+          echo "Data PRs (Target): $DATA_PRS_TARGET"
+          echo "data-prs-pr=$DATA_PRS_PR" >> $GITHUB_ENV
+          echo "data-prs-target=$DATA_PRS_TARGET" >> $GITHUB_ENV
           PACKAGES=$(echo "$COMMENT_BODY" | yq -M ".packages | @csv")
           # Set to empty if null
           if [[ -z "$PACKAGES" || "$PACKAGES" == "null" ]]; then
@@ -106,12 +123,13 @@ jobs:
           KNOWN_WORKFLOWS="all,checks,standalone,cmssw,hlt"
           KNOWN_MODIFIERS="lowpt,cpu,gpu,ci_devel"
           KNOWN_SAMPLES="ttbar,qcd"
-          KNOWN_TOPKEYS="run-ci,required-prs,modifiers,release,sample,packages,procmodifiers"
+          KNOWN_TOPKEYS="run-ci,required-prs,modifiers,release,sample,packages,procmodifiers,data-prs"
           python -c "kw = '${KNOWN_WORKFLOWS}'.split(','); assert all(w in kw for w in '${{ env.workflows }}'.split(','))"
           python -c "km = '${KNOWN_MODIFIERS}'.split(','); assert all(m in km for m in '${{ env.modifiers }}'.split(',')) or '${{ env.modifiers }}' == ''"
           python -c "ks = '${KNOWN_SAMPLES}'.split(','); assert '${{ env.sample }}' in ks"
           python -c "kt = '${KNOWN_TOPKEYS}'.split(','); assert all(t in kt for t in '${{ env.topkeys }}'.split(','))"
           python -c "assert all(pr.isdecimal() for pr in '${{ env.required-prs }}'.split(',')) or '${{ env.required-prs }}' == ''"
+          python -c "import re; assert all(re.fullmatch(r'([A-Za-z0-9_.-]+/)?[A-Za-z0-9_.]+-[A-Za-z0-9_.-]+#[0-9]+', d.strip()) for d in '${{ env.data-prs-pr }},${{ env.data-prs-target }}'.split(',') if d.strip())"
       - name: Start checks
         if: contains(env.workflows, 'checks') || contains(env.workflows, 'all')
         uses: actions/github-script@v7
@@ -191,7 +209,9 @@ jobs:
                 'release': '${{ env.release }}',
                 'packages': '${{ env.packages }}',
                 'procmodifiers-pr': '${{ env.procmodifiers-pr }}',
-                'procmodifiers-target': '${{ env.procmodifiers-target }}'
+                'procmodifiers-target': '${{ env.procmodifiers-target }}',
+                'data-prs-pr': '${{ env.data-prs-pr }}',
+                'data-prs-target': '${{ env.data-prs-target }}'
               }
             });
       - name: Start CMSSW tests (GPU)
@@ -214,7 +234,9 @@ jobs:
                 'release': '${{ env.release }}',
                 'packages': '${{ env.packages }}',
                 'procmodifiers-pr': '${{ env.procmodifiers-pr }}',
-                'procmodifiers-target': '${{ env.procmodifiers-target }}'
+                'procmodifiers-target': '${{ env.procmodifiers-target }}',
+                'data-prs-pr': '${{ env.data-prs-pr }}',
+                'data-prs-target': '${{ env.data-prs-target }}'
               }
             });
       - name: Start HLT tests (CPU)
@@ -237,7 +259,9 @@ jobs:
                 'release': '${{ env.release }}',
                 'packages': '${{ env.packages }}',
                 'procmodifiers-pr': '${{ env.procmodifiers-pr }}',
-                'procmodifiers-target': '${{ env.procmodifiers-target }}'
+                'procmodifiers-target': '${{ env.procmodifiers-target }}',
+                'data-prs-pr': '${{ env.data-prs-pr }}',
+                'data-prs-target': '${{ env.data-prs-target }}'
               }
             });
       - name: Start HLT tests (GPU)
@@ -260,7 +284,9 @@ jobs:
                 'release': '${{ env.release }}',
                 'packages': '${{ env.packages }}',
                 'procmodifiers-pr': '${{ env.procmodifiers-pr }}',
-                'procmodifiers-target': '${{ env.procmodifiers-target }}'
+                'procmodifiers-target': '${{ env.procmodifiers-target }}',
+                'data-prs-pr': '${{ env.data-prs-pr }}',
+                'data-prs-target': '${{ env.data-prs-target }}'
               }
             });
       - name: Leave thumbs up if everything went well
