@@ -46,6 +46,14 @@ on:
         description: Comma-separated list of process modifiers to apply to the target branch
         required: false
         type: string
+      data-prs-pr:
+        description: Comma-separated list of data PRs ([owner/]Subsystem-Package#N, owner cms-data by default) for the PR branch
+        required: false
+        type: string
+      data-prs-target:
+        description: Comma-separated list of data PRs ([owner/]Subsystem-Package#N, owner cms-data by default) for the target branch
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.pr-number }}-${{ inputs.required-prs }}-${{ inputs.runs-on }}-${{ inputs.low-pt }}-${{ inputs.sample }}-${{ inputs.procmodifiers-pr }}-${{ inputs.procmodifiers-target }}
@@ -69,6 +77,8 @@ jobs:
       packages: ${{ inputs.packages }}
       procmodifiers-pr: ${{ inputs.procmodifiers-pr }}
       procmodifiers-target: ${{ inputs.procmodifiers-target }}
+      data-prs-pr: ${{ inputs.data-prs-pr }}
+      data-prs-target: ${{ inputs.data-prs-target }}
     secrets:
       app-id: ${{ secrets.APP_ID }}
       app-private-key: ${{ secrets.APP_PRIVATE_KEY }}

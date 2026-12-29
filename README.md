@@ -33,6 +33,8 @@ The CI is triggered by the presence of the string `run-ci:` in PR comments. The 
 
 - `procmodifiers`: (string, list, or dict) Process modifiers to use for the CMSSW and HLT tests. They replace the default ones, so all the wanted procmodifiers must be listed. The default is `trackingIters01,trackingLST` for the CMSSW tests and none for the HLT tests. If a string or list, the procmodifiers will be used for both the PR and target branches. If different procmodifiers are needed for PR and target branches, it should be specified as a dictionary with `pr` and `target` keys, each of which can be a string or a list.
 
+- `data-prs`: (string, list, or dict) External data PRs, as `Subsystem-Package#N` for a PR to `cms-data/Subsystem-Package` or `owner/Subsystem-Package#N` for another repository, used by the CMSSW and HLT tests. The head of each PR is checked out into `$CMSSW_BASE/external/$SCRAM_ARCH/data/Subsystem/Package/data`, where CMSSW finds its files before the release's copy of the data package. At most one PR per data package: its head should come with all the files needed (e.g. based on the cms-data version in the release, or a bundle of several changes). This way a PR does not need to carry new or updated data files. A string or list applies to the PR branch only; to use data PRs for the target branch too (e.g. for a required PR that needs them), give a dictionary with `pr` and `target` keys. Write the `#` without a space before it, otherwise YAML reads the rest as a comment.
+
 ### Examples
 
 The most basic example is just running all the workflows with no modifications, which can be done with.
@@ -53,6 +55,7 @@ packages: [HeterogeneousCore/AlpakaInterface, DataFormats/Portable]
 procmodifiers:
   pr: [trackingIters01, trackingLST, seedingLST]
   target: [trackingIters01, trackingLST]
+data-prs: [RecoTracker-MkFit#24, RecoTracker-FinalTrackSelectors#18]
 ```
 
 Note that lists can also be specified using multiple lines as follows.
