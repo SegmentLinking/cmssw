@@ -573,7 +573,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                   float& rtLo,
                                                                   float& rtHi,
 #endif
-                                                                  const float ptCut) {
+                                                                  const float ptCut,
+                                                                  const float originToleranceZ) {
 #ifndef CUT_VALUE_DEBUG
     float dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
     float rtLo, rtHi;
@@ -601,7 +602,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       return false;
 
     float dz = zOut - zIn;
-    float dLum = alpaka::math::copysign(acc, kDeltaZLum, zIn);
+    // Luminous half-length, extended to the origin tolerance along the beam
+    float dLum = alpaka::math::copysign(acc, alpaka::math::max(acc, kDeltaZLum, originToleranceZ), zIn);
     float sdSlope = alpaka::math::asin(acc, sdSlopeSin);
     // Exact: asin(s)/tan(asin(s)) = asin(s)*sqrt(1-s^2)/s, eliminates tan call
     float drtDzScale = sdSlope * alpaka::math::sqrt(acc, 1.f - sdSlopeSin * sdSlopeSin) / sdSlopeSin;
@@ -703,7 +705,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                             float& rtLo,
                                                             float& rtHi,
 #endif
-                                                            const float ptCut) {
+                                                            const float ptCut,
+                                                            const float originToleranceZ) {
+    // The origin tolerance acts only on segments that reach the endcap.
     if (innerMod.subdet == Barrel and outerMod.subdet == Barrel) {
 #ifdef CUT_VALUE_DEBUG
       rtLo = -999.f;
@@ -755,7 +759,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                          rtLo,
                                          rtHi,
 #endif
-                                         ptCut);
+                                         ptCut,
+                                         originToleranceZ);
     }
   }
 
@@ -768,7 +773,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                            MiniDoubletsBuildConst mdsBuild,
                                                            unsigned int innerMDIndex,
                                                            unsigned int outerMDIndex,
-                                                           const float ptCut) {
+                                                           const float ptCut,
+                                                           const float originToleranceZ) {
     float dPhi = 0, dPhiMin = 0, dPhiMax = 0, dPhiChange = 0, dPhiChangeMin = 0, dPhiChangeMax = 0;
 #ifdef CUT_VALUE_DEBUG
     float zLo, zHi, rtLo, rtHi, dAlphaInnerMDSegment, dAlphaOuterMDSegment, dAlphaInnerMDOuterMD;
@@ -795,7 +801,42 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                  rtLo,
                                  rtHi,
 #endif
-                                 ptCut);
+                                 ptCut,
+                                 originToleranceZ);
+  }
+
+  // The LS selection with the origin tolerance applied only above a pT threshold: a pair that needs the tolerance (it
+  // fails with originToleranceZ = 0 at ptCut) must also pass the tolerant selection with the module data and pT cut of
+  // the threshold (innerModTol, outerModTol loaded at originTolerancePtMin). originTolerancePtMin = 0 selects at ptCut.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool passSegmentSelectionOriginPt(TAcc const& acc,
+                                                                   ModuleSegData const& innerMod,
+                                                                   ModuleSegData const& outerMod,
+                                                                   ModuleSegData const& innerModTol,
+                                                                   ModuleSegData const& outerModTol,
+                                                                   MiniDoubletsConst mds,
+                                                                   MiniDoubletsBuildConst mdsBuild,
+                                                                   unsigned int innerMDIndex,
+                                                                   unsigned int outerMDIndex,
+                                                                   const float ptCut,
+                                                                   const float originToleranceZ,
+                                                                   const float originTolerancePtMin) {
+    if (!passSegmentSelection(
+            acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut, originToleranceZ))
+      return false;
+    if (originTolerancePtMin <= 0.f)
+      return true;
+    if (passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut, 0.f))
+      return true;
+    return passSegmentSelection(acc,
+                                innerModTol,
+                                outerModTol,
+                                mds,
+                                mdsBuild,
+                                innerMDIndex,
+                                outerMDIndex,
+                                originTolerancePtMin,
+                                originToleranceZ);
   }
 
   // Pass mask per inner MD, written by CountMiniDoubletConnections: bit j = j-th outer MD of the connected modules.
@@ -874,7 +915,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRanges ranges,
                                   const SegPassMaskWordType* segPassMask,
                                   const uint16_t* segSlotOffsets,
-                                  const float ptCut) const {
+                                  const float ptCut,
+                                  const float originToleranceZ,
+                                  const float originTolerancePtMin) const {
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1));
       for (uint16_t innerLowerModuleIndex : cms::alpakatools::uniform_groups_y(acc, modules.nLowerModules())) {
         const unsigned int nInnerMDs = mdsOccupancy.nMDs()[innerLowerModuleIndex];
@@ -922,10 +965,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             continue;
           ModuleSegData innerMod = loadModuleSegData(modules, innerLowerModuleIndex, ptCut);
           ModuleSegData outerMod = loadModuleSegData(modules, outerLowerModuleIndex, ptCut);
+          const ModuleSegData innerModTol =
+              originTolerancePtMin > 0.f ? loadModuleSegData(modules, innerLowerModuleIndex, originTolerancePtMin)
+                                         : innerMod;
+          const ModuleSegData outerModTol =
+              originTolerancePtMin > 0.f ? loadModuleSegData(modules, outerLowerModuleIndex, originTolerancePtMin)
+                                         : outerMod;
           for (unsigned int outerMDArrayIdx = kSegPassMaskBits - firstBit; outerMDArrayIdx < nOuterMDs;
                ++outerMDArrayIdx) {
             const unsigned int outerMDIndex = ranges.mdRanges()[outerLowerModuleIndex][0] + outerMDArrayIdx;
-            if (!passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut))
+            if (!passSegmentSelectionOriginPt(acc,
+                                              innerMod,
+                                              outerMod,
+                                              innerModTol,
+                                              outerModTol,
+                                              mds,
+                                              mdsBuild,
+                                              innerMDIndex,
+                                              outerMDIndex,
+                                              ptCut,
+                                              originToleranceZ,
+                                              originTolerancePtMin))
               continue;
             addSegmentCandidate(acc,
                                 candidates,
@@ -949,7 +1009,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRangesConst ranges,
                                   SegPassMaskWordType* segPassMask,
                                   uint16_t* segSlotOffsets,
-                                  const float ptCut) const {
+                                  const float ptCut,
+                                  const float originToleranceZ,
+                                  const float originTolerancePtMin) const {
       // The atomicAdd below with hierarchy::Threads{} requires one block in x, y dimensions.
       ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1) &&
                         (alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[2] == 1));
@@ -966,6 +1028,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           continue;
 
         ModuleSegData innerMod = loadModuleSegData(modules, innerLowerModuleIndex, ptCut);
+        const ModuleSegData innerModTol = originTolerancePtMin > 0.f
+                                              ? loadModuleSegData(modules, innerLowerModuleIndex, originTolerancePtMin)
+                                              : innerMod;
         fillSegPassMaskSlotOffsets(
             acc, modules, mdsOccupancy, innerLowerModuleIndex, nConnectedModules, slotOffsets, segSlotOffsets);
 
@@ -976,6 +1041,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             continue;
 
           ModuleSegData outerMod = loadModuleSegData(modules, outerLowerModuleIndex, ptCut);
+          const ModuleSegData outerModTol =
+              originTolerancePtMin > 0.f ? loadModuleSegData(modules, outerLowerModuleIndex, originTolerancePtMin)
+                                         : outerMod;
           const unsigned int slotOffset = slotOffsets[outerLowerModuleArrayIdx];
 
           const unsigned int limit = nInnerMDs * nOuterMDs;
@@ -994,7 +1062,18 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
               continue;
             }
 
-            if (!passSegmentSelection(acc, innerMod, outerMod, mds, mdsBuild, innerMDIndex, outerMDIndex, ptCut))
+            if (!passSegmentSelectionOriginPt(acc,
+                                              innerMod,
+                                              outerMod,
+                                              innerModTol,
+                                              outerModTol,
+                                              mds,
+                                              mdsBuild,
+                                              innerMDIndex,
+                                              outerMDIndex,
+                                              ptCut,
+                                              originToleranceZ,
+                                              originTolerancePtMin))
               continue;
             alpaka::atomicAdd(acc, &mdsBuild.connectedMax()[innerMDIndex], 1u, alpaka::hierarchy::Threads{});
             alpaka::atomicOr(acc,
@@ -1129,7 +1208,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   SegmentsOccupancyConst segmentsOccupancy,
                                   const int* compactOffsets,
                                   Segments segments,
-                                  const float ptCut) const {
+                                  const float ptCut,
+                                  [[maybe_unused]] const float originToleranceZ) const {
       for (auto innerLowerModuleIndex : cms::alpakatools::independent_groups(acc, modules.nLowerModules())) {
         const unsigned int nSegs = segmentsOccupancy.nSegments()[innerLowerModuleIndex];
         if (nSegs == 0)
@@ -1171,7 +1251,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                 zHi,
                                 rtLo,
                                 rtHi,
-                                ptCut);
+                                ptCut,
+                                originToleranceZ);
 #else
           // Only the stored payload: the selection already passed in CreateSegments.
           const float xOut = mds.anchorX()[outerMDIndex];
