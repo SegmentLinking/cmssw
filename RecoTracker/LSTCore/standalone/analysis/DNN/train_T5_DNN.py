@@ -42,18 +42,24 @@ import numpy as np
 T0 = time.time()
 
 KETA_NORM, KPHI_NORM, KZ_MAX, KR_MAX = 2.5, math.pi, 267.2349854, 110.1099396  # dnn::t5dnn constants (Common.h)
-T5X = ["mdDirMeanW", "mdDirMaxW", "nT3OutMid", "nT3OutFirst", "nMDFirstMod", "dcaXY",
-       "circleChi2", "rzLineChi2"]  # t5x_* debug branches
-BASE = ["eta1", "absPhi1", "z1", "r1"] + [f"{q}{b}{a}" for a, b in [(1, 2), (2, 3), (3, 4), (4, 5)]
-                                          for q in ("dEta", "dPhi", "dZ", "dR")] + ["logRin", "logRbridge", "logRout"]
-GROUPS = {
-    "base": BASE,
-    "t3raw": ["fake1", "prompt1", "disp1", "fake2", "prompt2", "disp2"],
-    "mddir": ["mdDirMeanW", "mdDirMaxW"],
-    "density": ["log1p_nT3OutMid", "log1p_nT3OutFirst", "log1p_nMDFirstMod"],
-    "dca": ["log1p_dcaXY"],
-    "helix": ["log1p_circleChi2", "log1p_rzLineChi2"],
-}
+PAIRX = ["mdDirMeanW", "mdDirMaxW", "nT3OutMid", "nT3OutFirst", "nMDFirstMod", "dcaXY",
+         "circleChi2", "rzLineChi2"]  # t5x_* and t4x_* debug branches
+
+
+def groups(n, radii):
+    """Input groups of a pair of T3s with n anchor hits, together in the order of fillPairInputs."""
+    return {
+        "base": ["eta1", "absPhi1", "z1", "r1"] + [f"{q}{a + 1}{a}" for a in range(1, n)
+                                                   for q in ("dEta", "dPhi", "dZ", "dR")] + ["logR" + k for k in radii],
+        "t3raw": ["fake1", "prompt1", "disp1", "fake2", "prompt2", "disp2"],
+        "mddir": ["mdDirMeanW", "mdDirMaxW"],
+        "density": ["log1p_nT3OutMid", "log1p_nT3OutFirst", "log1p_nMDFirstMod"],
+        "dca": ["log1p_dcaXY"],
+        "helix": ["log1p_circleChi2", "log1p_rzLineChi2"],
+    }
+
+
+GROUPS = groups(5, ("inner", "bridge", "outer"))
 SHIPPED = [n for g in GROUPS.values() for n in g]  # input order of t5dnn::runInference
 
 
@@ -69,7 +75,7 @@ def load_sample(pattern):
     assert files, f"no files for {pattern}"
     t5b = ["t5_isFake", "t5_sim_vxy", "t5_pt", "t5_eta", "t5_phi", "t5_innerRadius", "t5_bridgeRadius",
            "t5_outerRadius", "t5_t3_idx0", "t5_t3_idx1", "t5_dnnScore", "t5_isDuplicate", "t5_pMatched"] + \
-          [f"t5_t3_{s}Score{i}" for i in (1, 2) for s in ("fake", "prompt", "displaced")] + [f"t5x_{n}" for n in T5X]
+          [f"t5_t3_{s}Score{i}" for i in (1, 2) for s in ("fake", "prompt", "displaced")] + [f"t5x_{n}" for n in PAIRX]
     t3b = [f"t5_t3_{h}_{p}" for h in (0, 2, 4) for p in ("eta", "phi", "z", "r")]
     cols, prov = [], []
     for ic, fn in enumerate(files):
@@ -103,38 +109,36 @@ def load_sample(pattern):
     return H, f, evt, prov
 
 
-def build_features(H, f):
-    """Named raw features; base ones reproduce NeuralNetwork.h t5dnn::runInference exactly."""
-    X = {}
-    eta = [np.abs(H[(k, "eta")]) for k in range(5)]
-    phi = [H[(k, "phi")] for k in range(5)]
-    z = [np.abs(H[(k, "z")]) for k in range(5)]
-    r = [H[(k, "r")] for k in range(5)]
+def build_features(H, f, t="t5", radii=("inner", "bridge", "outer")):
+    """Named raw features as in fillPairInputs of NeuralNetwork.h, for the T5s (five anchors) or the T4s (four)."""
+    X, n = {}, 1 + max(k for k, _ in H)
+    eta = [np.abs(H[(k, "eta")]) for k in range(n)]
+    phi = [H[(k, "phi")] for k in range(n)]
+    z = [np.abs(H[(k, "z")]) for k in range(n)]
+    r = [H[(k, "r")] for k in range(n)]
     X["eta1"] = eta[0] / KETA_NORM
     X["absPhi1"] = np.abs(phi[0]) / KPHI_NORM
     X["z1"] = z[0] / KZ_MAX
     X["r1"] = r[0] / KR_MAX
-    for a in range(4):
+    for a in range(n - 1):
         b = a + 1
         dphi = np.remainder(phi[b] - phi[a] + math.pi, 2 * math.pi) - math.pi  # cms::alpakatools::deltaPhi
         X[f"dEta{b + 1}{a + 1}"] = eta[b] - eta[a]
         X[f"dPhi{b + 1}{a + 1}"] = dphi / KPHI_NORM
         X[f"dZ{b + 1}{a + 1}"] = (z[b] - z[a]) / KZ_MAX
         X[f"dR{b + 1}{a + 1}"] = (r[b] - r[a]) / KR_MAX
-    X["logRin"] = np.log10(f["t5_innerRadius"])
-    X["logRbridge"] = np.log10(f["t5_bridgeRadius"])
-    X["logRout"] = np.log10(f["t5_outerRadius"])
-    s = {k: f[f"t5_t3_{c}Score{i}"] for k, c, i in [("fake1", "fake", 1), ("prompt1", "prompt", 1),
-                                                     ("disp1", "displaced", 1), ("fake2", "fake", 2),
-                                                     ("prompt2", "prompt", 2), ("disp2", "displaced", 2)]}
-    X.update(s)
-    X["mdDirMeanW"] = f["t5x_mdDirMeanW"]
-    X["mdDirMaxW"] = f["t5x_mdDirMaxW"]
-    for n in ("nT3OutMid", "nT3OutFirst", "nMDFirstMod"):
-        X["log1p_" + n] = np.log10(1.0 + f["t5x_" + n])
-    X["log1p_dcaXY"] = np.clip(np.log10(1.0 + f["t5x_dcaXY"]), 0.0, 1.4913617)  # log10(1 + 30 cm), dnn::kLogDcaMax
-    for n in ("circleChi2", "rzLineChi2"):
-        X["log1p_" + n] = np.log10(1.0 + f["t5x_" + n])
+    for k in radii:
+        X["logR" + k] = np.log10(f[f"{t}_{k}Radius"])
+    for k, c, i in [("fake1", "fake", 1), ("prompt1", "prompt", 1), ("disp1", "displaced", 1),
+                    ("fake2", "fake", 2), ("prompt2", "prompt", 2), ("disp2", "displaced", 2)]:
+        X[k] = f[f"{t}_t3_{c}Score{i}"]
+    X["mdDirMeanW"] = f[t + "x_mdDirMeanW"]
+    X["mdDirMaxW"] = f[t + "x_mdDirMaxW"]
+    for k in ("nT3OutMid", "nT3OutFirst", "nMDFirstMod"):
+        X["log1p_" + k] = np.log10(1.0 + f[f"{t}x_{k}"])
+    X["log1p_dcaXY"] = np.clip(np.log10(1.0 + f[t + "x_dcaXY"]), 0.0, 1.4913617)  # log10(1 + 30 cm), dnn::kLogDcaMax
+    for k in ("circleChi2", "rzLineChi2"):
+        X["log1p_" + k] = np.log10(1.0 + f[f"{t}x_{k}"])
     return X
 
 

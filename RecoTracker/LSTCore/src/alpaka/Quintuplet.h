@@ -135,22 +135,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                  float* delta2,
                                                                  float* slopes,
                                                                  bool* isFlat,
-                                                                 unsigned int nPoints = 5,
-                                                                 bool anchorHits = true) {
-    /*
-    Bool anchorHits required to deal with a weird edge case wherein 
-    the hits ultimately used in the regression are anchor hits, but the
-    lower modules need not all be Pixel Modules (in case of PS). Similarly,
-    when we compute the chi squared for the non-anchor hits, the "partner module"
-    need not always be a PS strip module, but all non-anchor hits sit on strip 
-    modules.
-    */
-
+                                                                 unsigned int nPoints = 5) {
+    // The hits are the anchors, on the pixel side of a PS module even if its lower module is the strip side.
     ModuleType moduleType;
     short moduleSubdet, moduleSide;
     float inv1 = kWidthPS / kWidth2S;
     float inv2 = kPixelPSZpitch / kWidth2S;
-    float inv3 = kStripPSZpitch / kWidth2S;
     for (size_t i = 0; i < nPoints; i++) {
       moduleType = modules.moduleType()[lowerModuleIndices[i]];
       moduleSubdet = modules.subdets()[lowerModuleIndices[i]];
@@ -175,28 +165,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       else if (moduleSubdet == Barrel and moduleType == PS and moduleSide != Center) {
         delta1[i] = inv1;
         isFlat[i] = false;
-
-        if (anchorHits) {
-          delta2[i] = (inv2 * drdz / alpaka::math::sqrt(acc, 1 + drdz * drdz));
-        } else {
-          delta2[i] = (inv3 * drdz / alpaka::math::sqrt(acc, 1 + drdz * drdz));
-        }
+        delta2[i] = (inv2 * drdz / alpaka::math::sqrt(acc, 1 + drdz * drdz));
       }
       //category 4 - endcap PS
       else if (moduleSubdet == Endcap and moduleType == PS) {
         delta1[i] = inv1;
         isFlat[i] = false;
 
-        /*
-        despite the type of the module layer of the lower module index,
-        all anchor hits are on the pixel side and all non-anchor hits are
-        on the strip side!
-        */
-        if (anchorHits) {
-          delta2[i] = inv2;
-        } else {
-          delta2[i] = inv3;
-        }
+        delta2[i] = inv2;
       }
       //category 5 - endcap 2S
       else if (moduleSubdet == Endcap and moduleType == TwoS) {
@@ -495,20 +471,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float dnnOutput[dnn::t5dnn::kOutputFeatures];
     const bool inference = lst::t5dnn::runInference(acc,
                                                     mds,
-                                                    firstMDIndex,
-                                                    secondMDIndex,
-                                                    thirdMDIndex,
-                                                    fourthMDIndex,
-                                                    fifthMDIndex,
-                                                    innerRadius,
-                                                    outerRadius,
+                                                    triplets,
+                                                    t5Md,
+                                                    innerTripletIndex,
+                                                    outerTripletIndex,
                                                     bridgeRadius,
-                                                    triplets.fakeScore()[innerTripletIndex],
-                                                    triplets.promptScore()[innerTripletIndex],
-                                                    triplets.displacedScore()[innerTripletIndex],
-                                                    triplets.fakeScore()[outerTripletIndex],
-                                                    triplets.promptScore()[outerTripletIndex],
-                                                    triplets.displacedScore()[outerTripletIndex],
                                                     t5Feat,
                                                     HelixChi2{circleChi2(acc, modules, path, t5Lm), rzChi2},
                                                     dnnOutput);

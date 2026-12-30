@@ -67,7 +67,10 @@ def main():
     cur = wp5.current_table(a.common_h, "t4dnn")
     split = targs["vxy_split"]
     res, tabs, kept, target = dict(model=a.model, retention=a.retention, samples={}), {}, {}, 0
-    for nm, pat in labs.items():  # same order and rng draws as the training split
+    # same order and rng draws as the training split; the --displaced-only samples come last there and are not needed
+    for nm, pat in labs.items():
+        if nm in targs["displaced_only"]:
+            continue
         H, f, evt, _ = t4.load_sample(pat)
         ev = np.unique(evt)
         perm = rng.permutation(ev)
@@ -107,7 +110,7 @@ def main():
         if a.targets == "samples" and not refs:
             target = target + counts(fake, vxy, passes_cur, ptb, eb)
         kept[nm] = (p[:, 2], ptb, eb, fake, classes["prompt<0.1"], passes_cur, score, classes, R)
-    assert not refs or set(refs) == set(labs), "a reference run is needed for every sample"
+    assert not refs or set(refs) == set(kept), "a reference run is needed for every sample"
     if a.targets != "samples" and not refs:
         target = [wp5.recorded_counts(a.targets, key) for key in TARGETS]
     res["targets"] = {key: t.tolist() for key, t in zip(TARGETS, target)}

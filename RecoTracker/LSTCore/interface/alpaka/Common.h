@@ -56,7 +56,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // count reject a candidate that creation accepts.
   HOST_DEVICE_CONSTANT float kCountCutSlack = 1.001f;
   HOST_DEVICE_CONSTANT float kDeltaZLum = 15.0;
-  HOST_DEVICE_CONSTANT float kStripPSZpitch = 2.4;
   HOST_DEVICE_CONSTANT float kWidth2S = 0.009;
   HOST_DEVICE_CONSTANT float kDisks2SMinRadius = 60.0;
   HOST_DEVICE_CONSTANT float kWidthPS = 0.01;
@@ -135,7 +134,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       HOST_DEVICE_CONSTANT float kZ_max = 267.2349854f;
       HOST_DEVICE_CONSTANT float kR_max = 110.1099396f;
       constexpr unsigned int kOutputFeatures = 3;
-      // Extra DNN inputs computed from the candidate's MDs
+      // Extra inputs of the T5 and T4 DNNs, computed from the candidate's MDs
       struct ExtraFeatures {
         float mdDirMeanW;    // MD direction log-likelihood, mean over the MDs
         float mdDirMaxW;     // MD direction log-likelihood, largest
@@ -177,13 +176,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }  // namespace pt3dnn
 
     namespace t4dnn {
-      HOST_DEVICE_CONSTANT float kZ_max = 267.2349854f;
-      HOST_DEVICE_CONSTANT float kR_max = 110.1099396f;
-      HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
+      constexpr unsigned int kOutputFeatures = 3;
       // smallest displaced score of a T4, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.0441f, 0.0765f, 0.0982f, 0.1396f, 0.0944f, 0.1342f, 0.2709f, 0.1909f, 0.1267f, 0.0746f},
-          {0.0020f, 0.1801f, 0.0761f, 0.0676f, 0.0493f, 0.0443f, 0.1148f, 0.0882f, 0.2694f, 0.0796f}};
+          {0.0296f, 0.0694f, 0.1058f, 0.1603f, 0.0762f, 0.1137f, 0.2834f, 0.2009f, 0.1391f, 0.0803f},
+          {0.0003f, 0.2693f, 0.0367f, 0.1549f, 0.0631f, 0.0933f, 0.1920f, 0.1093f, 0.3329f, 0.0938f}};
     }  // namespace t4dnn
 
   }  // namespace dnn

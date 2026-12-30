@@ -172,19 +172,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                kMaxCurvaturePull * kMaxCurvaturePull;
   }
 
-  // How well the anchors of a T5 fit one helix, inputs of the T5 DNN.
+  // How well the anchors of a T4 or T5 fit one helix, inputs of their DNNs.
   struct HelixChi2 {
     float circle, rzLine;
   };
 
-  template <alpaka::concepts::Acc TAcc>
+  template <int N, alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE float circleChi2(TAcc const& acc,
                                                   ModulesConst modules,
-                                                  AnchorPath<Params_T5::kBaseLayers> const& path,
-                                                  const uint16_t (&lowerModuleIndices)[Params_T5::kBaseLayers]) {
-    // Both halves against the whole, taken as independent: the two degrees of freedom of the circle.
-    return curvatureChi2(acc, modules, path, lowerModuleIndices, {0, 1, 2}, {0, 2, 4}) +
-           curvatureChi2(acc, modules, path, lowerModuleIndices, {2, 3, 4}, {0, 2, 4});
+                                                  AnchorPath<N> const& path,
+                                                  const uint16_t (&lowerModuleIndices)[N]) {
+    static_assert(N == 4 || N == 5);
+    if constexpr (N == 4)
+      return curvatureChi2(acc, modules, path, lowerModuleIndices, {0, 1, 2}, {1, 2, 3});
+    else  // Both halves against the whole, taken as independent: the two degrees of freedom of the circle.
+      return curvatureChi2(acc, modules, path, lowerModuleIndices, {0, 1, 2}, {0, 2, 4}) +
+             curvatureChi2(acc, modules, path, lowerModuleIndices, {2, 3, 4}, {0, 2, 4});
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst

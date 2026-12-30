@@ -27,7 +27,7 @@ Build with the DNN input branches (`-d`) and run every input file of the samples
     S=samples_t3; O="-p 0.8 -s 1 -w 1 --t3dnn"    # T5: samples_t5, --t5 --t5dnn, T4: samples_t4, --t4 --t4dnn
     lst_cpu -i ttbar_<file>.root -n 100 --nsplit_jobs 2 --job_index 0 $O -o $S/pu/chunk_<file>_0.root  # and 1
     lst_cpu -i qcd_<file>.root -n 50 $O -o $S/qcd/chunk_<file>_0.root
-    lst_cpu -i mu_<file>.root -n -1 $O -o $S/mu/chunk_<file>_0.root  # only for the T3 DNN
+    lst_cpu -i mu_<file>.root -n -1 $O -o $S/mu/chunk_<file>_0.root  # only for the T3 and T4 DNNs
 
 Use one stream per job (`-s 1`) and run the jobs in parallel. The held-out events are chosen by their place in the file,
 and several streams write them in a random order.
@@ -42,12 +42,12 @@ files of
 | qcd | `RelValQCD_Pt_1800_2400_14` | `0cd6b8b2-7c14-4e6c-b21b-64bc6e98b351`, `0fda055f-1074-4df1-b745-21a39ca5dc2f`, `10250ed3-36c5-4663-bc60-7a05b38ead18`, `145ff24f-df62-4a05-870b-1f6775ae8384`, `1f833fcb-dbd4-484a-a5ae-1a2e7f7e7ee6`, `1fe20d9a-9bed-4aa0-b1cb-ad456ed8f04e`, `2249b324-4e12-4dd4-963a-414fc9c10d46`, `2395cf16-32ec-415c-93a4-5ac84df54db3`, `26161261-63f2-47a5-a8b2-e652baca4e87`, `274b3347-cd2e-481e-96b1-f85c387a6d50` |
 
 The third one, `mu`, has 653 events with a displaced muon, because ttbar and QCD have hardly any displaced particle
-above 10 GeV. It is used for the training of the T3 DNN only, the T5 and T4 DNNs read its scores. The dataset is
+above 10 GeV. It is used for the training of the T3 and T4 DNNs. The dataset is
 `/DisplacedMuons_Pt-{2To10,10To30,30To100}_Dxy-0To3000-gun/Phase2Fall26DIGI-PU200_200X_mcRun4_realistic_v1-v2/GEN-SIM-DIGI-RAW`.
 One in 400 of its events has a muon that starts at a radius below 60 cm and |z| below 30 cm, only such events are used.
-Their numbers are in `mu_events.txt`. Only the true displaced T3s of this sample are in the training
-(`--displaced-only`). Its fakes are not used, because the truth of the pileup is incomplete in these files. The docstring
-of `train_T3_DNN.py` explains how much its T3s count.
+Their numbers are in `mu_events.txt`. Only the true displaced T3s and T4s of this sample are in the training
+(`--displaced-only`). Its fakes are not used, because the truth of the pileup is incomplete in these files. The
+docstrings of `train_T3_DNN.py` and `train_T4_DNN.py` explain how much they count.
 
 Never train on the events of the evaluation: leave these files and events out of it.
 
@@ -61,7 +61,8 @@ SimHits of the pileup, so the truth of its hits comes from the digi links. The n
       --inputCommands='keep *, drop *_hlt*_*_HLT, drop triggerTriggerFilterObjectWithRefs_l1t*_*_HLT' \
       --customise SLHCUpgradeSimulations/Configuration/aging.customise_aging_1000,Validation/RecoTrack/customiseTrackingNtuple.customiseTrackingNtupleLSTTraining
 
-Older ntuples without `ph2_clustSize` cannot be used, the T3 inputs `width` would all be 0.
+Older ntuples without `ph2_clustSize` cannot be used, the T3 inputs `width` would all be 0 and the direction test of the
+segments too strict.
 
 The module maps of the standalone are those of the default geometry. Those of D121 are made in a CMSSW area by
 
@@ -74,6 +75,10 @@ and used with `export CMSSW_SEARCH_PATH=<directory>:$CMSSW_SEARCH_PATH` after `s
 ## 2. Training
 
 The command in the docstring of `train_T{3,5,4}_DNN.py` and `train_embedding_DNN.py` is the one of the shipped model.
+The samples of the shipped T3 and T5 DNNs and of the embeddings were made without the direction tests of the segments and
+T3s, with the code of the commit that last changed `src/alpaka/T3NeuralNetworkWeights.h`. Only the T4 DNN was trained
+behind these tests. Behind them the T3 and T5 DNNs trained again gave a lower displaced efficiency in QCD at the same
+number of fakes. The counts under `1.0` in `T3_DNN_WP_tables.md` belong to the samples without the tests.
 Each script first checks that the DNN of the current weights header, evaluated on the rebuilt inputs, gives the scores
 or the T5 embeddings in the ntuples (the ntuples have no embeddings of the pixel seeds).
 `--start-from-current` continues from these weights, those of the version before (`git log` of the header). Start from
@@ -89,11 +94,8 @@ T4s from prompt particles, which are duplicates of pixel tracks. In the complete
 away, with a dead layer in the barrel there are many of them. The scripts read these numbers from the records
 `T{3,5,4}_DNN_WP_tables.md` (under `1.0` for the T3, `fakes1.0` for the T5, `Target` for the T4). They are counts, valid
 for the held-out events of the samples above. A bin with fewer entries than its target gets no cut. Above 5 GeV some
-bins have few entries: the cut rests on about ten fake T5s or less at |eta| > 2 and on less than a hundred prompt T4s
-at |eta| < 1.5, and can move a lot with the next training.
-
-The number of fake T5s was halved after the direction tests of the segments and T3s were added. The T5 DNN was not trained
-again, a retraining gave a lower displaced efficiency in QCD at the same number of fakes.
+bins have few entries: the cut rests on a few tens of fake T5s at |eta| > 2 and on less than a hundred prompt T4s at
+|eta| < 1.5, and can move a lot with the next training.
 
 For other samples the target has to be measured again:
 

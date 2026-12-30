@@ -37,13 +37,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                             float eta,
                                                             float phi,
                                                             unsigned int quadrupletIndex,
-                                                            float promptScore,
-                                                            float displacedScore,
-                                                            float fakeScore,
+                                                            const float (&dnnOutput)[dnn::t4dnn::kOutputFeatures],
                                                             float regressionCenterX,
                                                             float regressionCenterY,
-                                                            float regressionRadius,
-                                                            float nonAnchorRegressionRadius) {
+                                                            float regressionRadius) {
     quadruplets.tripletIndices()[quadrupletIndex][0] = innerTripletIndex;
     quadruplets.tripletIndices()[quadrupletIndex][1] = outerTripletIndex;
 
@@ -81,13 +78,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     quadruplets.hitIndices()[quadrupletIndex][6] = mds.anchorHitIndices()[outerLastMD];
     quadruplets.hitIndices()[quadrupletIndex][7] = mds.outerHitIndices()[outerLastMD];
 
-    quadruplets.displacedScore()[quadrupletIndex] = displacedScore;
-    quadruplets.fakeScore()[quadrupletIndex] = fakeScore;
+    quadruplets.displacedScore()[quadrupletIndex] = dnnOutput[2];
+    quadruplets.fakeScore()[quadrupletIndex] = dnnOutput[0];
 
     quadruplets.regressionRadius()[quadrupletIndex] = regressionRadius;
 #ifdef CUT_VALUE_DEBUG
-    quadruplets.promptScore()[quadrupletIndex] = promptScore;
-    quadruplets.nonAnchorRegressionRadius()[quadrupletIndex] = nonAnchorRegressionRadius;
+    quadruplets.promptScore()[quadrupletIndex] = dnnOutput[1];
 #endif
     quadruplets.regressionCenterX()[quadrupletIndex] = regressionCenterX;
     quadruplets.regressionCenterY()[quadrupletIndex] = regressionCenterY;
@@ -110,13 +106,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                                uint16_t lowerModuleIndex4,
                                                                unsigned int innerTripletIndex,
                                                                unsigned int outerTripletIndex,
-                                                               float& regressionCenterX,
-                                                               float& regressionCenterY,
-                                                               float& regressionRadius,
-                                                               float& nonAnchorRegressionRadius,
-                                                               float& promptScore,
-                                                               float& displacedScore,
-                                                               float& fakeScore) {
+                                                               float (&dnnOutput)[dnn::t4dnn::kOutputFeatures]) {
     unsigned int firstSegmentIndex = triplets.segmentIndices()[innerTripletIndex][0];
     unsigned int secondSegmentIndex = triplets.segmentIndices()[innerTripletIndex][1];
     unsigned int thirdSegmentIndex = triplets.segmentIndices()[outerTripletIndex][1];
@@ -126,72 +116,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     unsigned int thirdMDIndex = segments.mdIndices()[secondSegmentIndex][1];
     unsigned int fourthMDIndex = segments.mdIndices()[thirdSegmentIndex][1];
 
-    float x1 = mds.anchorX()[firstMDIndex];
-    float x2 = mds.anchorX()[secondMDIndex];
-    float x3 = mds.anchorX()[thirdMDIndex];
-    float x4 = mds.anchorX()[fourthMDIndex];
-
-    float y1 = mds.anchorY()[firstMDIndex];
-    float y2 = mds.anchorY()[secondMDIndex];
-    float y3 = mds.anchorY()[thirdMDIndex];
-    float y4 = mds.anchorY()[fourthMDIndex];
-
-    float innerRadius = triplets.radius()[innerTripletIndex];
-    float outerRadius = triplets.radius()[outerTripletIndex];
-
     const uint16_t t4Lm[Params_T4::kLayers] = {
         lowerModuleIndex1, lowerModuleIndex2, lowerModuleIndex3, lowerModuleIndex4};
     const unsigned int t4Md[Params_T4::kLayers] = {firstMDIndex, secondMDIndex, thirdMDIndex, fourthMDIndex};
     const auto path = anchorPath(acc, mds, t4Md);
-    if (not passHelixCuts(acc, modules, path, t4Lm, rzLineChi2(modules, path, t4Lm)))
+    const float rzChi2 = rzLineChi2(modules, path, t4Lm);
+    if (not passHelixCuts(acc, modules, path, t4Lm, rzChi2))
       return false;
-
-    // 4 categories for sigmas
-    float delta1[4], delta2[4], slopes[4];
-    bool isFlat[4];
-
-    float xVec[] = {x1, x2, x3, x4};
-    float yVec[] = {y1, y2, y3, y4};
-
-    computeSigmasForRegression(acc, modules, t4Lm, delta1, delta2, slopes, isFlat, Params_T4::kLayers);
-    regressionRadius = computeRadiusUsingRegression(
-        acc, Params_T4::kLayers, xVec, yVec, delta1, delta2, slopes, isFlat, regressionCenterX, regressionCenterY);
-
-    // the same with the other hits
-    //non anchor is always shifted for tilted and endcap!
-    float nonAnchorDelta1[Params_T4::kLayers], nonAnchorDelta2[Params_T4::kLayers], nonAnchorSlopes[Params_T4::kLayers];
-    float nonAnchorxs[] = {mds.outerX()[firstMDIndex],
-                           mds.outerX()[secondMDIndex],
-                           mds.outerX()[thirdMDIndex],
-                           mds.outerX()[fourthMDIndex]};
-    float nonAnchorys[] = {mds.outerY()[firstMDIndex],
-                           mds.outerY()[secondMDIndex],
-                           mds.outerY()[thirdMDIndex],
-                           mds.outerY()[fourthMDIndex]};
-
-    bool nonAnchorisFlat[4];
-    float nonAnchorRegressionG, nonAnchorRegressionF;
-
-    computeSigmasForRegression(acc,
-                               modules,
-                               t4Lm,
-                               nonAnchorDelta1,
-                               nonAnchorDelta2,
-                               nonAnchorSlopes,
-                               nonAnchorisFlat,
-                               Params_T4::kLayers,
-                               false);
-
-    nonAnchorRegressionRadius = computeRadiusUsingRegression(acc,
-                                                             Params_T4::kLayers,
-                                                             nonAnchorxs,
-                                                             nonAnchorys,
-                                                             nonAnchorDelta1,
-                                                             nonAnchorDelta2,
-                                                             nonAnchorSlopes,
-                                                             nonAnchorisFlat,
-                                                             nonAnchorRegressionG,
-                                                             nonAnchorRegressionF);
 
     const auto t4Feat = computeDnnFeatures<Params_T4::kLayers, 0, 1, 3, 1>(
         acc, modules, mds, mdOccupancy, tripletCountsByMD, t4Lm, t4Md);
@@ -200,29 +131,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
     bool inference = lst::t4dnn::runInference(acc,
                                               mds,
-                                              modules,
-                                              firstMDIndex,
-                                              secondMDIndex,
-                                              thirdMDIndex,
-                                              fourthMDIndex,
-                                              lowerModuleIndex1,
-                                              lowerModuleIndex2,
-                                              lowerModuleIndex3,
-                                              lowerModuleIndex4,
-                                              innerRadius,
-                                              outerRadius,
-                                              promptScore,
-                                              displacedScore,
-                                              fakeScore,
-                                              regressionRadius,
-                                              nonAnchorRegressionRadius,
-                                              triplets.fakeScore()[innerTripletIndex],
-                                              triplets.promptScore()[innerTripletIndex],
-                                              triplets.displacedScore()[innerTripletIndex],
-                                              triplets.fakeScore()[outerTripletIndex],
-                                              triplets.promptScore()[outerTripletIndex],
-                                              triplets.displacedScore()[outerTripletIndex],
-                                              t4Feat);
+                                              triplets,
+                                              t4Md,
+                                              innerTripletIndex,
+                                              outerTripletIndex,
+                                              t4Feat,
+                                              HelixChi2{circleChi2(acc, modules, path, t4Lm), rzChi2},
+                                              dnnOutput);
 
     if (!inference) {
       return false;
@@ -265,8 +180,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const uint16_t lowerModule4 = lmIdx[outerTripletIndex][2];
 
     float outerRadius = triplets.radius()[outerTripletIndex];
-    float regressionCenterX, regressionCenterY, regressionRadius, nonAnchorRegressionRadius, promptScore,
-        displacedScore, fakeScore;
+    float dnnOutput[dnn::t4dnn::kOutputFeatures];
 
     float pt = (innerRadius + outerRadius) * k2Rinv1GeVf;
 
@@ -283,13 +197,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                             lowerModule4,
                                             innerTripletIndex,
                                             outerTripletIndex,
-                                            regressionCenterX,
-                                            regressionCenterY,
-                                            regressionRadius,
-                                            nonAnchorRegressionRadius,
-                                            promptScore,
-                                            displacedScore,
-                                            fakeScore);
+                                            dnnOutput);
     if (success) {
       int totOccupancyQuadruplets = alpaka::atomicAdd(
           acc, &quadrupletsOccupancy.totOccupancyQuadruplets()[lowerModule1], 1u, alpaka::hierarchy::Blocks{});
@@ -309,6 +217,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         float phi = mds.anchorPhi()[layer3MDIndex];
         float eta = mds.anchorEta()[layer3MDIndex];
 
+        const uint16_t t4Lm[Params_T4::kLayers] = {lowerModule1, lowerModule2, lowerModule3, lowerModule4};
+        const unsigned int t4Md[Params_T4::kLayers] = {mdIndices[segIdx[innerTripletIndex][0]][0],
+                                                       mdIndices[segIdx[innerTripletIndex][1]][0],
+                                                       mdIndices[segIdx[innerTripletIndex][1]][1],
+                                                       mdIndices[segIdx[outerTripletIndex][1]][1]};
+        auto path = anchorPath(acc, mds, t4Md);
+        float delta1[Params_T4::kLayers], delta2[Params_T4::kLayers], slopes[Params_T4::kLayers];
+        bool isFlat[Params_T4::kLayers];
+        float regressionCenterX, regressionCenterY;
+        computeSigmasForRegression(acc, modules, t4Lm, delta1, delta2, slopes, isFlat, Params_T4::kLayers);
+        const float regressionRadius = computeRadiusUsingRegression(acc,
+                                                                    Params_T4::kLayers,
+                                                                    path.x,
+                                                                    path.y,
+                                                                    delta1,
+                                                                    delta2,
+                                                                    slopes,
+                                                                    isFlat,
+                                                                    regressionCenterX,
+                                                                    regressionCenterY);
+
         addQuadrupletToMemory(modules,
                               mds,
                               segments,
@@ -326,20 +255,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                               eta,
                               phi,
                               quadrupletIndex,
-                              promptScore,
-                              displacedScore,
-                              fakeScore,
+                              dnnOutput,
                               regressionCenterX,
                               regressionCenterY,
-                              regressionRadius,
-                              nonAnchorRegressionRadius);
+                              regressionRadius);
 #ifdef CUT_VALUE_DEBUG
         {
-          const uint16_t t4Lm[Params_T4::kLayers] = {lowerModule1, lowerModule2, lowerModule3, lowerModule4};
-          const unsigned int t4Md[Params_T4::kLayers] = {mdIndices[segIdx[innerTripletIndex][0]][0],
-                                                         mdIndices[segIdx[innerTripletIndex][1]][0],
-                                                         mdIndices[segIdx[innerTripletIndex][1]][1],
-                                                         mdIndices[segIdx[outerTripletIndex][1]][1]};
           const auto t4Feat = computeDnnFeatures<Params_T4::kLayers, 0, 1, 3, 1>(
               acc, modules, mds, mdOccupancy, tripletCountsByMD, t4Lm, t4Md);
           quadruplets.mdDirMeanW()[quadrupletIndex] = t4Feat.mdDirMeanW;
@@ -348,6 +269,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           quadruplets.nT3OutFirst()[quadrupletIndex] = t4Feat.nT3OutFirst;
           quadruplets.nMDFirstMod()[quadrupletIndex] = t4Feat.nMDFirstMod;
           quadruplets.dcaXY()[quadrupletIndex] = t4Feat.dcaXY;
+          quadruplets.circleChi2()[quadrupletIndex] = circleChi2(acc, modules, path, t4Lm);
+          quadruplets.rzLineChi2()[quadrupletIndex] = rzLineChi2(modules, path, t4Lm);
         }
 #endif
       }
@@ -503,9 +426,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             const uint16_t lowerModule3 = lmIdx[outerTripletIndex][1];
             const uint16_t lowerModule4 = lmIdx[outerTripletIndex][2];
 
-            float regressionCenterX, regressionCenterY, regressionRadius, nonAnchorRegressionRadius, promptScore,
-                displacedScore, fakeScore;
-
+            float dnnOutput[dnn::t4dnn::kOutputFeatures];
             const bool ok = runQuadrupletDefaultAlgo(acc,
                                                      modules,
                                                      mds,
@@ -519,13 +440,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                      lowerModule4,
                                                      innerTripletIndex,
                                                      outerTripletIndex,
-                                                     regressionCenterX,
-                                                     regressionCenterY,
-                                                     regressionRadius,
-                                                     nonAnchorRegressionRadius,
-                                                     promptScore,
-                                                     displacedScore,
-                                                     fakeScore);
+                                                     dnnOutput);
             if (ok) {
               alpaka::atomicAdd(acc, &t3ConnectedLSMax[innerTripletIndex], 1u, alpaka::hierarchy::Threads{});
               alpaka::atomicAdd(acc, &moduleT4Max[lowerModule1], 1u, alpaka::hierarchy::Blocks{});

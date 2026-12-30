@@ -25,7 +25,6 @@ namespace lst {
                       SOA_COLUMN(FPX, innerRadius),  // inner triplet circle radius
                       SOA_COLUMN(FPX, outerRadius),  // outer triplet radius
 #ifdef CUT_VALUE_DEBUG
-                      SOA_COLUMN(float, nonAnchorRegressionRadius),
                       SOA_COLUMN(float, promptScore),
                       SOA_COLUMN(float, mdDirMeanW),  // T4 DNN extra inputs, as for T5: MD direction, mean and largest
                       SOA_COLUMN(float, mdDirMaxW),
@@ -33,6 +32,8 @@ namespace lst {
                       SOA_COLUMN(float, nT3OutFirst),  // T3s leaving the first MD
                       SOA_COLUMN(float, nMDFirstMod),  // MDs in the first module
                       SOA_COLUMN(float, dcaXY),
+                      SOA_COLUMN(float, circleChi2),  // chi2 of one circle through the four anchors
+                      SOA_COLUMN(float, rzLineChi2),  // chi2 of one r-z line through them
 #endif
                       SOA_COLUMN(FPX, pt));
 
