@@ -16,5 +16,5 @@ hltInitialStepTrackCandidatesMkFitConfig = cms.ESProducer("MkFitIterationConfigE
     duplicateCleaningMinUniqueHitsToKeep = cms.int32(9),
     duplicateCleaningMinPtUniqueHitsToKeep = cms.double(10.0),
     maxClusterSize = cms.uint32(8),
-    minPt = cms.double(0.9)
+    minPt = cms.double(0.7)
 )
