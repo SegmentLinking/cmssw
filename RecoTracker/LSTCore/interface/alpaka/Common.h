@@ -18,6 +18,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
   using namespace ::lst;
 
+  // pixelSegments.isDup bit of the pLS found duplicate only for the pT5/pT3 creation.
+  constexpr char kpLSDupForPixelObjectsOnly = 4;
+
   // Format the arguments according to the format string, and log the result as a warning.
   // Defined in LST.cc, which is compiled only by the host compiler: nvcc fails to compile std::vformat in device code
   // with GCC 16 in c++23 mode with --expt-relaxed-constexpr.
@@ -51,7 +54,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       130.992832231, 154.813883559, 185.352604327, 221.635123002, 265.022076742};
   HOST_DEVICE_CONSTANT float k2Rinv1GeVf = (kC * kB) / 2;
   HOST_DEVICE_CONSTANT float kR1GeVf = 1. / (kC * kB);
-  HOST_DEVICE_CONSTANT float kSinAlphaMax = 0.95;
+  HOST_DEVICE_CONSTANT float kSinAlphaMax = lstgeometry::kSinAlphaMax;
   // Relative slack on a creation cut copied into a counting kernel, so that codegen differences can never make the
   // count reject a candidate that creation accepts.
   HOST_DEVICE_CONSTANT float kCountCutSlack = 1.001f;

@@ -1068,7 +1068,8 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                         segmentsDC_->const_view().segmentsOccupancy(),
                         lstInputDC_->const_view().pixelSeeds(),
                         pixelSegmentsDC_->view(),
-                        true);
+                        true,
+                        false);
   }
 
   // Counting kernel
@@ -1669,8 +1670,9 @@ void LSTEvent::createQuintuplets() {
   }
 }
 
-void LSTEvent::pixelLineSegmentCleaning(bool no_pls_dupclean) {
-  if (!no_pls_dupclean) {
+void LSTEvent::pixelLineSegmentCleaning(bool no_pls_dupclean, bool pls_dupclean_pixel_objects) {
+  // Without the full pLS cleaning, the duplicate pLS can still be skipped in the pT5/pT3 creation only.
+  if (!no_pls_dupclean || pls_dupclean_pixel_objects) {
     auto const checkHitspLS_workDiv = cms::alpakatools::make_workdiv<Acc2D>({max_blocks * 4, max_blocks / 4}, {16, 16});
 
     alpaka::exec<Acc2D>(queue_,
@@ -1680,7 +1682,8 @@ void LSTEvent::pixelLineSegmentCleaning(bool no_pls_dupclean) {
                         segmentsDC_->const_view().segmentsOccupancy(),
                         lstInputDC_->const_view().pixelSeeds(),
                         pixelSegmentsDC_->view(),
-                        false);
+                        false,
+                        no_pls_dupclean);
   }
 }
 

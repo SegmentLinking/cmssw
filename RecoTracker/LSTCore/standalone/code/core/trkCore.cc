@@ -263,13 +263,13 @@ float runQuintuplet(LSTEvent* event) {
 }
 
 //___________________________________________________________________________________________________________________________________________________________________________________________
-float runPixelLineSegment(LSTEvent* event, bool no_pls_dupclean) {
+float runPixelLineSegment(LSTEvent* event, bool no_pls_dupclean, bool pls_dupclean_pixel_objects) {
   TStopwatch my_timer;
   if (ana.verbose >= 2)
     std::cout << "Reco Pixel Line Segment start" << std::endl;
   my_timer.Start();
   event->addPixelSegmentToEvent();
-  event->pixelLineSegmentCleaning(no_pls_dupclean);
+  event->pixelLineSegmentCleaning(no_pls_dupclean, pls_dupclean_pixel_objects);
   event->wait();  // device side event calls are asynchronous: wait to measure time or print
   float pls_elapsed = my_timer.RealTime();
   if (ana.verbose >= 2)

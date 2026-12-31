@@ -72,8 +72,9 @@ int main(int argc, char **argv) {
       "I,job_index",
       "job_index of split jobs (--nsplit_jobs must be set. index starts from 0. i.e. 0, 1, 2, 3, etc...)",
       cxxopts::value<int>())("3,tc_pls_triplets", "Allow triplet pLSs in TC collection")(
-      "2,no_pls_dupclean", "Disable pLS duplicate cleaning (both steps)")("h,help", "Print help")(
-      "md", "Write MD branches in output ntuple.")("ls", "Write LS branches in output ntuple.")(
+      "2,no_pls_dupclean", "Disable pLS duplicate cleaning (both steps)")(
+      "pls_dupclean_pixel_objects", "With --no_pls_dupclean, skip the duplicate pLS only in the pT5 and pT3 creation")(
+      "h,help", "Print help")("md", "Write MD branches in output ntuple.")("ls", "Write LS branches in output ntuple.")(
       "t3", "Write T3 branches in output ntuple.")("t5", "Write T5 branches in output ntuple.")(
       "pls", "Write pLS branches in output ntuple.")("pt3", "Write pT3 branches in output ntuple.")(
       "pt5", "Write pT5 branches in output ntuple.")("occ", "Write occupancy branches in output ntuple.")(
@@ -257,6 +258,10 @@ int main(int argc, char **argv) {
   ana.no_pls_dupclean = result["no_pls_dupclean"].as<bool>();
 
   //_______________________________________________________________________________
+  // --pls_dupclean_pixel_objects
+  ana.pls_dupclean_pixel_objects = result["pls_dupclean_pixel_objects"].as<bool>();
+
+  //_______________________________________________________________________________
   // --md
   ana.md_branches = result["md"].as<bool>() || result["allobj"].as<bool>();
 
@@ -336,6 +341,7 @@ int main(int argc, char **argv) {
   std::cout << " ana.nmatch_threshold: " << ana.nmatch_threshold << std::endl;
   std::cout << " ana.tc_pls_triplets: " << ana.tc_pls_triplets << std::endl;
   std::cout << " ana.no_pls_dupclean: " << ana.no_pls_dupclean << std::endl;
+  std::cout << " ana.pls_dupclean_pixel_objects: " << ana.pls_dupclean_pixel_objects << std::endl;
   std::cout << "=========================================================" << std::endl;
 
   // Create the TChain that holds the TTree's of the baby ntuples
@@ -488,7 +494,8 @@ void run_lst() {
       timing_T3 = runT3(events.at(omp_get_thread_num()));
       timing_T5 = runQuintuplet(events.at(omp_get_thread_num()));
 
-      timing_pLS = runPixelLineSegment(events.at(omp_get_thread_num()), ana.no_pls_dupclean);
+      timing_pLS =
+          runPixelLineSegment(events.at(omp_get_thread_num()), ana.no_pls_dupclean, ana.pls_dupclean_pixel_objects);
       timing_T4 = runQuadruplet(events.at(omp_get_thread_num()));
       timing_pT5 = runPixelQuintuplet(events.at(omp_get_thread_num()));
       timing_pT3 = runpT3(events.at(omp_get_thread_num()));

@@ -26,6 +26,7 @@ void LST::run(Queue& queue,
               LSTESData<Device> const* deviceESData,
               LSTInputDeviceCollection const* lstInputDC,
               bool no_pls_dupclean,
+              bool pls_dupclean_pixel_objects,
               bool tc_pls_triplets) {
   auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData);
 
@@ -101,7 +102,7 @@ void LST::run(Queue& queue,
 
   event.addPixelSegmentToEvent();
 
-  event.pixelLineSegmentCleaning(no_pls_dupclean);
+  event.pixelLineSegmentCleaning(no_pls_dupclean, pls_dupclean_pixel_objects);
 
   event.createPixelQuintuplets();
   if (verbose) {

@@ -16,6 +16,7 @@ from Configuration.Eras.Modifier_trackingPhase2PU140_cff import trackingPhase2PU
 (trackingPhase2PU140 & trackingMkFitHighPtTripletStep & seedingLST & trackingLST).toModify(lstProducer,
     ptCut = cms.double(0.6),
     nopLSDupClean = cms.bool(True),
+    pLSDupCleanForPixelObjects = cms.bool(True),
     tcpLSTriplets = cms.bool(True)
 )
 (trackingPhase2PU140 & trackingMkFitHighPtTripletStep & seedingLST & trackingLST).toModify(lstModulesDevESProducer,

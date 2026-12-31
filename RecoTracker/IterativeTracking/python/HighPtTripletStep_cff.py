@@ -270,7 +270,9 @@ _phase2LSTmkFit.toModify(highPtTripletStepTrackCandidatesMkFit,
 )
 _phase2LSTmkFit.toModify(highPtTripletStepTrackCandidatesMkFitConfig,
     config = cms.FileInPath('RecoTracker/MkFit/data/mkfit-phase2-lstStep-offline.json'),
-    minPt = cms.double(0)                                                    
+    minPt = cms.double(0),
+    backwardSearchMinPixelLayers = 2,
+    backwardSearchPromptMaxD0 = 2.0
 )
 
 # For Phase2PU140

@@ -31,6 +31,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ptCutStr_(lst::floatToStr(ptCut_, 1)),
           clustSizeCut_(static_cast<uint16_t>(config.getParameter<uint32_t>("clustSizeCut"))),
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
+          pLSDupCleanForPixelObjects_(config.getParameter<bool>("pLSDupCleanForPixelObjects")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           lstESToken_{esConsumes(edm::ESInputTag("", ptCutStr_))},
@@ -49,6 +50,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               &lstESDeviceData,
               &lstInputDC,
               nopLSDupClean_,
+              pLSDupCleanForPixelObjects_,
               tcpLSTriplets_);
 
       // Output
@@ -63,6 +65,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<double>("ptCut", 0.8);
       desc.add<uint32_t>("clustSizeCut", 16);
       desc.add<bool>("nopLSDupClean", false);
+      desc.add<bool>("pLSDupCleanForPixelObjects", false)
+          ->setComment("With nopLSDupClean, skip the duplicate pLS only in the pT5 and pT3 creation");
       desc.add<bool>("tcpLSTriplets", false);
       descriptions.addWithDefaultLabel(desc);
     }
@@ -73,6 +77,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const std::string ptCutStr_;
     const uint16_t clustSizeCut_;
     const bool nopLSDupClean_;
+    const bool pLSDupCleanForPixelObjects_;
     const bool tcpLSTriplets_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;
