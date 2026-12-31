@@ -72,7 +72,8 @@ int main(int argc, char **argv) {
       "I,job_index",
       "job_index of split jobs (--nsplit_jobs must be set. index starts from 0. i.e. 0, 1, 2, 3, etc...)",
       cxxopts::value<int>())("3,tc_pls_triplets", "Allow triplet pLSs in TC collection")(
-      "2,no_pls_dupclean", "Disable pLS duplicate cleaning (both steps)")("h,help", "Print help")(
+      "2,no_pls_dupclean", "Disable pLS duplicate cleaning (both steps)")(
+      "no_tc_t3s", "Do not add the leftover T3s to the TC collection")("h,help", "Print help")(
       "md", "Write MD branches in output ntuple.")("ls", "Write LS branches in output ntuple.")(
       "t3", "Write T3 branches in output ntuple.")("t5", "Write T5 branches in output ntuple.")(
       "pls", "Write pLS branches in output ntuple.")("pt3", "Write pT3 branches in output ntuple.")(
@@ -253,6 +254,10 @@ int main(int argc, char **argv) {
   ana.tc_pls_triplets = result["tc_pls_triplets"].as<bool>();
 
   //_______________________________________________________________________________
+  // --no_tc_t3s
+  ana.tc_t3s = !result["no_tc_t3s"].as<bool>();
+
+  //_______________________________________________________________________________
   // --no_pls_dupclean
   ana.no_pls_dupclean = result["no_pls_dupclean"].as<bool>();
 
@@ -335,6 +340,7 @@ int main(int argc, char **argv) {
   std::cout << " ana.verbose: " << ana.verbose << std::endl;
   std::cout << " ana.nmatch_threshold: " << ana.nmatch_threshold << std::endl;
   std::cout << " ana.tc_pls_triplets: " << ana.tc_pls_triplets << std::endl;
+  std::cout << " ana.tc_t3s: " << ana.tc_t3s << std::endl;
   std::cout << " ana.no_pls_dupclean: " << ana.no_pls_dupclean << std::endl;
   std::cout << "=========================================================" << std::endl;
 
@@ -496,7 +502,8 @@ void run_lst() {
       timing_T4 = runQuadruplet(events.at(omp_get_thread_num()));
       timing_pT5 = runPixelQuintuplet(events.at(omp_get_thread_num()));
       timing_pT3 = runpT3(events.at(omp_get_thread_num()));
-      timing_TC = runTrackCandidate(events.at(omp_get_thread_num()), ana.no_pls_dupclean, ana.tc_pls_triplets);
+      timing_TC =
+          runTrackCandidate(events.at(omp_get_thread_num()), ana.no_pls_dupclean, ana.tc_pls_triplets, ana.tc_t3s);
 
       if (ana.verbose == 4) {
 #pragma omp critical

@@ -129,6 +129,9 @@ public:
   // Boolean to allow pLS triplets to be included in the TCs
   bool tc_pls_triplets;
 
+  // Boolean to add the leftover T3s to the TCs
+  bool tc_t3s;
+
   // Boolean to disable pLS duplicate cleaning
   bool no_pls_dupclean;
 

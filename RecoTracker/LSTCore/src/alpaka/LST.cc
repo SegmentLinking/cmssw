@@ -26,7 +26,8 @@ void LST::run(Queue& queue,
               LSTESData<Device> const* deviceESData,
               LSTInputDeviceCollection const* lstInputDC,
               bool no_pls_dupclean,
-              bool tc_pls_triplets) {
+              bool tc_pls_triplets,
+              bool tc_t3s) {
   auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData);
 
   event.addInputToEvent(lstInputDC);
@@ -132,7 +133,7 @@ void LST::run(Queue& queue,
     printf("# of Quadruplets produced endcap layer 5: %d\n", event.getNumberOfQuadrupletsByLayerEndcap(4));
   }
 
-  event.createTrackCandidates(no_pls_dupclean, tc_pls_triplets);
+  event.createTrackCandidates(no_pls_dupclean, tc_pls_triplets, tc_t3s);
   if (verbose) {
     alpaka::wait(queue);  // event calls are asynchronous: wait before printing
     printf("# of TrackCandidates produced: %d\n", event.getNumberOfTrackCandidates());
@@ -142,6 +143,7 @@ void LST::run(Queue& queue,
     printf("        # of pLS TrackCandidates produced: %d\n", event.getNumberOfPLSTrackCandidates());
     printf("        # of T5 TrackCandidates produced: %d\n", event.getNumberOfT5TrackCandidates());
     printf("        # of T4 TrackCandidates produced: %d\n", event.getNumberOfT4TrackCandidates());
+    printf("        # of T3 TrackCandidates produced: %d\n", event.getNumberOfT3TrackCandidates());
     lstWarning("[MEM] Peak live: {:.1f} MB", event.getMemoryPeakLiveMB());
     lstWarning("[MEM] Total: {:.1f} MB", event.getMemoryAllocatedMB());
   }

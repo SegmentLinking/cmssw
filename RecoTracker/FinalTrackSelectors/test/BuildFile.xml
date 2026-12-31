@@ -1,2 +1,16 @@
 <use name="RecoTracker/FinalTrackSelectors"/>
 <bin file="trackAlgoPriorityOrder_t.cpp"/>
+<library file="TrackTorchClassifierNtuplizer.cc" name="TrackTorchClassifierNtuplizer">
+  <use name="CommonTools/UtilAlgos"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/TrackerRecHit2D"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/ServiceRegistry"/>
+  <use name="FWCore/Utilities"/>
+  <use name="SimDataFormats/TrackingAnalysis"/>
+  <use name="SimTracker/TrackerHitAssociation"/>
+  <use name="root"/>
+  <flags EDM_PLUGIN="1"/>
+</library>

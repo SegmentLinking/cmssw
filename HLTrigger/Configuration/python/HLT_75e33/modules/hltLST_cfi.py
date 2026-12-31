@@ -6,6 +6,7 @@ hltLST = cms.EDProducer('LSTProducer@alpaka',
     ptCut = cms.double(0.8),
     nopLSDupClean = cms.bool(True),
     tcpLSTriplets = cms.bool(True),
+    tcT3s = cms.bool(True),
     mightGet = cms.optional.untracked.vstring,
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')
@@ -15,4 +16,5 @@ hltLST = cms.EDProducer('LSTProducer@alpaka',
 
 from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
 trackingLST.toModify(hltLST, nopLSDupClean = False,
-                             tcpLSTriplets = False)
+                             tcpLSTriplets = False,
+                             tcT3s = False)
