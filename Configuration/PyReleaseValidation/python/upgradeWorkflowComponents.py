@@ -671,6 +671,38 @@ upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3 = {
     '--procModifiers': 'trackingLST,seedingLST,trackingMkFitHighPtTripletStep,jetCoreInPhase2,splitClustersInPhase2Pixel,trackingMkFitInitialStepPreSplitting'
 }
 
+# 0.716 / 0.717 with the all-Alpaka mkFit chain of the LST step (device hits, building, final fit and beam-line states;
+# RecoTracker/MkFitAlpaka, from the host mkFit seeds), on CPU / on GPU (if available)
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnCPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'].suffix = '_lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'].offset = 0.71601
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnCPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka',
+    '--accelerators' : 'cpu'
+}
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnGPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].suffix = '_lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].offset = 0.71701
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka'
+}
+
+# 0.71601 / 0.71701 with the mkFit seeder (RecoTracker/MkSeederAlpaka, on the device EventOfHits) as the pixel seeds of the
+# LST step in place of the legacy initialStep + highPtTripletStep seeds, on CPU / on GPU (if available)
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnCPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'].suffix = '_lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'].offset = 0.71602
+upgradeWFs['lstmkFitOnCPUAllItersJetCoreMkSeederMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnCPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka,phase2MkSeeder',
+    '--accelerators' : 'cpu'
+}
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'] = deepcopy(upgradeWFs['lstmkFitOnGPUAllItersJetCore'])
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'].suffix = '_lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'].offset = 0.71702
+upgradeWFs['lstmkFitOnGPUAllItersJetCoreMkSeederMkFitAlpaka'].step3 = {
+    '--procModifiers': upgradeWFs['lstmkFitOnGPUAllItersJetCore'].step3['--procModifiers'] + ',trackingMkFitAlpaka,phase2MkSeeder'
+}
+
 #DeepCore seeding for JetCore iteration workflow
 class UpgradeWorkflow_seedingDeepCore(UpgradeWorkflow):
     def setup_(self, step, stepName, stepDict, k, properties):
@@ -2232,6 +2264,29 @@ upgradeWFs['HLTTrackingNtuple75e33'].step2 = {
     '--customise' : 'Validation/RecoTrack/customiseTrackingNtuple.customiseTrackingNtupleHLT,Validation/RecoTrack/customiseTrackingNtuple.extendedContent'
 }
 
+# Variants of the tracking-only menu 0.7501 (offsets 0.7501xx)
+
+# Tracking-only menu with the mkFit seeder (alpaka) and its classified seeds as the initialStep (LST) pixel seeds and
+# as the pixel tracks (phase2MkSeeder)
+upgradeWFs['HLTTrackingOnly75e33MkSeeder'] = deepcopy(upgradeWFs['HLTTrackingOnly75e33'])
+upgradeWFs['HLTTrackingOnly75e33MkSeeder'].suffix = '_HLT75e33TrackingOnlyMkSeeder'
+upgradeWFs['HLTTrackingOnly75e33MkSeeder'].offset = 0.750101
+upgradeWFs['HLTTrackingOnly75e33MkSeeder'].step2['--procModifiers'] = 'phase2MkSeeder'
+upgradeWFs['HLTTrackingOnly75e33MkSeeder'].step3['--procModifiers'] = 'phase2MkSeeder'
+
+# all-Alpaka LST + mkFit initial step (building, final fit, output on the device; RecoTracker/MkFitAlpaka)
+upgradeWFs['HLTTrackingOnly75e33MkFitAlpaka'] = deepcopy(upgradeWFs['HLTTrackingOnly75e33'])
+upgradeWFs['HLTTrackingOnly75e33MkFitAlpaka'].suffix = '_HLT75e33TrackingOnlyMkFitAlpaka'
+upgradeWFs['HLTTrackingOnly75e33MkFitAlpaka'].offset = 0.750102
+upgradeWFs['HLTTrackingOnly75e33MkFitAlpaka'].step2['--procModifiers'] = 'trackingMkFitAlpaka'
+
+# 0.750101 with the all-Alpaka LST + mkFit initial step (0.750102's modifiers): the seeder's seeds feed the device chain
+upgradeWFs['HLTTrackingOnly75e33MkSeederMkFitAlpaka'] = deepcopy(upgradeWFs['HLTTrackingOnly75e33'])
+upgradeWFs['HLTTrackingOnly75e33MkSeederMkFitAlpaka'].suffix = '_HLT75e33TrackingOnlyMkSeederMkFitAlpaka'
+upgradeWFs['HLTTrackingOnly75e33MkSeederMkFitAlpaka'].offset = 0.750103
+upgradeWFs['HLTTrackingOnly75e33MkSeederMkFitAlpaka'].step2['--procModifiers'] = 'phase2MkSeeder,trackingMkFitAlpaka'
+upgradeWFs['HLTTrackingOnly75e33MkSeederMkFitAlpaka'].step3['--procModifiers'] = 'phase2MkSeeder,trackingMkFitAlpaka'
+
 upgradeWFs['HLTHeterogeneousValid'] = deepcopy(upgradeWFs['HLTTiming75e33'])
 upgradeWFs['HLTHeterogeneousValid'].suffix = '_HLTHeterogeneousValid'
 upgradeWFs['HLTHeterogeneousValid'].offset = 0.7503
@@ -2269,10 +2324,10 @@ upgradeWFs['HLTTiming75e33LST'].suffix = '_HLT75e33TimingLST'
 upgradeWFs['HLTTiming75e33LST'].offset = 0.7531
 upgradeWFs['HLTTiming75e33LST'].step2['--procModifiers'] = 'trackingLST'
 
-upgradeWFs['HLTTiming75e33MkFitFit'] = deepcopy(upgradeWFs['HLTTiming75e33'])
-upgradeWFs['HLTTiming75e33MkFitFit'].suffix = '_HLT75e33TimingMkFitFit'
-upgradeWFs['HLTTiming75e33MkFitFit'].offset = 0.7532
-upgradeWFs['HLTTiming75e33MkFitFit'].step2['--procModifiers'] = 'trackingMkFitFit'
+upgradeWFs['HLTTiming75e33CKFFit'] = deepcopy(upgradeWFs['HLTTiming75e33'])
+upgradeWFs['HLTTiming75e33CKFFit'].suffix = '_HLT75e33TimingCKFFit'
+upgradeWFs['HLTTiming75e33CKFFit'].offset = 0.7532
+upgradeWFs['HLTTiming75e33CKFFit'].step2['--procModifiers'] = 'trackingCKFFit'
 
 # Vector-hit-based CA tracking workflow
 upgradeWFs['HLTTiming75e33CAVectorHits'] = deepcopy(upgradeWFs['HLTTiming75e33'])

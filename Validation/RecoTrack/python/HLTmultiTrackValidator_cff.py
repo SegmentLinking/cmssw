@@ -58,13 +58,29 @@ phase2_tracker.toModify(hltTrackValidator, _modifyForPhase2)
 phase2_tracker.toModify(hltPixelLessTracks, src = "hltGeneralTracks")
 phase2_tracker.toModify(hltWithPixelTracks, src = "hltGeneralTracks")
 
+# Phase 2: the same validation restricted to TrackingParticles with sim pT > 0.9 GeV for the pixel tracks (seeds) and
+# the final tracks. The resolution histograms (*res_vs_eta, *res_vs_pt, ...) of hltTrackValidator are filled for every
+# sim-matched track without TrackingParticle selection, so they mix in the pT < 0.9 GeV tracks that the low-pT pixel
+# seeding reconstructs. Here applyTPSelToSimMatch restricts the sim matching (resolutions, fake rate) to TPs passing the
+# efficiency selection with ptMinTP = 0.9 (efficiency vs eta etc. use the same TPs). Folders are siblings of the standard
+# ones (HLT/Tracking/ValidationWRTtp/simPt09_<collection>_<associator>), harvested by postProcessorHLTtracking.
+hltTrackValidatorSimPt09 = hltTrackValidator.clone(
+    label = ["hltGeneralTracks", "hltPhase2PixelTracks"],
+    dirName = 'HLT/Tracking/ValidationWRTtp/simPt09_',
+    ptMinTP = 0.9,
+    applyTPSelToSimMatch = True,
+    doSummaryPlots = False,
+    doSimPlots = False
+)
+
 ## for Phase 2 only (no pixelless tracks in Run3) run the track selectors
 phase2_tracker.toReplaceWith(
     hltMultiTrackValidation,
     cms.Sequence(
         hltPixelLessTracks +
         hltWithPixelTracks +
-        hltTrackValidator,
+        hltTrackValidator +
+        hltTrackValidatorSimPt09,
         hltMultiTrackValidationTask
     )
 )

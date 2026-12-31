@@ -115,5 +115,42 @@ _HLTInitialStepSequenceMkFitFit = cms.Sequence(
     +HLTInitialStepHPSelectionSequence
 )
 
-from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
-trackingMkFitFit.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitFit)
+# mkFit final fit where mkFit builds the initialStep candidates (also in the alpaka validation copy);
+# trackingCKFFit switches back to the CKF fit
+from Configuration.ProcessModifiers.trackingCKFFit_cff import trackingCKFFit
+_hltMkFitFit = ~trackingCKFFit & ~trackingLST & ~hltPhase2LegacyTracking & ~ngtScouting
+_hltMkFitFit.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitFit)
+_HLTHeterogeneousInitialStepSequenceMkFitFit = _HLTInitialStepSequenceMkFitFit.copy()
+_HLTHeterogeneousInitialStepSequenceMkFitFit += hltInitialStepTrajectorySeedsLSTTracks
+(_hltMkFitFit & alpakaValidationHLT).toReplaceWith(HLTInitialStepSequence, _HLTHeterogeneousInitialStepSequenceMkFitFit)
+
+
+# the mkFit hit conversion, the seeder and the seed classifier run in HLTPhase2PixelTracksAndVerticesSequence (their
+# seeds feed the pixel vertices)
+_HLTInitialStepSequenceMkSeeder = cms.Sequence(
+    hltInputLST
+    +hltLST
+    +hltInitialStepTrajectorySeedsLST
+    +hltInitialStepMkFitSeeds
+    +hltInitialStepTrackCandidatesMkFit
+    +hltInitialStepTrackCandidates
+    +hltInitialStepTracks
+    +HLTInitialStepHPSelectionSequence
+)
+
+from Configuration.ProcessModifiers.phase2MkSeeder_cff import phase2MkSeeder
+phase2MkSeeder.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkSeeder)
+
+# phase2MkSeeder with the mkFit final fit (the default where mkFit builds; trackingCKFFit switches back): the seeder's seeds as above,
+# the mkFit fit in place of the candidate conversion and the KF fit
+_HLTInitialStepSequenceMkSeederMkFitFit = cms.Sequence(
+    hltInputLST
+    +hltLST
+    +hltInitialStepTrajectorySeedsLST
+    +hltInitialStepMkFitSeeds
+    +hltInitialStepTrackCandidatesMkFit
+    +hltInitialStepTrackCandidatesMkFitFit
+    +hltInitialStepTracks
+    +HLTInitialStepHPSelectionSequence
+)
+(phase2MkSeeder & _hltMkFitFit).toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkSeederMkFitFit)

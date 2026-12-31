@@ -781,12 +781,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::pixelClustering {
         constexpr int maxNeighbours = 8;
         uint16_t nn[maxIter][maxNeighbours];
         uint8_t nnn[maxIter];  // number of nn
-        for (uint32_t k = 0; k < maxIter; ++k) {
-          nnn[k] = 0;
-          for (int j = 0; j < maxNeighbours; ++j) {
-            nn[k][j] = 0;
-          }
-        }
+        // 6LCT: no up-front clearing of all maxIter x maxNeighbours entries: nnn[k] is set when the thread's k-th
+        // pixel is filled below, and nn[k][kk] is only read for kk < nnn[k]. The arrays are dynamically indexed (local
+        // memory): clearing them all (272 bytes per thread, every block of every module) was ~0.4 GB of local-memory
+        // stores per Phase-2 event, while a thread uses one or two of the 16 rows. Same results.
 
         alpaka::syncBlockThreads(acc);  // for hit filling!
 
@@ -821,7 +819,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::pixelClustering {
             end = hist.end(bin);
           }
           ++p;
-          ALPAKA_ASSERT_ACC(0 == nnn[k]);
+          nnn[k] = 0;
           for (; p < end; ++p) {
             bool otherIsFake = (*p >= TrackerTraits::maxPixInModule);
             uint32_t m;

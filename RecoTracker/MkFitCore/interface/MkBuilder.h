@@ -67,7 +67,6 @@ namespace mkfit {
     }
 
     void beginBkwSearch();
-    void gateBkwSearch() { m_event_of_comb_cands.gateBkwSearch(m_job->m_trk_info); }
     void endBkwSearch() { m_event_of_comb_cands.endBkwSearch(); }
 
     // MIMI hack to export tracks for BH
@@ -75,6 +74,7 @@ namespace mkfit {
     TrackVec &ref_tracks_nc() { return m_tracks; }
 
     const EventOfCombCandidates &ref_eocc() const { return m_event_of_comb_cands; }
+    EventOfCombCandidates &ref_eocc_nc() { return m_event_of_comb_cands; }
 
     // --------
 
@@ -109,8 +109,10 @@ namespace mkfit {
 
     void seed_post_cleaning(TrackVec &tv);
 
+    using FindTracks_foo = void (MkBuilder::*)(SteeringParams::IterationType_e);
     void findTracksBestHit(SteeringParams::IterationType_e iteration_dir = SteeringParams::IT_FwdSearch);
     void findTracksStandard(SteeringParams::IterationType_e iteration_dir = SteeringParams::IT_FwdSearch);
+    void findTracksStandardv2p2(SteeringParams::IterationType_e iteration_dir = SteeringParams::IT_FwdSearch);
     void findTracksCloneEngine(SteeringParams::IterationType_e iteration_dir = SteeringParams::IT_FwdSearch);
 
     void backwardFitBH();
@@ -134,7 +136,19 @@ namespace mkfit {
     // track and HitOnTrack position.  nullptr (the default) stores nothing.
     void set_hit_states_output(FinalFitHitStates *hs) { m_hsOut = hs; }
 
+    // Outlier rejection of the final fit, as in KFFittingSmoother. A hit is an outlier if its chi2 against the
+    // prediction from the other hits is above estimate_cut (<= 0: off). With too many outliers (max_outliers,
+    // max_fraction), the outermost hit is removed instead.
+    struct FitOutlierRejection {
+      float estimate_cut = 20.f;
+      int max_outliers = 3;
+      float max_fraction = 0.3f;
+    };
+    void set_fit_outlier_rejection(const FitOutlierRejection &o) { m_fitOutliers = o; }
+
   private:
+    void skipBkwSearchRegion(int region);
+
     void fit_one_seed_set(TrackVec &simtracks, int itrack, int end, MkFitter *mkfttr, const bool is_brl[]);
 
     MkJob *m_job = nullptr;
@@ -147,6 +161,9 @@ namespace mkfit {
 
     // State for Std / CloneEngine
     EventOfCombCandidates m_event_of_comb_cands;
+    // The candidates in m_event_of_comb_cands were made by findTracksStandardv2p2();
+    // fit_cands() then uses MkFinder::bkFitFitTracksV2p2(). Reset in begin_event().
+    bool m_cands_from_v2p2 = false;
 
     // Per-region seed information
     std::vector<int> m_seedEtaSeparators;
@@ -158,6 +175,7 @@ namespace mkfit {
     bool m_silent;
 
     FinalFitHitStates *m_hsOut = nullptr;
+    FitOutlierRejection m_fitOutliers;
   };
 
 }  // end namespace mkfit

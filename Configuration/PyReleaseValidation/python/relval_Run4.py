@@ -65,6 +65,9 @@ numWFIB.extend([prefixDet+234.711])  #LST tracking on CPU (initialStep+HighPtTri
 
 # Phase-2 HLT tests
 numWFIB.extend([prefixDet+34.7501]) # HLTTrackingOnly75e33
+numWFIB.extend([prefixDet+34.750101]) # HLTTrackingOnly75e33, phase2MkSeeder (mkFit seeder on alpaka)
+numWFIB.extend([prefixDet+34.750102]) # HLTTrackingOnly75e33, all-Alpaka LST + mkFit initial step
+numWFIB.extend([prefixDet+34.750103]) # HLTTrackingOnly75e33, phase2MkSeeder + all-Alpaka LST + mkFit initial step
 numWFIB.extend([prefixDet+34.7502]) # HLTTrackingNtuple75e33
 numWFIB.extend([prefixDet+34.7503]) # HLTHeterogeneousValid
 numWFIB.extend([prefixDet+34.7504]) # HLTDev75e33
@@ -74,7 +77,7 @@ numWFIB.extend([prefixDet+34.7511]) # HLTTiming75e33, portable e/gamma pixel see
 # timing menu, tracking variants
 numWFIB.extend([prefixDet+34.753])  # HLTTiming75e33, legacy tracking
 numWFIB.extend([prefixDet+34.7531]) # HLTTiming75e33, trackingLST
-numWFIB.extend([prefixDet+34.7532]) # HLTTiming75e33, MkFitFit
+numWFIB.extend([prefixDet+34.7532]) # HLTTiming75e33, CKFFit
 numWFIB.extend([prefixDet+34.7533]) # HLTTiming75e33, phase2CAVectorHits
 # timing menu, calorimetry and timing-detector variants
 numWFIB.extend([prefixDet+34.756])  # HLTTiming75e33, ticl_barrel

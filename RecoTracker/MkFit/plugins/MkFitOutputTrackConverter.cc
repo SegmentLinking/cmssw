@@ -4,7 +4,6 @@
 
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/MakerMacros.h"
-#include "FWCore/Utilities/interface/do_nothing_deleter.h"
 #include "FWCore/Utilities/interface/isFinite.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
 
@@ -37,7 +36,6 @@
 #include "TrackingTools/TrackFitters/interface/TrajectoryStateCombiner.h"
 #include "RecoTracker/TransientTrackingRecHit/interface/TkClonerImpl.h"
 #include "RecoTracker/TransientTrackingRecHit/interface/TkTransientTrackingRecHitBuilder.h"
-#include "RecoTracker/TransientTrackingRecHit/interface/Traj2TrackHits.h"
 #include "TrackingTools/MaterialEffects/interface/PropagatorWithMaterial.h"
 
 #include "RecoTracker/MkFit/interface/MkFitEventOfHits.h"
@@ -45,6 +43,7 @@
 #include "RecoTracker/MkFit/interface/MkFitSeedWrapper.h"
 #include "RecoTracker/MkFit/interface/MkFitOutputWrapper.h"
 #include "RecoTracker/MkFit/interface/MkFitGeometry.h"
+#include "RecoTracker/MkFit/interface/MkFitHitStateConversion.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
 
 // mkFit indludes
@@ -74,22 +73,6 @@
 #include <limits>
 #include <memory>
 #include <unordered_map>
-
-namespace {
-  // a final-fit state on a hit's module (mkfit::HitStateOnTrack: that module's local frame)
-  TrajectoryStateOnSurface toTSOS(const mkfit::HitStateOnTrack& st, const GeomDet& det, const MagneticField& mf) {
-    AlgebraicSymMatrix55 m;
-    for (int i = 0; i < 5; ++i)
-      for (int j = 0; j <= i; ++j)
-        m(i, j) = st.err[i * (i + 1) / 2 + j];
-    return TrajectoryStateOnSurface(
-        LocalTrajectoryParameters(st.par[0], st.par[1], st.par[2], st.par[3], st.par[4], st.pzSign, true),
-        LocalTrajectoryError(m),
-        det.surface(),
-        &mf);
-  }
-
-}  // namespace
 
 class MkFitOutputTrackConverter : public edm::global::EDProducer<> {
 public:
@@ -312,7 +295,6 @@ void MkFitOutputTrackConverter::produce(edm::StreamID iID, edm::Event& iEvent, c
     throw cms::Exception("Configuration") << "MkFitOutputTrackConverter: trajectoryInEvent needs the final fit's "
                                              "per-hit states (MkFitFitProducer storeHitStates = True)";
   const auto& mf = iSetup.getData(mfToken_);
-  const auto& detLayers = mkFitGeom.detLayers();
   auto trajs = std::make_unique<std::vector<Trajectory>>();
   if (trajectoryInEvent_)
     trajs->reserve(trks->size());
@@ -328,56 +310,14 @@ void MkFitOutputTrackConverter::produce(edm::StreamID iID, edm::Event& iEvent, c
       const auto& rh = hitsVecs[i];
       const auto& hot = hotVecs[i];
       const unsigned int nh = rh.size();
-      const auto innerTsos = toTSOS(hs[hot.front()], *rh.front().det(), mf);
-      const auto outerTsos = toTSOS(hs[hot.back()], *rh.back().det(), mf);
-      const auto& ip = innerTsos.globalPosition();
-      const auto& im = innerTsos.globalMomentum();
-      const auto& op = outerTsos.globalPosition();
-      const auto& om = outerTsos.globalMomentum();
-      reco::TrackExtra extra(math::XYZPoint(op.x(), op.y(), op.z()),
-                             math::XYZVector(om.x(), om.y(), om.z()),
-                             true,
-                             math::XYZPoint(ip.x(), ip.y(), ip.z()),
-                             math::XYZVector(im.x(), im.y(), im.z()),
-                             true,
-                             outerTsos.curvilinearError().matrix(),
-                             rh.back().geographicalId().rawId(),
-                             innerTsos.curvilinearError().matrix(),
-                             rh.front().geographicalId().rawId(),
-                             alongMomentum,
-                             edm::RefToBase<TrajectorySeed>(hseeds, seedIndices[i]));
+      const edm::RefToBase<TrajectorySeed> seedRef(hseeds, seedIndices[i]);
+      auto extra = mkfit::hitStatesTrackExtra(hs, hot, rh.begin(), mf, seedRef);
       extra.setHits(ref_rechits, hidx, nh);
       hidx += nh;
-      reco::TrackExtra::TrajParams trajParams;
-      reco::TrackExtra::Chi2sFive chi2s;
-      trajParams.reserve(nh);
-      chi2s.reserve(nh);
-      for (unsigned int k = 0; k < nh; ++k) {
-        const auto& st = hs[hot[k]];
-        trajParams.emplace_back(st.par[0], st.par[1], st.par[2], st.par[3], st.par[4], st.pzSign, true);
-        chi2s.push_back(Traj2TrackHits::toChi2x5(st.chi2));
-      }
-      extra.setTrajParams(std::move(trajParams), std::move(chi2s));
       extras->push_back(extra);
 
-      if (trajectoryInEvent_) {
-        Trajectory traj(std::shared_ptr<const TrajectorySeed>(&seeds[seedIndices[i]], edm::do_nothing_deleter()),
-                        alongMomentum);
-        traj.setSeedRef(edm::RefToBase<TrajectorySeed>(hseeds, seedIndices[i]));
-        traj.reserve(nh);
-        for (unsigned int k = 0; k < nh; ++k) {
-          const auto& st = hs[hot[k]];
-          const auto* det = rh[k].det();
-          traj.push(TrajectoryMeasurement(k == 0        ? innerTsos
-                                          : k == nh - 1 ? outerTsos
-                                                        : toTSOS(st, *det, mf),
-                                          rh[k].cloneSH(),
-                                          st.chi2,
-                                          detLayers.at(mkFitGeom.mkFitLayerNumber(rh[k].geographicalId()))),
-                    st.chi2);
-        }
-        trajs->push_back(std::move(traj));
-      }
+      if (trajectoryInEvent_)
+        trajs->push_back(mkfit::hitStatesTrajectory(hs, hot, rh.begin(), mf, seedRef, mkFitGeom));
     } else {
       reco::TrackExtra extra;
 
@@ -674,7 +614,7 @@ void MkFitOutputTrackConverter::convertCandidates(const MkFitOutputWrapper& mkFi
     const auto& outer = mkFitOutput.outerStates();
     const bool useOuter =
         !outer.empty() && !hot.empty() && outer[candIndex].hot == hot.back() && outer[candIndex].state.valid;
-    const auto outerTsos = useOuter ? toTSOS(outer[candIndex].state, *recHits.back().det(), mf) : tsosState;
+    const auto outerTsos = useOuter ? mkfit::toTSOS(outer[candIndex].state, *recHits.back().det(), mf) : tsosState;
 
     //extra hits (taken from TrackProducerBase<T>::setSecondHitPattern)
     const auto* outerLayer = detLayers.at(mkFitGeom.mkFitLayerNumber(recHits.back().geographicalId()));
@@ -771,7 +711,7 @@ void MkFitOutputTrackConverter::validateHitStates(const MkFitOutputWrapper& mkFi
         continue;
       }
       const auto* det = hitsVecs[t][k].det();
-      const auto c = combiner(toTSOS(fw[pos], *det, mf), toTSOS(bw[pos], *det, mf));
+      const auto c = combiner(mkfit::toTSOS(fw[pos], *det, mf), mkfit::toTSOS(bw[pos], *det, mf));
       if (!c.isValid()) {
         ++nFail;
         continue;
