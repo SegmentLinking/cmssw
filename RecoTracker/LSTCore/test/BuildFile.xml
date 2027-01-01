@@ -1,1 +1,9 @@
 <test name="RecoTrackerLSTCore-standalone-compilation" command="runCompilationTest.sh"/>
+
+<bin name="testLSTCoreFastBounds" file="alpaka/testFastBounds.dev.cc">
+  <use name="alpaka"/>
+  <use name="catch2"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/LSTCore"/>
+  <flags ALPAKA_BACKENDS="serial"/>
+</bin>

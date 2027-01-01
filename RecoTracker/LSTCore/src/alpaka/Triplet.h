@@ -376,6 +376,60 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     return false;
   }
 
+  // A triplet admitted only by the widened bound is flagged and used only in quintuplets.
+  constexpr float kT3PointingWiden = 1.7f;
+
+  // The pointing decision for s = sinSlope, c = resCut and sin(betaIn)^2 r^2 = sinBetaInSq: 0 fails, 1 passes, 2 passes
+  // only the widened cut.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int pointingDecisionExact(
+      TAcc const& acc, float sinSlope, float resCut, float sinBetaInSq, float r2) {
+    const float betaInCut = alpaka::math::asin(acc, sinSlope) + resCut;
+    const float sinBetaInCut = alpaka::math::sin(acc, betaInCut);
+    const float sinBetaInCutSq = sinBetaInCut * sinBetaInCut;
+    const float sinWideCut = alpaka::math::sin(acc, kT3PointingWiden * betaInCut);
+    const float sinWideCutSq = sinWideCut * sinWideCut;
+    if (sinBetaInSq >= sinWideCutSq * r2)
+      return 0;
+    return (sinBetaInSq < sinBetaInCutSq * r2) ? 1 : 2;
+  }
+
+  // The pointing decision from trig-free bounds of the two cuts where they suffice (0, 1, 2), -1 otherwise.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int pointingDecisionBound(float sinSlope, float resCut, float sinBetaInSq, float r2) {
+    if (sinSlope >= 0.f and resCut >= 0.f) {
+      // For s, c >= 0 and w = k (s + c) < 1 (k = kT3PointingWiden): sin(k (asin(s) + c)) <= w, so this rejects only
+      // what the wide cut rejects, without the asin and the two sin.
+      const float wideBound = kT3PointingWiden * (sinSlope + resCut);
+      if (wideBound < 1.f and sinBetaInSq >= wideBound * wideBound * r2 * (1.f + kFastBoundRelMargin))
+        return 0;
+      // For x = asin(s) + c <= u = (pi/2) s + c and k u <= pi/2: sin(x) is in [s + c (1 - u^2 / 2), s + c]
+      // and sin(k x) >= max(sin(x), k (s + c) - (k u)^3 / 6).
+      const float maxBetaInCut = 0.5f * kPi * sinSlope + resCut;
+      if (kT3PointingWiden * maxBetaInCut <= 0.5f * kPi * (1.f - kFastBoundRelMargin)) {
+        const float tightLow =
+            (sinSlope + resCut * (1.f - 0.5f * maxBetaInCut * maxBetaInCut)) * (1.f - kFastBoundRelMargin) -
+            kFastBoundAbsMargin;
+        if (tightLow > 0.f and sinBetaInSq < tightLow * tightLow * r2)
+          return 1;
+        const float tightHigh = (sinSlope + resCut) * (1.f + kFastBoundRelMargin) + kFastBoundAbsMargin;
+        const float maxWideCut = kT3PointingWiden * maxBetaInCut;
+        const float wideLow = (wideBound - maxWideCut * maxWideCut * maxWideCut / 6.f) * (1.f - kFastBoundRelMargin) -
+                              kFastBoundAbsMargin;
+        if (wideLow > 0.f and sinBetaInSq >= tightHigh * tightHigh * r2 and sinBetaInSq < wideLow * wideLow * r2)
+          return 2;
+      }
+    }
+    return -1;
+  }
+
+  // pointingDecisionExact, decided first by pointingDecisionBound where it suffices (same decisions).
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE int pointingDecision(
+      TAcc const& acc, float sinSlope, float resCut, float sinBetaInSq, float r2) {
+    const int bound = pointingDecisionBound(sinSlope, resCut, sinBetaInSq, r2);
+    return bound >= 0 ? bound : pointingDecisionExact(acc, sinSlope, resCut, sinBetaInSq, r2);
+  }
+
   // Returns 0 if the pointing constraint fails, 1 if it passes, 2 if it passes only the widened bound.
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE int passPointingConstraint(
@@ -383,11 +437,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const float dx = x3 - innerSegData.x1;
     const float dy = y3 - innerSegData.y1;
     const float drt_tl_axis = alpaka::math::sqrt(acc, dx * dx + dy * dy);
-
-    const float betaInCut =
-        alpaka::math::asin(
-            acc, alpaka::math::min(acc, (-innerSegData.rt_InSeg + drt_tl_axis) * k2Rinv1GeVf / ptCut, kSinAlphaMax)) +
-        (0.02f / innerSegData.drt_InSeg);
 
     // Algebraic betaIn check, avoiding per-candidate atan2.
     // betaIn = sdIn_alpha - (phi(dx,dy) - anchorPhi1)
@@ -402,12 +451,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     const float crossBetaIn = innerSegData.x1 * y3 - innerSegData.y1 * x3;
     const float dotBetaIn = x3 * innerSegData.x1 + y3 * innerSegData.y1 - innerSegData.rt1 * innerSegData.rt1;
     const float r2 = crossBetaIn * crossBetaIn + dotBetaIn * dotBetaIn;
-    const float sinBetaInCut = alpaka::math::sin(acc, betaInCut);
-    const float sinBetaInCutSq = sinBetaInCut * sinBetaInCut;
-    // A triplet admitted only by the widened bound is flagged and used only in quintuplets.
-    constexpr float kT3PointingWiden = 1.7f;
-    const float sinWideCut = alpaka::math::sin(acc, kT3PointingWiden * betaInCut);
-    const float sinWideCutSq = sinWideCut * sinWideCut;
 
     float sinBetaInSq;
     bool cosPositive;
@@ -429,9 +472,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       sinBetaInSq = sinBetaIn * sinBetaIn;
       cosPositive = innerSegData.cos_alpha * dotBetaIn + innerSegData.sin_alpha * crossBetaIn > 0.f;
     }
-    if (not cosPositive or sinBetaInSq >= sinWideCutSq * r2)
+    if (not cosPositive)
       return 0;
-    return (sinBetaInSq < sinBetaInCutSq * r2) ? 1 : 2;
+
+    const float sinSlope =
+        alpaka::math::min(acc, (-innerSegData.rt_InSeg + drt_tl_axis) * k2Rinv1GeVf / ptCut, kSinAlphaMax);
+    const float resCut = 0.02f / innerSegData.drt_InSeg;
+    return pointingDecision(acc, sinSlope, resCut, sinBetaInSq, r2);
   }
 
   // The r-z cut of runTripletConstraintsAndAlgo (loosened by cutScale > 1 for the counting kernel).
@@ -878,45 +925,43 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // Loose triplet capacity of each lower module (the sum of its segments' T3 counters), one module per block; the
+  // module offsets follow module order on a serial backend. nTotalTrips and nTripletOverflows are zeroed before.
   struct CreateTripletArrayRanges {
-    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+    ALPAKA_FN_ACC void operator()(Acc2D const& acc,
                                   ModulesConst modules,
                                   ObjectRanges ranges,
                                   SegmentsT3CountsConst segT3Counts,
                                   SegmentsOccupancyConst segOcc) const {
-      // 1-block kernel
-      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[0] == 1));
+      // One block per module: its x threads share moduleCount.
+      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Grid, alpaka::Blocks>(acc)[1] == 1));
+      ALPAKA_ASSERT_ACC((alpaka::getWorkDiv<alpaka::Block, alpaka::Elems>(acc)[0] == 1));
+      int& moduleCount = alpaka::declareSharedVar<int, __COUNTER__>(acc);
 
-      int& nTotalTriplets = alpaka::declareSharedVar<int, __COUNTER__>(acc);
-      if (cms::alpakatools::once_per_block(acc))
-        nTotalTriplets = 0;
-      alpaka::syncBlockThreads(acc);
-
-      for (uint16_t innerLowerModuleArrayIdx : cms::alpakatools::uniform_elements(acc, modules.nLowerModules())) {
+      for (uint16_t innerLowerModuleArrayIdx : cms::alpakatools::uniform_groups_y(acc, modules.nLowerModules())) {
         const unsigned int nInnerSegments = segOcc.nSegments()[innerLowerModuleArrayIdx];
-        if (nInnerSegments == 0) {
-          ranges.tripletModuleIndices()[innerLowerModuleArrayIdx] = nTotalTriplets;
-          ranges.tripletModuleOccupancy()[innerLowerModuleArrayIdx] = 0;
-          continue;
-        }
+        if (cms::alpakatools::once_per_block(acc))
+          moduleCount = 0;
+        alpaka::syncBlockThreads(acc);
 
         // Sum the connected counts of all segments in this module.
-        const unsigned int firstSegIdx = ranges.segmentRanges()[innerLowerModuleArrayIdx][0];
-        int dynamicCount = 0;
-        for (unsigned int s = 0; s < nInnerSegments; ++s) {
-          dynamicCount += segT3Counts.connectedMax()[firstSegIdx + s];
+        if (nInnerSegments != 0) {
+          const unsigned int firstSegIdx = ranges.segmentRanges()[innerLowerModuleArrayIdx][0];
+          for (unsigned int s : cms::alpakatools::uniform_elements_x(acc, nInnerSegments)) {
+            alpaka::atomicAdd(acc,
+                              &moduleCount,
+                              static_cast<int>(segT3Counts.connectedMax()[firstSegIdx + s]),
+                              alpaka::hierarchy::Threads{});
+          }
         }
+        alpaka::syncBlockThreads(acc);
 
-        ranges.tripletModuleOccupancy()[innerLowerModuleArrayIdx] = dynamicCount;
-        unsigned int nTotT = alpaka::atomicAdd(acc, &nTotalTriplets, dynamicCount, alpaka::hierarchy::Threads{});
-        ranges.tripletModuleIndices()[innerLowerModuleArrayIdx] = nTotT;
-      }
-
-      // Wait for all threads to finish before reporting final values
-      alpaka::syncBlockThreads(acc);
-      if (cms::alpakatools::once_per_block(acc)) {
-        ranges.nTotalTrips() = nTotalTriplets;
-        ranges.nTripletOverflows() = 0;
+        if (cms::alpakatools::once_per_block(acc)) {
+          ranges.tripletModuleOccupancy()[innerLowerModuleArrayIdx] = moduleCount;
+          ranges.tripletModuleIndices()[innerLowerModuleArrayIdx] = alpaka::atomicAdd(
+              acc, &ranges.nTotalTrips(), static_cast<unsigned int>(moduleCount), alpaka::hierarchy::Blocks{});
+        }
+        alpaka::syncBlockThreads(acc);  // the next module resets moduleCount
       }
     }
   };

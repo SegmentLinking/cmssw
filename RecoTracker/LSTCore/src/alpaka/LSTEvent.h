@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <string_view>
 
 #include "RecoTracker/LSTCore/interface/LSTInputHostCollection.h"
 #include "RecoTracker/LSTCore/interface/HitsHostCollection.h"
@@ -113,8 +114,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     double memoryLiveMB_ = 0;
     double memoryPeakLiveMB_ = 0;
 
+    // pLS superbins and pixel types, read back at the MD-stage sync, and the pixel-map ranges built from them.
+    std::optional<cms::alpakatools::host_buffer<int[]>> superbinsHost_;
+    std::optional<cms::alpakatools::host_buffer<PixelType[]>> pixelTypesHost_;
+    std::optional<cms::alpakatools::device_buffer<Device, unsigned int[]>> connectedPixelSize_;
+    std::optional<cms::alpakatools::device_buffer<Device, unsigned int[]>> connectedPixelIndex_;
+    double connectedPixelMB_ = 0;  // their size in the verbose memory accounting
+    void copyPixelSeedTypesToHost();
+    void fillConnectedPixels();
+
     void trackAllocatedMB(double mb);
     void trackTransientMB(double mb);  // live (peak) accounting only, not added to the allocated total
+    // Live accounting of a stage's scratch buffers (verbose only); returns their size for the release.
+    template <typename... TBufs>
+    double trackScratchMB(std::string_view stage, TBufs const&... bufs);
     // Releases a device collection after its last use; with keepHostCopies_ its host copy is made first.
     template <typename TDC, typename THC>
     void releaseDeviceCollection(std::optional<TDC>& dc, std::optional<THC>& hc);
