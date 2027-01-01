@@ -21,7 +21,6 @@
 #include "RecoTracker/LSTCore/interface/TripletsSoA.h"
 #include "RecoTracker/LSTCore/interface/QuadrupletsSoA.h"
 
-#include "NeuralNetwork.h"
 #include "TripletAccessors.h"
 #include "PixelQuintupletAccessors.h"
 
@@ -279,6 +278,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
+  // A pLS is a duplicate of a pT3 or pT5 track candidate with which it shares a pixel hit.
   struct CrossCleanpLS {
     ALPAKA_FN_ACC void operator()(Acc2D const& acc,
                                   ModulesConst modules,
@@ -286,87 +286,30 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   PixelTripletsConst pixelTriplets,
                                   TrackCandidatesBase candsBase,
                                   TrackCandidatesExtended candsExtended,
-                                  SegmentsConst segments,
                                   SegmentsOccupancyConst segmentsOccupancy,
                                   PixelSeedsConst pixelSeeds,
-                                  PixelSegments pixelSegments,
-                                  MiniDoubletsConst mds,
-                                  HitsBaseConst hitsBase,
-                                  QuintupletsConst quintuplets,
-                                  QuadrupletsConst quadruplets) const {
+                                  PixelSegments pixelSegments) const {
       int pixelModuleIndex = modules.nLowerModules();
       unsigned int nPixels = segmentsOccupancy.nSegments()[pixelModuleIndex];
       for (unsigned int pixelArrayIndex : cms::alpakatools::uniform_elements_y(acc, nPixels)) {
         if (!pixelSeeds.isQuad()[pixelArrayIndex] || pixelSegments.isDup()[pixelArrayIndex])
           continue;
 
-        float eta1 = pixelSeeds.eta()[pixelArrayIndex];
-        float phi1 = pixelSeeds.phi()[pixelArrayIndex];
         unsigned int prefix = ranges.segmentModuleIndices()[pixelModuleIndex];
-
-        // Store the pLS embedding outside the TC comparison loop.
-        float plsEmbed[Params_pLS::kEmbed];
-        CMS_UNROLL_LOOP for (unsigned k = 0; k < Params_pLS::kEmbed; ++k) {
-          plsEmbed[k] = pixelSegments.plsEmbed()[pixelArrayIndex][k];
-        }
-
-        // Get pLS embedding eta bin and cut value for that bin.
-        float absEta1 = alpaka::math::abs(acc, eta1);
-        uint8_t bin_idx = (absEta1 > 2.5f) ? (dnn::kEtaBins - 1) : static_cast<uint8_t>(absEta1 / dnn::kEtaSize);
-        const float threshold = dnn::plsembdnn::kWP[bin_idx];
 
         unsigned int nTrackCandidates = candsBase.nTrackCandidates();
         for (unsigned int trackCandidateIndex : cms::alpakatools::uniform_elements_x(acc, nTrackCandidates)) {
           LSTObjType type = candsBase.trackCandidateType()[trackCandidateIndex];
           unsigned int innerTrackletIdx = candsExtended.objectIndices()[trackCandidateIndex][0];
-          if (type == LSTObjType::T5) {
-            unsigned int quintupletIndex = innerTrackletIdx;  // T5 index
-            float eta2 = __H2F(quintuplets.eta()[quintupletIndex]);
-            float phi2 = __H2F(quintuplets.phi()[quintupletIndex]);
-            float dEta = alpaka::math::abs(acc, eta1 - eta2);
-            float dPhi = cms::alpakatools::deltaPhi(acc, phi1, phi2);
-            float dR2 = dEta * dEta + dPhi * dPhi;
-            // Cut on pLS-T5 embed distance.
-            if (dR2 < 0.02f) {
-              float d2 = 0.f;
-              CMS_UNROLL_LOOP for (unsigned k = 0; k < Params_pLS::kEmbed; ++k) {
-                const float diff = plsEmbed[k] - quintuplets.t5Embed()[quintupletIndex][k];
-                d2 += diff * diff;
-              }
-              // Compare squared embedding distance to the cut value for the eta bin.
-              if (d2 < threshold * threshold) {
-                pixelSegments.isDup()[pixelArrayIndex] = true;
-              }
-            }
-          } else if (type == LSTObjType::pT3) {
+          if (type == LSTObjType::pT3) {
             int pT3Index = innerTrackletIdx;
             int pLSIndex = pixelTriplets.pixelSegmentIndices()[pT3Index];
             if (pixelHitsOverlapAny(pixelArrayIndex, pLSIndex - prefix, pixelSegments)) {
               pixelSegments.isDup()[pixelArrayIndex] = true;
             }
-
-            float eta2 = __H2F(pixelTriplets.eta_pix()[pT3Index]);
-            float phi2 = __H2F(pixelTriplets.phi_pix()[pT3Index]);
-            float dEta = alpaka::math::abs(acc, eta1 - eta2);
-            float dPhi = cms::alpakatools::deltaPhi(acc, phi1, phi2);
-
-            float dR2 = dEta * dEta + dPhi * dPhi;
-            if (dR2 < 0.000001f) {
-              pixelSegments.isDup()[pixelArrayIndex] = true;
-            }
           } else if (type == LSTObjType::pT5) {
             unsigned int pLSIndex = innerTrackletIdx;
             if (pixelHitsOverlapAny(pixelArrayIndex, pLSIndex - prefix, pixelSegments)) {
-              pixelSegments.isDup()[pixelArrayIndex] = true;
-            }
-
-            float eta2 = pixelSeeds.eta()[pLSIndex - prefix];
-            float phi2 = pixelSeeds.phi()[pLSIndex - prefix];
-            float dEta = alpaka::math::abs(acc, eta1 - eta2);
-            float dPhi = cms::alpakatools::deltaPhi(acc, phi1, phi2);
-
-            float dR2 = dEta * dEta + dPhi * dPhi;
-            if (dR2 < 0.000001f) {
               pixelSegments.isDup()[pixelArrayIndex] = true;
             }
           }
@@ -424,9 +367,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
             short type = candsBase.trackCandidateType()[trackCandidateIndex];
             unsigned int outerTrackletIdx = candsExtended.objectIndices()[trackCandidateIndex][1];
             // Deleted when a promoted candidate owns three of its hits, or two for a pixel quintuplet or triplet.
-            // A T5 TC whose T5 is partOfPT5 can only be a demoted pT5, so it keeps the pT5 rule.
-            const bool demotedpT5 = type == LSTObjType::T5 && quintuplets.partOfPT5()[outerTrackletIdx];
-            const int minShared = (type == LSTObjType::pT5 || type == LSTObjType::pT3 || demotedpT5) ? 2 : 3;
+            const int minShared = (type == LSTObjType::pT5 || type == LSTObjType::pT3) ? 2 : 3;
             if (type == LSTObjType::T5 || type == LSTObjType::pT5) {
               unsigned int const* t5Hits = quintuplets.hitIndices()[outerTrackletIdx].data();
               if (nSharedHitsT4(t4Hits, t5Hits, Params_T5::kHits) >= minShared)
@@ -654,7 +595,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   TrackCandidatesBase candsBase,
                                   TrackCandidatesExtended candsExtended,
                                   PixelSeedsConst pixelSeeds,
-                                  PixelSegments pixelSegments,
                                   ObjectRangesConst ranges,
                                   unsigned int nAllocated) const {
       // implementation is 1D with a single block
@@ -675,30 +615,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           alpaka::atomicSub(acc, &candsBase.nTrackCandidates(), 1u, alpaka::hierarchy::Threads{});
           break;
 
-        } else if (__H2F(pixelQuintuplets.pixelRadius()[pixelQuintupletIndex]) >= kpT5HighPtRadius &&
-                   __H2F(pixelQuintuplets.score()[pixelQuintupletIndex]) > kpT5DemoteScore) {
-          // Above 5 GeV no chi2 cut checks the pixel-T5 pairing, so in dense environments a genuine T5 is often
-          // paired with a foreign pLS. Such a pT5 is written as a T5 TC and its pLS is kept dead.
-          // Below 5 GeV the pairing is already checked by the rPhi chi2 cuts when the pT5 is built.
-          alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatesT5(), 1u, alpaka::hierarchy::Threads{});
-          unsigned int quintupletIndex = pixelQuintuplets.quintupletIndices()[pixelQuintupletIndex];
-          // Kill the pLS so that CrossCleanpLS / AddpLSasTrackCandidate skip it.
-          // Keeping pLS barely increases jet core efficiency and it increases the DR
-          pixelSegments.isDup()[pixelQuintuplets.pixelSegmentIndices()[pixelQuintupletIndex] - pLS_offset] = true;
-          addTrackCandidateToMemory(candsBase,
-                                    candsExtended,
-                                    LSTObjType::T5,
-                                    quintupletIndex,
-                                    quintupletIndex,
-                                    quintuplets.logicalLayers()[quintupletIndex].data(),
-                                    quintuplets.lowerModuleIndices()[quintupletIndex].data(),
-                                    quintuplets.hitIndices()[quintupletIndex].data(),
-                                    -1 /*no pixel seed index for T5s*/,
-                                    quintuplets.regressionCenterX()[quintupletIndex],
-                                    quintuplets.regressionCenterY()[quintupletIndex],
-                                    quintuplets.regressionRadius()[quintupletIndex],
-                                    trackCandidateIdx,
-                                    quintupletIndex);
         } else {
           alpaka::atomicAdd(acc, &candsExtended.nTrackCandidatespT5(), 1u, alpaka::hierarchy::Threads{});
 

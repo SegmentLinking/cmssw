@@ -16,9 +16,8 @@ namespace lst {
                       // (hit indices are recovered by getPixelQuintupletHitIndices: pLS pixel MDs + T5 hits)
                       SOA_COLUMN(FPX, pixelRadius),  // pLS pt converted
 #ifdef CUT_VALUE_DEBUG
-                      SOA_COLUMN(float, rPhiChiSquared),         // chi2 from pLS to T5
-                      SOA_COLUMN(float, rPhiChiSquaredInwards),  // chi2 from T5 to pLS
-                      SOA_COLUMN(float, rzChiSquared),
+                      SOA_COLUMN(Params_Link::ArrayFxInputs, linkInputs),  // link network inputs
+                      SOA_COLUMN(float, linkLogit),                        // link network logit
 #endif
                       SOA_COLUMN(FPX, quintupletRadius),  // T5 circle
                       SOA_COLUMN(FPX, eta),
