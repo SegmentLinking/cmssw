@@ -1,4 +1,5 @@
 #include "TrackingTools/PatternTools/interface/TwoTrackMinimumDistance.h"
+#include "TrackingTools/PatternTools/interface/TwoTrackMinimumDistanceHelixLinePortable.h"
 #include "TrackingTools/TrajectoryState/interface/TrajectoryStateOnSurface.h"
 #include "TrackingTools/TrajectoryState/interface/FreeTrajectoryState.h"
 #include "FWCore/MessageLogger/interface/MessageLogger.h"
@@ -114,7 +115,7 @@ bool TwoTrackMinimumDistance::pointsLineLine(const GlobalTrajectoryParameters& s
 bool TwoTrackMinimumDistance::pointsHelixLine(const GlobalTrajectoryParameters& sta,
                                               const GlobalTrajectoryParameters& stb) {
   theCharge = hl;
-  if (theTTMDhl.calculate(sta, stb, 0.000001))
+  if (theTTMDhl.calculate(sta, stb, TwoTrackMinimumDistanceHelixLinePortable::tolerance))
     return false;
   points_ = theTTMDhl.points();
   return true;
