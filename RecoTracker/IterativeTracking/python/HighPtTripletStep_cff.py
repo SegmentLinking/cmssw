@@ -597,3 +597,19 @@ _phase2LSTmkFitAlpaka.toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTas
 def _addProcessMkFitAlpakaESProducers(process):
     process.load('RecoTracker.MkFitAlpaka.mkFitAlpakaESProducers_cff')
 modifyConfigurationForMkFitAlpakaESProducers_ = _phase2LSTmkFitAlpaka.makeProcessModifier(_addProcessMkFitAlpakaESProducers)
+
+# the tracks from the serial copy of LST (alpakaValidationLST) with the same final fit
+highPtTripletStepTrackCandidatesMkFitFitSerialSync = highPtTripletStepTrackCandidatesMkFitFit.clone(
+    tracks = 'highPtTripletStepTrackCandidatesMkFitSerialSync',
+)
+_highPtTripletStepTracksMkFitFitSerialSync = _highPtTripletStepTracksMkFitFit.clone(
+    mkFitSeeds = 'highPtTripletStepTrackCandidatesMkFitSeedsSerialSync',
+    src = 'highPtTripletStepTrackCandidatesMkFitFitSerialSync',
+    seeds = 'highPtTripletStepSeedsPixelsWithLSTSerialSync',
+)
+_phase2LSTmkFitFitValidation = _phase2LSTmkFitValidation & (trackingMkFitFit | trackingMkFitAlpaka) & ~fastSim
+_phase2LSTmkFitFitValidation.toReplaceWith(highPtTripletStepTracksSerialSync,
+                                           _highPtTripletStepTracksMkFitFitSerialSync)
+_HighPtTripletStepTaskSerialSync_mkFitFit = HighPtTripletStepTaskSerialSync.copy()
+_HighPtTripletStepTaskSerialSync_mkFitFit.add(highPtTripletStepTrackCandidatesMkFitFitSerialSync)
+_phase2LSTmkFitFitValidation.toReplaceWith(HighPtTripletStepTaskSerialSync, _HighPtTripletStepTaskSerialSync_mkFitFit)
