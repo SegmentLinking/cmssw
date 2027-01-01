@@ -56,9 +56,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // count reject a candidate that creation accepts.
   HOST_DEVICE_CONSTANT float kCountCutSlack = 1.001f;
   HOST_DEVICE_CONSTANT float kDeltaZLum = 15.0;
-  HOST_DEVICE_CONSTANT float kPixelPSZpitch = 0.15;
-  HOST_DEVICE_CONSTANT float kStripPSZpitch = 2.4;
-  HOST_DEVICE_CONSTANT float kStrip2SZpitch = 5.0;
   HOST_DEVICE_CONSTANT float kWidth2S = 0.009;
   HOST_DEVICE_CONSTANT float kDisks2SMinRadius = 60.0;
   HOST_DEVICE_CONSTANT float kWidthPS = 0.01;
@@ -72,6 +69,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // pT5s above 5 GeV whose score (pLS-to-T5 rPhiChiSquared) exceeds this are written as T5 track candidates.
   HOST_DEVICE_CONSTANT float kpT5DemoteScore = 200.f;
   HOST_DEVICE_CONSTANT auto kMaxPLSHitBitsInHitsSoA = ::lst::kMaxPLSHitBitsInHitsSoA;
+
+  // Cluster sizes above this are not told apart, as in the three bits of the outer tracker readout.
+  HOST_DEVICE_CONSTANT uint16_t kMaxClustSize = 8;
 
   HOST_DEVICE_CONSTANT float kMiniDeltaTilted[3] = {0.26f, 0.26f, 0.26f};
   HOST_DEVICE_CONSTANT float kMiniDeltaFlat[6] = {0.26f, 0.16f, 0.16f, 0.18f, 0.18f, 0.18f};
@@ -90,34 +90,51 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     HOST_DEVICE_CONSTANT float kEtaSize = 0.25f;  // Bin size in eta.
     constexpr unsigned int kPtBins = 2;
     constexpr unsigned int kEtaBins = 10;
+    HOST_DEVICE_CONSTANT float kLogDcaMax = 1.4913617f;  // log10(1 + 30 cm)
+
+    namespace t5embdnn {
+      // largest squared distance of two T5s of the same particle, written with the weights
+      HOST_DEVICE_CONSTANT float kMaxDuplicateD2 = 0.096f;
+    }  // namespace t5embdnn
 
     namespace plsembdnn {
       HOST_DEVICE_CONSTANT float kEta_norm = 4.0f;
       HOST_DEVICE_CONSTANT float kEtaErr_norm = 0.00139f;
+      // largest distance of a pixel seed to a T5 of the same particle, written with the weights
       HOST_DEVICE_CONSTANT float kWP[kEtaBins] = {
-          0.9235f, 0.8974f, 0.9061f, 0.9431f, 0.8262f, 0.7998f, 0.7714f, 0.7017f, 0.6749f, 0.6624f};
+          0.8020f, 0.7642f, 0.8345f, 0.7931f, 0.8528f, 0.8738f, 0.6627f, 0.4839f, 0.4275f, 0.3932f};
     }  // namespace plsembdnn
 
     namespace t3dnn {
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
       HOST_DEVICE_CONSTANT float kZ_max = 224.149505f;
       HOST_DEVICE_CONSTANT float kR_max = 98.932365f;
+      HOST_DEVICE_CONSTANT float kRzResidual_norm = 0.1f;  // cm, order of the PS z resolution
       HOST_DEVICE_CONSTANT unsigned int kOutputFeatures = 3;
-      HOST_DEVICE_CONSTANT float kWp_prompt[kPtBins][kEtaBins] = {
-          {0.4957f, 0.5052f, 0.5201f, 0.5340f, 0.4275f, 0.4708f, 0.4890f, 0.4932f, 0.5400f, 0.5449f},
-          {0.0302f, 0.0415f, 0.0994f, 0.1791f, 0.1960f, 0.2467f, 0.3227f, 0.3242f, 0.2367f, 0.2187f}};
-      HOST_DEVICE_CONSTANT float kWp_displaced[kPtBins][kEtaBins] = {
-          {0.0334f, 0.0504f, 0.0748f, 0.0994f, 0.1128f, 0.1123f, 0.1118f, 0.1525f, 0.1867f, 0.1847f},
-          {0.0091f, 0.0075f, 0.0350f, 0.0213f, 0.0435f, 0.0676f, 0.1957f, 0.1649f, 0.1080f, 0.1046f}};
+      // Extra DNN inputs computed from the candidate's MDs
+      struct ExtraFeatures {
+        float mdDirW[Params_T3::kLayers];  // MD direction log-likelihood of each MD
+        float rzResidual;  // z of the middle MD relative to the r-z line through the other two (positive: away from 0)
+        float nMDMod[Params_T3::kLayers];   // MDs in the module of each MD
+        float dcaXY;                        // dcaXY of the circle through the anchors
+        float clustSize[Params_T3::kHits];  // strips per cluster, anchor and other hit of each MD
+        float hitSharing;                   // MDs that use a hit, product over the six hits
+        float inwardChi2;                   // chi2 of the best segment that continues the T3 inwards
+      };
+      // inwardChi2 without such a segment, and its largest value
+      HOST_DEVICE_CONSTANT float kMaxInwardChi2 = 1e4f;
+      // smallest prompt + displaced score of a T3
+      HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
+          {2.71e-05f, 3.84e-05f, 6.80e-05f, 1.54e-04f, 3.60e-04f, 4.87e-04f, 4.33e-04f, 4.10e-04f, 3.81e-04f, 2.69e-04f},
+          {5.47e-05f, 6.17e-05f, 2.65e-04f, 3.56e-04f, 8.43e-04f, 2.05e-03f, 1.55e-02f, 1.09e-02f, 2.47e-03f, 4.08e-04f}};
     }  // namespace t3dnn
 
     namespace t5dnn {
       HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
       HOST_DEVICE_CONSTANT float kZ_max = 267.2349854f;
       HOST_DEVICE_CONSTANT float kR_max = 110.1099396f;
-      HOST_DEVICE_CONSTANT float kLogDcaMax = 1.4913617f;  // log10(1 + 30 cm)
       constexpr unsigned int kOutputFeatures = 3;
-      // Extra DNN inputs computed from the candidate's MDs
+      // Extra inputs of the T5 and T4 DNNs, computed from the candidate's MDs
       struct ExtraFeatures {
         float mdDirMeanW;    // MD direction log-likelihood, mean over the MDs
         float mdDirMaxW;     // MD direction log-likelihood, largest
@@ -127,10 +144,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         float dcaXY;         // dcaXY of the circle through the anchors
         float mdDirMaxPull;  // MD direction pull, largest (not a DNN input: used by the T4 cut)
       };
-      // keeps 0.95 of fully matched T5s per bin
+      // smallest prompt + displaced score of a T5, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.8838f, 0.8933f, 0.9270f, 0.9192f, 0.8223f, 0.8524f, 0.9099f, 0.9383f, 0.9640f, 0.9608f},
-          {0.9761f, 0.9744f, 0.9855f, 0.9765f, 0.9327f, 0.8803f, 0.8803f, 0.8978f, 0.9049f, 0.8822f}};
+          {0.7790f, 0.8010f, 0.8904f, 0.9144f, 0.8582f, 0.8726f, 0.9274f, 0.9493f, 0.9656f, 0.9704f},
+          {0.7038f, 0.6939f, 0.7025f, 0.5982f, 0.5863f, 0.4343f, 0.8181f, 0.9419f, 0.9184f, 0.6790f}};
     }  // namespace t5dnn
 
     namespace pt3dnn {
@@ -159,13 +176,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }  // namespace pt3dnn
 
     namespace t4dnn {
-      HOST_DEVICE_CONSTANT float kZ_max = 267.2349854f;
-      HOST_DEVICE_CONSTANT float kR_max = 110.1099396f;
-      HOST_DEVICE_CONSTANT float kEta_norm = 2.5f;
-      // keeps 0.9 of fully matched displaced T4s per bin
+      constexpr unsigned int kOutputFeatures = 3;
+      // smallest displaced score of a T4, per bin
       HOST_DEVICE_CONSTANT float kWp[kPtBins][kEtaBins] = {
-          {0.0554f, 0.0925f, 0.2298f, 0.3026f, 0.1253f, 0.1596f, 0.3271f, 0.1529f, 0.1166f, 0.0593f},
-          {0.0129f, 0.5345f, 0.2326f, 0.3337f, 0.1134f, 0.0325f, 0.1085f, 0.0919f, 0.3781f, 0.0417f}};
+          {0.0296f, 0.0694f, 0.1058f, 0.1603f, 0.0762f, 0.1137f, 0.2834f, 0.2009f, 0.1391f, 0.0803f},
+          {0.0003f, 0.2693f, 0.0367f, 0.1549f, 0.0631f, 0.0933f, 0.1920f, 0.1093f, 0.3329f, 0.0938f}};
     }  // namespace t4dnn
 
   }  // namespace dnn

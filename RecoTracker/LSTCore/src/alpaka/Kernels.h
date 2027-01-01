@@ -43,10 +43,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     pixelSegments.isDup()[pixelSegmentArrayIndex] |= 1 + secondpass;
   }
 
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE void rmQuadrupletFromMemory(Quadruplets quadruplets,
-                                                             unsigned int quadrupletIndex,
-                                                             bool secondpass = false) {
-    quadruplets.isDup()[quadrupletIndex] |= 1 + secondpass;
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void rmQuadrupletFromMemory(Quadruplets quadruplets, unsigned int quadrupletIndex) {
+    quadruplets.isDup()[quadrupletIndex] = true;
   };
 
   ALPAKA_FN_ACC ALPAKA_FN_INLINE int checkHitsT5(unsigned int ix, unsigned int jx, QuintupletsConst quintuplets) {
@@ -307,12 +305,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       const float basePhi = __H2F(quintuplets.phi()[refT5Index]);
       const uint8_t refStartLogicalLayer = quintuplets.logicalLayers()[refT5Index][0];
 
-      // Hoist ref data once: hit indices and embedding read every candidate iteration otherwise.
-      float refEmbed[Params_T5::kEmbed];
-      CMS_UNROLL_LOOP
-      for (unsigned int e = 0; e < Params_T5::kEmbed; ++e)
-        refEmbed[e] = quintuplets.t5Embed()[refT5Index][e];
-
+      // Hoist the hit indices of the reference once: read every candidate iteration otherwise.
       constexpr unsigned int kRefHits = 2 * Params_T5::kBaseLayers;
       unsigned int refHits[kRefHits];
       CMS_UNROLL_LOOP
@@ -346,16 +339,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
         const float candidatePhi = __H2F(quintuplets.phi()[testT5Index]);
         if (alpaka::math::abs(acc, cms::alpakatools::deltaPhi(acc, basePhi, candidatePhi)) > 0.1f)
-          return;
-
-        // Embedding distance against hoisted refEmbed.
-        float embedDistance2 = 0.f;
-        CMS_UNROLL_LOOP
-        for (unsigned int embedIndex = 0; embedIndex < Params_T5::kEmbed; ++embedIndex) {
-          const float diff = refEmbed[embedIndex] - quintuplets.t5Embed()[testT5Index][embedIndex];
-          embedDistance2 += diff * diff;
-        }
-        if (embedDistance2 > 1.0f)
           return;
 
         int unmatchedLayerSlot = -1;
@@ -556,12 +539,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                 d2 += diff * diff;
               }
 
-              // 99th percentile of true-dup d2 distribution measured on 100 PU200 events.
-              constexpr float d2Thresh = 0.25f;
               constexpr int minNHitsForDup_T5 = 5;
               // Duplicate regardless of the embedding at this many shared hits.
               constexpr int nHitsForHardDup_T5 = 10;
-              if ((nMatched >= minNHitsForDup_T5 && d2 < d2Thresh) || nMatched >= nHitsForHardDup_T5) {
+              if ((nMatched >= minNHitsForDup_T5 && d2 < dnn::t5embdnn::kMaxDuplicateD2) ||
+                  nMatched >= nHitsForHardDup_T5) {
                 const float dnnScore2 = quintuplets.dnnScore()[jx];
                 const bool ixLoses = (dnnScore1 < dnnScore2) || (dnnScore1 == dnnScore2 && ix < jx);
                 if (ixLoses)
@@ -576,56 +558,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     }
   };
 
-  // One module per z block; its inner T4s are spread over the y blocks (no isDup read: order-independent).
-  struct RemoveDupQuadrupletsAfterBuild {
-    ALPAKA_FN_ACC void operator()(Acc3D const& acc,
-                                  Quadruplets quadruplets,
-                                  QuadrupletsOccupancyConst quadrupletsOccupancy,
-                                  ObjectRangesConst ranges) const {
-      for (auto iter : cms::alpakatools::uniform_elements_z(acc, ranges.nEligibleT4Modules())) {
-        const uint16_t lowmod = ranges.indicesOfEligibleT4Modules()[iter];
-        unsigned int nQuadruplets_lowmod = quadrupletsOccupancy.nQuadruplets()[lowmod];
-        int quadrupletModuleIndices_lowmod = ranges.quadrupletModuleIndices()[lowmod];
-
-        for (unsigned int ix1 : cms::alpakatools::uniform_elements_y(acc, nQuadruplets_lowmod)) {
-          unsigned int ix = quadrupletModuleIndices_lowmod + ix1;
-          const float eta1 = __H2F(quadruplets.eta()[ix]);
-          const float phi1 = __H2F(quadruplets.phi()[ix]);
-          const float score1 = quadruplets.displacedScore()[ix];
-
-          for (unsigned int jx1 : cms::alpakatools::uniform_elements_x(acc, ix1 + 1, nQuadruplets_lowmod)) {
-            unsigned int jx = quadrupletModuleIndices_lowmod + jx1;
-
-            const float eta2 = __H2F(quadruplets.eta()[jx]);
-            const float phi2 = __H2F(quadruplets.phi()[jx]);
-            float dEta = alpaka::math::abs(acc, eta1 - eta2);
-            float dPhi = cms::alpakatools::deltaPhi(acc, phi1, phi2);
-
-            if (dEta > 0.1f)
-              continue;
-
-            if (alpaka::math::abs(acc, dPhi) > 0.1f)
-              continue;
-
-            const float score2 = quadruplets.displacedScore()[jx];
-
-            int nMatched = checkHitsT4(ix, jx, quadruplets);
-            const int minNHitsForDup_T4 = 5;
-            if (nMatched >= minNHitsForDup_T4) {
-              if (score1 >= score2) {
-                rmQuadrupletFromMemory(quadruplets, jx);
-              } else {
-                rmQuadrupletFromMemory(quadruplets, ix);
-              }
-            }
-          }
-        }
-      }
-    }
-  };
-
   // n^2 loop over the module-ordered T4s: overlaps of one T4 per y element with its partners over x (from the first T4 of
-  // its module on) are cleaned with isDup |= 2. Only isDup & 1 (after-build dups) is read.
+  // its module on) are marked as duplicates. No isDup is read, so the result does not depend on the order.
   // Must run after the T4 compaction (compactQuadruplets): it relies on its dense layout and compact module offsets.
   struct RemoveDupQuadrupletsBeforeTC {
     ALPAKA_FN_ACC void operator()(Acc2D const& acc,
@@ -633,9 +567,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   ObjectRangesConst ranges,
                                   const unsigned int nQuadruplets) const {
       for (unsigned int iy : cms::alpakatools::uniform_elements_y(acc, nQuadruplets)) {
-        if ((quadruplets.isDup()[iy] & 1))
-          continue;
-
         const unsigned int firstPartner = ranges.quadrupletModuleIndices()[quadruplets.lowerModuleIndices()[iy][0]];
         const float eta1 = __H2F(quadruplets.eta()[iy]);
         const float phi1 = __H2F(quadruplets.phi()[iy]);
@@ -643,9 +574,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
         for (unsigned int ix : cms::alpakatools::uniform_elements_x(acc, firstPartner, nQuadruplets)) {
           if (iy == ix)
-            continue;
-
-          if ((quadruplets.isDup()[ix] & 1))
             continue;
 
           const float eta2 = __H2F(quadruplets.eta()[ix]);
@@ -665,11 +593,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
           const int minNHitsForDup_T4 = 4;
           if (nMatched >= minNHitsForDup_T4) {
             if (score1 > score2) {
-              rmQuadrupletFromMemory(quadruplets, ix, true);
+              rmQuadrupletFromMemory(quadruplets, ix);
             } else if (score1 < score2) {
-              rmQuadrupletFromMemory(quadruplets, iy, true);
+              rmQuadrupletFromMemory(quadruplets, iy);
             } else {
-              rmQuadrupletFromMemory(quadruplets, (iy < ix ? iy : ix), true);
+              rmQuadrupletFromMemory(quadruplets, (iy < ix ? iy : ix));
             }
           }
         }

@@ -17,6 +17,33 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 
+  // Axes of a sensor: u across the strips (transverse), n the normal of the sensor.
+  struct SensorFrame {
+    float ux, uy;
+    float nx, ny, nzAbs;
+
+    // The tilted modules of the two sides are mirror images.
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE float nz(const float z) const {
+      return nx * nx + ny * ny > 0.f && z < 0.f ? -nzAbs : nzAbs;
+    }
+  };
+
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SensorFrame sensorFrame(TAcc const& acc,
+                                                         ModulesConst modules,
+                                                         const uint16_t lowerModuleIndex) {
+    if (modules.subdets()[lowerModuleIndex] == Barrel) {
+      const float cphi = alpaka::math::cos(acc, modules.phi()[lowerModuleIndex]);
+      const float sphi = alpaka::math::sin(acc, modules.phi()[lowerModuleIndex]);
+      return {-sphi, cphi, cphi, sphi, modules.drdzs()[lowerModuleIndex]};
+    }
+    const float slope = modules.dxdys()[lowerModuleIndex];
+    if (!edm::isFinite(slope))
+      return {0.f, 1.f, 0.f, 0.f, 1.f};
+    const float ux = 1.f / alpaka::math::sqrt(acc, 1.f + slope * slope);
+    return {ux, slope * ux, 0.f, 0.f, 1.f};
+  }
+
   // Pre-computed module-constant data for MiniDoublet kernels.
   // Populated once per module to avoid redundant SoA loads in the inner hit-pair loop.
   struct ModuleMDData {
@@ -29,6 +56,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     float miniMulsAndPVoff;      // miniMuls^2 + miniPVoff^2
     float sqrtMiniMulsAndPVoff;  // sqrt(miniMulsAndPVoff), valid for barrel flat
 
+    SensorFrame frame;
+
     unsigned int iL;  // layer - 1
 
     uint16_t lowerModuleIndex;
@@ -40,6 +69,56 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     bool isTilted;
     bool isGloballyInner;
   };
+
+  constexpr float kSigmaPerWidth = 0.40824829f;  // 1 / sqrt(6): both hits uniform over the strip width
+
+  // MD direction pull: distance of the outer hit from the tangent of the circle (center cx, cy; slope cotTheta along z)
+  // at the anchor hit, across the strips in the sensor plane. The chord replaces the tangent of a degenerate circle.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float mdDirectionPull(TAcc const& acc,
+                                                       ModulesConst modules,
+                                                       MiniDoubletsConst mds,
+                                                       const uint16_t lowerModuleIndex,
+                                                       const unsigned int mdIndex,
+                                                       const float cx,
+                                                       const float cy,
+                                                       const float chx,
+                                                       const float chy,
+                                                       const float chord,
+                                                       const float cotTheta) {
+    const float ax = mds.anchorX()[mdIndex];
+    const float ay = mds.anchorY()[mdIndex];
+    const float az = mds.anchorZ()[mdIndex];
+    float tx = cy - ay, ty = ax - cx;
+    const float tn = alpaka::math::sqrt(acc, tx * tx + ty * ty);
+    tx /= tn;
+    ty /= tn;
+    if (!edm::isFinite(tx) || !edm::isFinite(ty)) {
+      tx = chx / chord;
+      ty = chy / chord;
+    }
+    if (tx * chx + ty * chy < 0.f) {
+      tx = -tx;
+      ty = -ty;
+    }
+    // t = unit tangent of the circle at the MD anchor, plus cotTheta along z
+    const SensorFrame frame = sensorFrame(acc, modules, lowerModuleIndex);
+    const float nz = frame.nz(az);
+    const float dx = mds.outerX()[mdIndex] - ax;
+    const float dy = mds.outerY()[mdIndex] - ay;
+    const float dz = mds.outerZ()[mdIndex] - az;
+    const float vu = tx * frame.ux + ty * frame.uy;
+    const float vn = tx * frame.nx + ty * frame.ny + cotTheta * nz;
+    const float residual = (dx * frame.ux + dy * frame.uy) - vu * (dx * frame.nx + dy * frame.ny + dz * nz) / vn;
+    const float width = (modules.moduleType()[lowerModuleIndex] == PS) ? kWidthPS : kWidth2S;
+    return alpaka::math::abs(acc, residual) / (width * kSigmaPerWidth);
+  }
+
+  // MD direction log-likelihood of a pull: uniform hit resolution with a floor for the tails.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE float mdDirectionWeight(TAcc const& acc, const float pull) {
+    return -alpaka::math::log(acc, alpaka::math::max(acc, 1.f - pull * kSigmaPerWidth, 0.05f));
+  }
 
   template <alpaka::concepts::Acc TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void addMDToMemory(TAcc const& acc,
@@ -77,10 +156,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
       outerHitIndex = upperHitIdx;
     }
 
+#ifdef CUT_VALUE_DEBUG
     mdsBuild.dphichanges()[idx] = dPhiChange;
     mdsBuild.dphis()[idx] = dPhi;
     mdsBuild.dzs()[idx] = dz;
-#ifdef CUT_VALUE_DEBUG
     mds.shiftedXs()[idx] = shiftedX;
     mds.shiftedYs()[idx] = shiftedY;
     mds.shiftedZs()[idx] = shiftedZ;
@@ -107,6 +186,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mds.outerX()[idx] = hitsBase.xs()[outerHitIndex];
     mds.outerY()[idx] = hitsBase.ys()[outerHitIndex];
     mds.outerZ()[idx] = hitsBase.zs()[outerHitIndex];
+    const float dx = mds.outerX()[idx] - anchorX;
+    const float dy = mds.outerY()[idx] - anchorY;
+    const float nz = mod.frame.nz(anchorZ);
+    const float across = dx * mod.frame.ux + dy * mod.frame.uy;
+    const float gap = dx * mod.frame.nx + dy * mod.frame.ny + (mds.outerZ()[idx] - anchorZ) * nz;
+    mdsBuild.planeX()[idx] = gap * mod.frame.ux - across * mod.frame.nx;
+    mdsBuild.planeY()[idx] = gap * mod.frame.uy - across * mod.frame.ny;
+    mdsBuild.planeZ()[idx] = -across * nz;
+    mds.clustSize()[idx][0] = alpaka::math::min(acc, hitsBase.clustsize()[anchorHitIndex], kMaxClustSize);
+    mds.clustSize()[idx][1] = alpaka::math::min(acc, hitsBase.clustsize()[outerHitIndex], kMaxClustSize);
 #ifdef CUT_VALUE_DEBUG
     mds.outerRt()[idx] = hitsExtended.rts()[outerHitIndex];
     mds.outerPhi()[idx] = hitsExtended.phis()[outerHitIndex];
@@ -143,7 +232,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                                     float noShiftedDphi,
                                                     float noShiftedDPhiChange,
                                                     unsigned int idx) {
-    ModuleMDData mod;
+    ModuleMDData mod{};  // the directions of pixel mini-doublets are not used, their frame stays zero
     mod.lowerModuleIndex = lowerModuleIdx;
     mod.moduleType = modules.moduleType()[lowerModuleIdx];
     mod.moduleLayerType = modules.moduleLayerType()[lowerModuleIdx];
@@ -690,6 +779,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     mod.slope = modules.dxdys()[lowerModuleIndex];
     mod.drdz = modules.drdzs()[lowerModuleIndex];
     mod.moduleSep = moduleGapSize(modules, lowerModuleIndex);
+    mod.frame = sensorFrame(acc, modules, lowerModuleIndex);
 
     // Pre-compute dPhiThreshold module-constant parts
     float rLayNominal = (mod.subdet == Barrel) ? kMiniRminMeanBarrel[mod.iL] : kMiniRminMeanEndcap[mod.iL];

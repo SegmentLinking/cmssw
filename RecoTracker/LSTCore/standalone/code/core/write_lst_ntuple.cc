@@ -126,40 +126,34 @@ void createT5DNNBranches() {
 
 //________________________________________________________________________________________________________________________________
 void createT3DNNBranches() {
-  // Common branches for T3 properties based on TripletsSoA fields
-#ifdef CUT_VALUE_DEBUG
-  ana.tx->createBranch<std::vector<float>>("t3_betaIn");
-#endif
-  ana.tx->createBranch<std::vector<float>>("t3_centerX");
-  ana.tx->createBranch<std::vector<float>>("t3_centerY");
   ana.tx->createBranch<std::vector<float>>("t3_radius");
-  ana.tx->createBranch<std::vector<bool>>("t3_partOfPT5");
-  ana.tx->createBranch<std::vector<bool>>("t3_partOfT5");
-  ana.tx->createBranch<std::vector<bool>>("t3_partOfPT3");
+  ana.tx->createBranch<std::vector<float>>("t3_fakeScore");
+  ana.tx->createBranch<std::vector<float>>("t3_promptScore");
+  ana.tx->createBranch<std::vector<float>>("t3_displacedScore");
+  ana.tx->createBranch<std::vector<int>>("t3_nHitsInTCs");
   ana.tx->createBranch<std::vector<float>>("t3_pMatched");
+  ana.tx->createBranch<std::vector<float>>("t3_sim_pt");
   ana.tx->createBranch<std::vector<float>>("t3_sim_vxy");
-  ana.tx->createBranch<std::vector<float>>("t3_sim_vz");
-
-  // Hit-specific branches (T3 has 4 hits from two segments)
-  std::vector<std::string> hitIndices = {"0", "1", "2", "3", "4", "5"};
-  std::vector<std::string> hitProperties = {"r", "x", "y", "z", "eta", "phi", "detId", "layer", "moduleType", "simIdx"};
-
-  for (const auto& idx : hitIndices) {
-    for (const auto& prop : hitProperties) {
-      std::string branchName = "t3_hit_" + idx + "_" + prop;
-      if (prop == "simIdx") {
-        ana.tx->createBranch<std::vector<std::vector<int>>>(branchName);
-      } else if (prop == "detId" || prop == "layer" || prop == "moduleType") {
-        ana.tx->createBranch<std::vector<int>>(branchName);
-      } else {
-        ana.tx->createBranch<std::vector<float>>(branchName);
-      }
-    }
+#ifdef CUT_VALUE_DEBUG
+  // T3 DNN inputs (analysis/DNN/train_T3_DNN.py)
+  ana.tx->createBranch<std::vector<float>>("t3_betaIn");
+  ana.tx->createBranch<std::vector<float>>("t3x_rzResidual");
+  ana.tx->createBranch<std::vector<float>>("t3x_dcaXY");
+  for (unsigned int i = 0; i < Params_T3::kLayers; ++i) {
+    ana.tx->createBranch<std::vector<float>>("t3x_mdDirW" + std::to_string(i));
+    ana.tx->createBranch<std::vector<float>>("t3x_nMDMod" + std::to_string(i));
   }
+  // anchor and other hit of each MD
+  for (unsigned int i = 0; i < Params_T3::kHits; ++i)
+    ana.tx->createBranch<std::vector<int>>("t3x_clustSize" + std::to_string(i));
+  ana.tx->createBranch<std::vector<float>>("t3x_hitSharing");
+  ana.tx->createBranch<std::vector<float>>("t3x_inwardChi2");
+#endif
 
-  // Additional metadata branches
-  ana.tx->createBranch<std::vector<int>>("t3_layer_binary");
-  ana.tx->createBranch<std::vector<std::vector<int>>>("t3_matched_simIdx");
+  // Anchor hits of the three MDs
+  for (unsigned int i = 0; i < Params_T3::kLayers; ++i)
+    for (const char* prop : {"r", "z", "eta", "phi"})
+      ana.tx->createBranch<std::vector<float>>("t3_anchor_" + std::to_string(i) + "_" + prop);
 }
 
 //________________________________________________________________________________________________________________________________
@@ -177,9 +171,7 @@ void createT4DNNBranches() {
   ana.tx->createBranch<std::vector<float>>("t4_t3_fakeScore2");
   ana.tx->createBranch<std::vector<float>>("t4_t3_promptScore2");
   ana.tx->createBranch<std::vector<float>>("t4_t3_displacedScore2");
-  ana.tx->createBranch<std::vector<float>>("t4_regressionRadius");
 #ifdef CUT_VALUE_DEBUG
-  ana.tx->createBranch<std::vector<float>>("t4_nonAnchorRegressionRadius");
   // T4 DNN extra inputs (analysis/DNN/train_T4_DNN.py)
   ana.tx->createBranch<std::vector<float>>("t4x_mdDirMeanW");
   ana.tx->createBranch<std::vector<float>>("t4x_mdDirMaxW");
@@ -187,6 +179,8 @@ void createT4DNNBranches() {
   ana.tx->createBranch<std::vector<float>>("t4x_nT3OutFirst");
   ana.tx->createBranch<std::vector<float>>("t4x_nMDFirstMod");
   ana.tx->createBranch<std::vector<float>>("t4x_dcaXY");
+  ana.tx->createBranch<std::vector<float>>("t4x_circleChi2");
+  ana.tx->createBranch<std::vector<float>>("t4x_rzLineChi2");
 #endif
 
   // Hit-specific branches
@@ -371,10 +365,10 @@ void createMiniDoubletBranches() {
   ana.tx->createBranch<std::vector<int>>("md_rawIdx");  // raw index in the SoA
 #endif
   ana.tx->createBranch<std::vector<bool>>("md_isPLS");
-  ana.tx->createBranch<std::vector<float>>("md_pt");   // pt (computed based on delta phi change)
   ana.tx->createBranch<std::vector<float>>("md_eta");  // eta (computed based on anchor hit's eta)
   ana.tx->createBranch<std::vector<float>>("md_phi");  // phi (computed based on anchor hit's phi)
 #ifdef CUT_VALUE_DEBUG
+  ana.tx->createBranch<std::vector<float>>("md_pt");  // pt (computed based on delta phi change)
   ana.tx->createBranch<std::vector<float>>("md_dphi");
   ana.tx->createBranch<std::vector<float>>("md_dphichange");
   ana.tx->createBranch<std::vector<float>>("md_dz");
@@ -429,14 +423,8 @@ void createLineSegmentBranches() {
   ana.tx->createBranch<std::vector<float>>("ls_rtLos");
   ana.tx->createBranch<std::vector<float>>("ls_rtHis");
   ana.tx->createBranch<std::vector<float>>("ls_dPhis");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiMins");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiMaxs");
   ana.tx->createBranch<std::vector<float>>("ls_dPhiChanges");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiChangeMins");
-  ana.tx->createBranch<std::vector<float>>("ls_dPhiChangeMaxs");
-  ana.tx->createBranch<std::vector<float>>("ls_dAlphaInners");
-  ana.tx->createBranch<std::vector<float>>("ls_dAlphaOuters");
-  ana.tx->createBranch<std::vector<float>>("ls_dAlphaInnerOuters");
+  ana.tx->createBranch<std::vector<float>>("ls_chi2s");
 #endif
   // list of idx of all matched (> 0%) simulated track
   ana.tx->createBranch<std::vector<std::vector<int>>>("ls_simIdxAll");
@@ -485,9 +473,6 @@ void createQuadrupletBranches() {
   ana.tx->createBranch<std::vector<float>>("t4_eta");
   ana.tx->createBranch<std::vector<float>>("t4_phi");
   ana.tx->createBranch<std::vector<int>>("t4_isDup");
-#ifdef CUT_VALUE_DEBUG
-  ana.tx->createBranch<std::vector<float>>("t4_rzChiSquared");
-#endif
   ana.tx->createBranch<std::vector<float>>("t4_pMatched");
   ana.tx->createBranch<std::vector<float>>("t4_sim_vxy");
   ana.tx->createBranch<std::vector<float>>("t4_sim_vz");
@@ -525,6 +510,8 @@ void createQuintupletBranches() {
   ana.tx->createBranch<std::vector<float>>("t5x_nT3OutFirst");
   ana.tx->createBranch<std::vector<float>>("t5x_nMDFirstMod");
   ana.tx->createBranch<std::vector<float>>("t5x_dcaXY");
+  ana.tx->createBranch<std::vector<float>>("t5x_circleChi2");
+  ana.tx->createBranch<std::vector<float>>("t5x_rzLineChi2");
 #endif
   ana.tx->createBranch<std::vector<float>>("t5_pt");
   ana.tx->createBranch<std::vector<float>>("t5_eta");        // eta (computed based on last anchor hit's eta)
@@ -600,7 +587,6 @@ void createPixelLineSegmentBranches() {
   ana.tx->createBranch<std::vector<float>>("pLS_pz");
   ana.tx->createBranch<std::vector<bool>>("pLS_isQuad");
   ana.tx->createBranch<std::vector<int>>("pLS_charge");
-  ana.tx->createBranch<std::vector<float>>("pLS_deltaPhi");
 }
 
 //________________________________________________________________________________________________________________________________
@@ -973,7 +959,9 @@ std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
   auto const& ranges = event->getRanges();
   auto const& miniDoublets = event->getMiniDoublets<MiniDoubletsSoA>();
   auto const& miniDoubletsOccupancy = event->getMiniDoublets<MiniDoubletsOccupancySoA>();
+#ifdef CUT_VALUE_DEBUG
   auto const& miniDoubletsBuild = event->getMiniDoubletsBuild();
+#endif
 
   // Following are some vectors to keep track of the information to write to the ntuple
   // N.B. following two branches have a length for the entire sim track, but what actually will be written in sim_mdIdxAll branch is NOT that long
@@ -1042,12 +1030,7 @@ std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
       // Construct the anchor hit 3 vector
       lst_math::Hit anchor_hit(anchor_x, anchor_y, anchor_z, lowerHitIndex);
 
-      // Pt is computed via dphichange and the eta and phi are computed based on anchor hit
-      float dphichange = miniDoubletsBuild.dphichanges()[mdIdx];
-      float dphi = miniDoubletsBuild.dphis()[mdIdx];
-      float dz = miniDoubletsBuild.dzs()[mdIdx];
-      float k2Rinv1GeVf = (2.99792458e-3 * 3.8) / 2;
-      float pt = anchor_hit.rt() * k2Rinv1GeVf / sin(dphichange);
+      // The eta and phi are computed based on anchor hit
       float eta = anchor_hit.eta();
       float phi = anchor_hit.phi();
 
@@ -1066,10 +1049,16 @@ std::map<unsigned int, unsigned int> setMiniDoubletBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<int>("md_rawIdx", mdIdx);
 #endif
       ana.tx->pushbackToBranch<bool>("md_isPLS", isPLS);
-      ana.tx->pushbackToBranch<float>("md_pt", pt);
       ana.tx->pushbackToBranch<float>("md_eta", eta);
       ana.tx->pushbackToBranch<float>("md_phi", phi);
 #ifdef CUT_VALUE_DEBUG
+      // Pt is computed via dphichange
+      float dphichange = miniDoubletsBuild.dphichanges()[mdIdx];
+      float dphi = miniDoubletsBuild.dphis()[mdIdx];
+      float dz = miniDoubletsBuild.dzs()[mdIdx];
+      float k2Rinv1GeVf = (2.99792458e-3 * 3.8) / 2;
+      float pt = anchor_hit.rt() * k2Rinv1GeVf / sin(dphichange);
+      ana.tx->pushbackToBranch<float>("md_pt", pt);
       ana.tx->pushbackToBranch<float>("md_dphichange", dphichange);
       ana.tx->pushbackToBranch<float>("md_dphi", dphi);
       ana.tx->pushbackToBranch<float>("md_dz", dz);
@@ -1231,15 +1220,10 @@ std::map<unsigned int, unsigned int> setLineSegmentBranches(LSTEvent* event,
       float zLo = segments.zLos()[lsIdx];
       float rtHi = segments.rtHis()[lsIdx];
       float rtLo = segments.rtLos()[lsIdx];
-      float dAlphaInner = segments.dAlphaInners()[lsIdx];
-      float dAlphaOuter = segments.dAlphaOuters()[lsIdx];
-      float dAlphaInnerOuter = segments.dAlphaInnerOuters()[lsIdx];
       float dPhi = segments.dPhis()[lsIdx];
-      float dPhiMin = segments.dPhiMins()[lsIdx];
-      float dPhiMax = segments.dPhiMaxs()[lsIdx];
-      float dPhiChange = segments.dPhiChanges()[lsIdx];
-      float dPhiChangeMin = segments.dPhiChangeMins()[lsIdx];
-      float dPhiChangeMax = segments.dPhiChangeMaxs()[lsIdx];
+      // not stored for pixel segments
+      float chi2 = isPLS ? -999.f : segments.chi2s()[lsIdx];
+      float dPhiChange = isPLS ? -999.f : segments.dPhiChanges()[lsIdx];
 #endif
 
       // Write out the ntuple
@@ -1256,14 +1240,8 @@ std::map<unsigned int, unsigned int> setLineSegmentBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("ls_rtHis", rtHi);
       ana.tx->pushbackToBranch<float>("ls_rtLos", rtLo);
       ana.tx->pushbackToBranch<float>("ls_dPhis", dPhi);
-      ana.tx->pushbackToBranch<float>("ls_dPhiMins", dPhiMin);
-      ana.tx->pushbackToBranch<float>("ls_dPhiMaxs", dPhiMax);
       ana.tx->pushbackToBranch<float>("ls_dPhiChanges", dPhiChange);
-      ana.tx->pushbackToBranch<float>("ls_dPhiChangeMins", dPhiChangeMin);
-      ana.tx->pushbackToBranch<float>("ls_dPhiChangeMaxs", dPhiChangeMax);
-      ana.tx->pushbackToBranch<float>("ls_dAlphaInners", dAlphaInner);
-      ana.tx->pushbackToBranch<float>("ls_dAlphaOuters", dAlphaOuter);
-      ana.tx->pushbackToBranch<float>("ls_dAlphaInnerOuters", dAlphaInnerOuter);
+      ana.tx->pushbackToBranch<float>("ls_chi2s", chi2);
 
 #endif
       if (ana.md_branches) {
@@ -1529,7 +1507,6 @@ std::map<unsigned int, unsigned int> setQuadrupletBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("t4_outerRadius", __H2F(quadruplets.outerRadius()[t4Idx]));
       ana.tx->pushbackToBranch<float>("t4_pMatched", percent_matched);
 #ifdef CUT_VALUE_DEBUG
-      ana.tx->pushbackToBranch<float>("t4_rzChiSquared", quadruplets.rzChiSquared()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4_promptScore", quadruplets.promptScore()[t4Idx]);
 #endif
       ana.tx->pushbackToBranch<float>("t4_displacedScore", quadruplets.displacedScore()[t4Idx]);
@@ -1717,6 +1694,8 @@ std::map<unsigned int, unsigned int> setQuintupletBranches(LSTEvent* event,
       ana.tx->pushbackToBranch<float>("t5x_nT3OutFirst", quintuplets.nT3OutFirst()[t5Idx]);
       ana.tx->pushbackToBranch<float>("t5x_nMDFirstMod", quintuplets.nMDFirstMod()[t5Idx]);
       ana.tx->pushbackToBranch<float>("t5x_dcaXY", quintuplets.dcaXY()[t5Idx]);
+      ana.tx->pushbackToBranch<float>("t5x_circleChi2", quintuplets.circleChi2()[t5Idx]);
+      ana.tx->pushbackToBranch<float>("t5x_rzLineChi2", quintuplets.rzLineChi2()[t5Idx]);
 #endif
 
       unsigned int nL = quintuplets.nLayers()[t5Idx];
@@ -1887,7 +1866,6 @@ std::map<unsigned int, unsigned int> setPixelLineSegmentBranches(
     ana.tx->pushbackToBranch<float>("pLS_pz", pixelSeeds.pz()[ipLS]);
     ana.tx->pushbackToBranch<bool>("pLS_isQuad", static_cast<bool>(pixelSeeds.isQuad()[ipLS]));
     ana.tx->pushbackToBranch<int>("pLS_charge", pixelSeeds.charge()[ipLS]);
-    ana.tx->pushbackToBranch<float>("pLS_deltaPhi", pixelSeeds.deltaPhi()[ipLS]);
     ana.tx->pushbackToBranch<int>("pLS_nhit", hit_idx.size());
     unsigned int seedIdx = pixelSeeds.seedIdx()[ipLS];
     for (size_t ihit = 0; ihit < trk_see_hitIdx[seedIdx].size() && ihit < lst::Params_pLS::kHits; ++ihit) {
@@ -2640,51 +2618,16 @@ void setOccupancyBranches(LSTEvent* event) {
 
 //________________________________________________________________________________________________________________________________
 void fillT3DNNBranches(LSTEvent* event, unsigned int iT3) {
-  auto const& trk_ph2_subdet = trk.getVUS("ph2_subdet");
-  auto const& trk_ph2_layer = trk.getVUS("ph2_layer");
-  auto const& trk_ph2_detId = trk.getVU("ph2_detId");
-  auto const& trk_ph2_simHitIdx = trk.getVVI("ph2_simHitIdx");
-  auto const& trk_simhit_simTrkIdx = trk.getVI("simhit_simTrkIdx");
+  auto const& miniDoublets = event->getMiniDoublets<MiniDoubletsSoA>();
 
-  auto const& hitsBase = event->getInput().hits();
-  auto const hitsIT = event->getInput().hitsIT();
-  auto const& hitsExtended = event->getHits<HitsExtendedSoA>();
-  auto const& modules = event->getModules<ModulesSoA>();
-
-  auto hitIdx = getHitsFromT3(event, iT3);
-  std::vector<lst_math::Hit> hitObjects;
-
-  for (unsigned int i = 0; i < hitIdx.size(); ++i) {
-    unsigned int hit = hitIdx[i];
-    float x = hitsBase.xs()[hit];
-    float y = hitsBase.ys()[hit];
-    float z = hitsBase.zs()[hit];
-    lst_math::Hit hitObj(x, y, z);
-    hitObjects.push_back(hitObj);
-
-    std::vector<int> simTrkIdxs;
-    for (const auto& idx : trk_ph2_simHitIdx[lst::hitOrigIdx(hitsBase, hitsIT, hit)]) {
-      simTrkIdxs.push_back(trk_simhit_simTrkIdx[idx]);
-    }
-
-    std::string idx = std::to_string(i);
-    ana.tx->pushbackToBranch<float>("t3_hit_" + idx + "_r", sqrt(x * x + y * y));
-    ana.tx->pushbackToBranch<float>("t3_hit_" + idx + "_x", x);
-    ana.tx->pushbackToBranch<float>("t3_hit_" + idx + "_y", y);
-    ana.tx->pushbackToBranch<float>("t3_hit_" + idx + "_z", z);
-    ana.tx->pushbackToBranch<float>("t3_hit_" + idx + "_eta", hitObj.eta());
-    ana.tx->pushbackToBranch<float>("t3_hit_" + idx + "_phi", hitObj.phi());
-
-    int subdet = trk_ph2_subdet[lst::hitOrigIdx(hitsBase, hitsIT, hit)];
-    int is_endcap = subdet == 4;
-    int layer = trk_ph2_layer[lst::hitOrigIdx(hitsBase, hitsIT, hit)] + 6 * is_endcap;
-    int detId = trk_ph2_detId[lst::hitOrigIdx(hitsBase, hitsIT, hit)];
-    unsigned int module = hitsExtended.moduleIndices()[hit];
-
-    ana.tx->pushbackToBranch<int>("t3_hit_" + idx + "_detId", detId);
-    ana.tx->pushbackToBranch<int>("t3_hit_" + idx + "_layer", layer);
-    ana.tx->pushbackToBranch<int>("t3_hit_" + idx + "_moduleType", modules.moduleType()[module]);
-    ana.tx->pushbackToBranch<std::vector<int>>("t3_hit_" + idx + "_simIdx", simTrkIdxs);
+  // The stored values, as the T3 DNN reads them
+  auto const mdIdx = getMDsFromT3(event, iT3);
+  for (unsigned int i = 0; i < Params_T3::kLayers; ++i) {
+    std::string prefix = "t3_anchor_" + std::to_string(i);
+    ana.tx->pushbackToBranch<float>(prefix + "_r", miniDoublets.anchorRt()[mdIdx[i]]);
+    ana.tx->pushbackToBranch<float>(prefix + "_z", miniDoublets.anchorZ()[mdIdx[i]]);
+    ana.tx->pushbackToBranch<float>(prefix + "_eta", miniDoublets.anchorEta()[mdIdx[i]]);
+    ana.tx->pushbackToBranch<float>(prefix + "_phi", miniDoublets.anchorPhi()[mdIdx[i]]);
   }
 }
 
@@ -2781,40 +2724,37 @@ void fillT4DNNBranches(LSTEvent* event, unsigned int iT3) {
 
 //________________________________________________________________________________________________________________________________
 void setT3DNNBranches(LSTEvent* event, float matchfrac) {
+  auto const& trk_sim_pt = trk.getVF("sim_pt");
   auto const& trk_sim_parentVtxIdx = trk.getVI("sim_parentVtxIdx");
   auto const& trk_simvtx_x = trk.getVF("simvtx_x");
   auto const& trk_simvtx_y = trk.getVF("simvtx_y");
-  auto const& trk_simvtx_z = trk.getVF("simvtx_z");
   auto const& trk_simhit_simTrkIdx = trk.getVI("simhit_simTrkIdx");
   auto const& trk_ph2_simHitIdx = trk.getVVI("ph2_simHitIdx");
   auto const& trk_pix_simHitIdx = trk.getVVI("pix_simHitIdx");
 
   auto const& triplets = event->getTriplets<TripletsSoA>();
   auto const& tripletsOccupancy = event->getTriplets<TripletsOccupancySoA>();
-  auto const& modules = event->getModules<ModulesSoA>();
   auto const& ranges = event->getRanges();
+
+  // Outer tracker hits of the track candidates
+  auto const& trackCandidatesBase = event->getTrackCandidatesBase();
+  std::vector<bool> hitInTC(event->getInput().hits().metadata().size(), false);
+  for (unsigned int iTC = 0; iTC < trackCandidatesBase.nTrackCandidates(); ++iTC)
+    for (int layerSlot = Params_TC::kPixelLayerSlots; layerSlot < Params_TC::kLayers; ++layerSlot)
+      for (unsigned int hit : trackCandidatesBase.hitIndices()[iTC][layerSlot])
+        if (hit != lst::kTCEmptyHitIdx)
+          hitInTC[hit] = true;
 
   unsigned int nRanges = tripletsOccupancy.metadata().size();
   for (unsigned int lowerModuleIdx = 0; lowerModuleIdx < nRanges; ++lowerModuleIdx) {
-    int nTriplets = tripletsOccupancy.nTriplets()[lowerModuleIdx];
+    unsigned int nTriplets = tripletsOccupancy.nTriplets()[lowerModuleIdx];
     for (unsigned int idx = 0; idx < nTriplets; idx++) {
       unsigned int tripletIndex = ranges.tripletModuleIndices()[lowerModuleIdx] + idx;
 
-      // Get hit indices and types
-      auto hit_idx = getHitsFromT3(event, tripletIndex);
-      auto hit_type = getHitTypesFromT3(event, tripletIndex);
-      auto module_idx = getModuleIdxsFromT3(event, tripletIndex);
-
-      // Calculate layer binary representation
-      int layer_binary = 0;
-      for (size_t i = 0; i < module_idx.size(); i += 2) {
-        layer_binary |= (1 << (modules.layers()[module_idx[i]] + 6 * (modules.subdets()[module_idx[i]] == 4)));
-      }
-
-      // Get matching information with percent matched
+      const auto t3Hits = getHitsFromT3(event, tripletIndex);
       float percent_matched;
-      std::vector<int> simidx = matchedSimTrkIdxs(hit_idx,
-                                                  hit_type,
+      std::vector<int> simidx = matchedSimTrkIdxs(t3Hits,
+                                                  getHitTypesFromT3(event, tripletIndex),
                                                   trk_simhit_simTrkIdx,
                                                   trk_ph2_simHitIdx,
                                                   trk_pix_simHitIdx,
@@ -2822,40 +2762,37 @@ void setT3DNNBranches(LSTEvent* event, float matchfrac) {
                                                   matchfrac,
                                                   &percent_matched);
 
-      // Fill the branches with T3-specific data
-#ifdef CUT_VALUE_DEBUG
-      ana.tx->pushbackToBranch<float>("t3_betaIn", triplets.betaIn()[tripletIndex]);
-#endif
-      ana.tx->pushbackToBranch<float>("t3_centerX", triplets.centerX()[tripletIndex]);
-      ana.tx->pushbackToBranch<float>("t3_centerY", triplets.centerY()[tripletIndex]);
       ana.tx->pushbackToBranch<float>("t3_radius", triplets.radius()[tripletIndex]);
-      ana.tx->pushbackToBranch<bool>("t3_partOfPT5", triplets.partOfPT5()[tripletIndex]);
-      ana.tx->pushbackToBranch<bool>("t3_partOfT5", triplets.partOfT5()[tripletIndex]);
-      ana.tx->pushbackToBranch<bool>("t3_partOfPT3", triplets.partOfPT3()[tripletIndex]);
-      ana.tx->pushbackToBranch<int>("t3_layer_binary", layer_binary);
-      ana.tx->pushbackToBranch<std::vector<int>>("t3_matched_simIdx", simidx);
+      ana.tx->pushbackToBranch<float>("t3_fakeScore", triplets.fakeScore()[tripletIndex]);
+      ana.tx->pushbackToBranch<float>("t3_promptScore", triplets.promptScore()[tripletIndex]);
+      ana.tx->pushbackToBranch<float>("t3_displacedScore", triplets.displacedScore()[tripletIndex]);
       ana.tx->pushbackToBranch<float>("t3_pMatched", percent_matched);
-
-      // Add vertex information for matched sim tracks
-      if (simidx.size() == 0) {
-        // No matched sim track - set default values
-        ana.tx->pushbackToBranch<float>("t3_sim_vxy", 0.0);
-        ana.tx->pushbackToBranch<float>("t3_sim_vz", 0.0);
-      } else {
-        // Get vertex information from the first matched sim track
-        int vtxidx = trk_sim_parentVtxIdx[simidx[0]];
-        float vtx_x = trk_simvtx_x[vtxidx];
-        float vtx_y = trk_simvtx_y[vtxidx];
-        float vtx_z = trk_simvtx_z[vtxidx];
-
-        // Calculate transverse distance from origin
-        float vxy = sqrt(vtx_x * vtx_x + vtx_y * vtx_y);
-
-        ana.tx->pushbackToBranch<float>("t3_sim_vxy", vxy);
-        ana.tx->pushbackToBranch<float>("t3_sim_vz", vtx_z);
+      ana.tx->pushbackToBranch<int>(
+          "t3_nHitsInTCs", std::count_if(t3Hits.begin(), t3Hits.end(), [&](unsigned int hit) { return hitInTC[hit]; }));
+#ifdef CUT_VALUE_DEBUG
+      ana.tx->pushbackToBranch<float>("t3_betaIn", __H2F(triplets.betaIn()[tripletIndex]));
+      ana.tx->pushbackToBranch<float>("t3x_rzResidual", triplets.rzResidual()[tripletIndex]);
+      ana.tx->pushbackToBranch<float>("t3x_dcaXY", triplets.dcaXY()[tripletIndex]);
+      for (unsigned int i = 0; i < Params_T3::kLayers; ++i) {
+        ana.tx->pushbackToBranch<float>("t3x_mdDirW" + std::to_string(i), triplets.mdDirW()[tripletIndex][i]);
+        ana.tx->pushbackToBranch<float>("t3x_nMDMod" + std::to_string(i), triplets.nMDMod()[tripletIndex][i]);
       }
+      for (unsigned int i = 0; i < Params_T3::kHits; ++i)
+        ana.tx->pushbackToBranch<int>("t3x_clustSize" + std::to_string(i), triplets.clustSize()[tripletIndex][i]);
+      ana.tx->pushbackToBranch<float>("t3x_hitSharing", triplets.hitSharing()[tripletIndex]);
+      ana.tx->pushbackToBranch<float>("t3x_inwardChi2", triplets.inwardChi2()[tripletIndex]);
+#endif
 
-      // Fill hit-specific information
+      // pT and production radius of the matched simulated track (0 for a fake)
+      float pt = 0.f, vxy = 0.f;
+      if (!simidx.empty()) {
+        const int vtxidx = trk_sim_parentVtxIdx[simidx[0]];
+        pt = trk_sim_pt[simidx[0]];
+        vxy = std::hypot(trk_simvtx_x[vtxidx], trk_simvtx_y[vtxidx]);
+      }
+      ana.tx->pushbackToBranch<float>("t3_sim_pt", pt);
+      ana.tx->pushbackToBranch<float>("t3_sim_vxy", vxy);
+
       fillT3DNNBranches(event, tripletIndex);
     }
   }
@@ -2972,15 +2909,15 @@ void setT4DNNBranches(LSTEvent* event) {
       ana.tx->pushbackToBranch<float>("t4_t3_promptScore2", tripletsSoA.promptScore()[t3sIdx[1]]);
       ana.tx->pushbackToBranch<float>("t4_t3_displacedScore2", tripletsSoA.displacedScore()[t3sIdx[1]]);
 
-      ana.tx->pushbackToBranch<float>("t4_regressionRadius", quadruplets.regressionRadius()[t4Idx]);
 #ifdef CUT_VALUE_DEBUG
-      ana.tx->pushbackToBranch<float>("t4_nonAnchorRegressionRadius", quadruplets.nonAnchorRegressionRadius()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4x_mdDirMeanW", quadruplets.mdDirMeanW()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4x_mdDirMaxW", quadruplets.mdDirMaxW()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4x_nT3OutMid", quadruplets.nT3OutMid()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4x_nT3OutFirst", quadruplets.nT3OutFirst()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4x_nMDFirstMod", quadruplets.nMDFirstMod()[t4Idx]);
       ana.tx->pushbackToBranch<float>("t4x_dcaXY", quadruplets.dcaXY()[t4Idx]);
+      ana.tx->pushbackToBranch<float>("t4x_circleChi2", quadruplets.circleChi2()[t4Idx]);
+      ana.tx->pushbackToBranch<float>("t4x_rzLineChi2", quadruplets.rzLineChi2()[t4Idx]);
 #endif
 
       if (t4s_used_in_tc.find(t4Idx) != t4s_used_in_tc.end()) {
@@ -3117,83 +3054,6 @@ std::tuple<float, float, float, std::vector<unsigned int>, std::vector<HitType>>
   unsigned int pT5 = trackCandidatesExtended.directObjectIndices()[idx];
   unsigned int pLS = getpLSFrompT5(event, pT5);
   unsigned int T5Index = getT5FrompT5(event, pT5);
-
-  //=================================================================================
-  // Some history and geometry lesson...
-  // For a given T3, we compute two angles. (NOTE: This is a bit weird!)
-  // Historically, T3 were created out of T4, which we used to build a long time ago.
-  // So for the sake of argument let's discuss T4 first.
-  // For a T4, we have 4 mini-doublets.
-  // Therefore we have 4 "anchor hits".
-  // Therefore we have 4 xyz points.
-  //
-  //
-  //       *
-  //       |\
-  //       | \
-  //       |1 \
-  //       |   \
-  //       |  * \
-  //       |
-  //       |
-  //       |
-  //       |
-  //       |
-  //       |  * /
-  //       |   /
-  //       |2 /
-  //       | /
-  //       |/
-  //       *
-  //
-  //
-  // Then from these 4 points, one can approximate a some sort of "best" fitted circle trajectory,
-  // and obtain "tangential" angles from 1st and 4th hits.
-  // See the carton below.
-  // The "*" are the 4 physical hit points
-  // angle 1 and 2 are the "tangential" angle for a "circle" from 4 * points.
-  // Please note, that a straight line from first two * and the latter two * are NOT the
-  // angle 1 and angle 2. (they were called "beta" angles)
-  // But rather, a slightly larger angle.
-  // Because 4 * points would be on a circle, and a tangential line on the circles
-  // would deviate from the points on circles.
-  //
-  // In the early days of LST, there was an iterative algorithm (devised by Slava) to
-  // obtain the angle beta1 and 2 _without_ actually performing a 4 point circle fit.
-  // Hence, the beta1 and beta2 were quickly estimated without too many math operations
-  // and afterwards (beta1-beta2) was computed to obtain what we call a "delta-beta" values.
-  //
-  // For a real track, the deltabeta ~ 0, for fakes, it'd have a flat distribution.
-  //
-  // However, after some time we abandonded the T4s, and moved to T3s.
-  // In T3, however, now we have the following cartoon:
-  //
-  //       *
-  //       |\
-  //       | \
-  //       |1 \
-  //       |   \
-  //       |  * X   (* here are "two" MDs but really just one)
-  //       |   /
-  //       |2 /
-  //       | /
-  //       |/
-  //       *
-  //
-  // With the "four" *'s (really just "three") you can still run the iterative beta calculation,
-  // which is what we still currently do, we still get two beta1 and beta2
-  // But! high school geometry tells us that 3 points = ONLY 1 possible CIRCLE!
-  // There is really nothing to "fit" here.
-  // YET we still compute these in T3, out of legacy method of how we used to treat T4s.
-  //
-  // Hence, in the below code, "betaIn_in" and "betaOut_in" if we performed
-  // a circle fit they would come out by definition identical values.
-  // But due to our approximate iterative beta calculation method, they come out different values.
-  // So if we are "cutting on" abs(deltaBeta) = abs(betaIn_in - betaOut_in) < threshold,
-  // what does that even mean?
-  //
-  // Anyhow, as of now, we compute 2 beta's for T3s, and T5 has two T3s.
-  // And from there we estimate the pt's and we compute pt_T5.
 
   // pixel pt
   const float pt_pLS = pixelSeeds.ptIn()[pLS];

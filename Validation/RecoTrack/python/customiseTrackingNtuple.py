@@ -178,7 +178,7 @@ def customiseTrackingNtupleHLT(process):
 
     return process
 
-def extendedContent(process):
+def _addOutOfTimeAndDeltaRays(process):
     process.trackingParticlesIntime.intimeOnly = False
     shTags = [process.simHitTPAssocProducer.simHitSrc]
     if _usePileupSimHits(process):
@@ -191,10 +191,41 @@ def extendedContent(process):
     process.trackingNtuple.includeOOT = True
     process.trackingNtuple.keepEleSimHits = True
 
+def extendedContent(process):
+    _addOutOfTimeAndDeltaRays(process)
+
     process.trackingNtuple.saveSimHitsP3 = True
     process.trackingNtuple.addSeedCurvCov = True
 
     process.trackingNtuple.includeOnTrackHitData = True
     process.trackingNtuple.includeTrackCandidates = True
+
+    return process
+
+def customiseTrackingNtupleLSTTraining(process):
+    # Input of the LST standalone for the training of its DNNs, see RecoTracker/LSTCore/standalone/analysis/DNN
+    customiseTrackingNtupleHLT(process)
+
+    # The standalone reads the seeds with initialStep as the pixel seeds of LST. The seeds that LST writes are needed for the tracks.
+    import Validation.RecoTrack.TrackValidation_cff as _TrackValidation_cff
+    (seedSelectors, _) = _TrackValidation_cff._addSeedToTrackProducers(["hltInitialStepSeeds", "hltInitialStepTrajectorySeedsLST"], globals())
+    for modName in seedSelectors:
+        if not hasattr(process, modName):
+            setattr(process, modName, globals()[modName].clone(beamSpot = "hltOnlineBeamSpot"))
+    process.trackingNtupleSequence.insert(0, cms.Sequence(cms.Task(*[getattr(process, modName) for modName in seedSelectors])))
+    process.trackingNtuple.seedTracks = seedSelectors
+    process.trackingNtuple.seedAlgoDetect = False
+    process.trackingNtuple.seedAlgos = [_algo.initialStep, _algo.lowPtTripletStep]
+    process.trackingNtuple.trackCandidates = ["", "hltInitialStepTrackCandidates"]
+
+    # Truth of all charged particles. The input files hold the SimHits of the hard interaction only.
+    process.trackingParticlesIntime.signalOnly = False
+    process.trackingParticlesIntime.chargedOnly = True
+    _addOutOfTimeAndDeltaRays(process)
+    process.trackingNtuple.simHitsFromDigiLinks = True
+
+    # Run the tracking in every event, without the L1 selection and the rest of the menu
+    process.hltTracking_step = cms.Path(process.HLTBeamSpotSequence + process.HLTTrackingSequence)
+    process.schedule = cms.Schedule(process.hltTracking_step, process.prevalidation_step)
 
     return process

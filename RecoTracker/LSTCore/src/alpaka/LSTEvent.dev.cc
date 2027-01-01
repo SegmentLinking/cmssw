@@ -526,7 +526,7 @@ void LSTEvent::createSegmentsWithModuleMap() {
     addSegmentsToEventExplicit();
   }
 
-  // Last reader of the build-only MD columns (FillCompactSegments in compactSegments reads them).
+  // Last reader of the build-only MD columns (with CUT_VALUE_DEBUG, FillCompactSegments in compactSegments reads them).
   releaseDeviceCollection(miniDoubletsBuildDC_, miniDoubletsBuildHC_);
 }
 
@@ -558,14 +558,16 @@ void LSTEvent::compactSegments(SegmentCandidatesDeviceCollection const& candidat
                       FillCompactSegments{},
                       modules_.const_view().modules(),
                       miniDoubletsDC_->const_view().miniDoublets(),
-                      miniDoubletsBuildDC_->const_view(),
                       miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
                       rangesDC_->const_view(),
                       candidatesDC.const_view().candidates(),
                       candidatesDC.const_view().segmentsOccupancy(),
                       compactOffsets_buf.data(),
-                      segmentsDC_->view().segments(),
-                      ptCut_);
+#ifdef CUT_VALUE_DEBUG
+                      miniDoubletsBuildDC_->const_view(),
+                      ptCut_,
+#endif
+                      segmentsDC_->view().segments());
 
   alpaka::exec<Acc1D>(queue_,
                       cms::alpakatools::make_workdiv<Acc1D>(1, 1024),
@@ -597,26 +599,34 @@ void LSTEvent::createTriplets() {
   // Segments grouped by inner MD, live only in this stage: the T3 kernels visit only the segments at the shared MD.
   using SegByMDBuf = cms::alpakatools::device_buffer<Device, uint32_t[]>;
   std::optional<SegByMDBuf> nSegByMD_buf, offsetSegByMD_buf, indexSegByMD_buf;
+  // Segments by outer MD and MDs by hit, for the T3 DNN.
+  std::optional<SegByMDBuf> lastSegByOuterMD_buf, previousSeg_buf;
+  std::optional<cms::alpakatools::device_buffer<Device, uint32_t[]>> nMDsByHit_buf;
   nSegByMD_buf.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, nTotalMDsOT_));
   alpaka::memset(queue_, *nSegByMD_buf, 0u);
   offsetSegByMD_buf.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, nTotalMDsOT_));
   indexSegByMD_buf.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, nTotalSegmentsOT_));
+  lastSegByOuterMD_buf.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, nTotalMDsOT_));
+  alpaka::memset(queue_, *lastSegByOuterMD_buf, 0xFF);  // kInvalidU32Idx
+  previousSeg_buf.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, nTotalSegmentsOT_));
+  nMDsByHit_buf.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, lstInputDC_->size()[0]));
+  alpaka::memset(queue_, *nMDsByHit_buf, 0u);
   std::optional<cms::alpakatools::device_buffer<Device, uint16_t[]>> segInnerLowerModule_buf;
   segInnerLowerModule_buf.emplace(cms::alpakatools::make_device_buffer<uint16_t[]>(queue_, nTotalSegmentsOT_));
-  // Pass / loose-pointing bits per inner segment from CountSegmentConnections, read by CreateTriplets.
+  // Pass bits per inner segment from CountSegmentConnections, read by CreateTriplets.
   using T3MaskBuf = cms::alpakatools::device_buffer<Device, T3PassMaskType[]>;
-  std::optional<T3MaskBuf> t3PassMask_buf, t3LoosePointingMask_buf;
+  std::optional<T3MaskBuf> t3PassMask_buf;
   t3PassMask_buf.emplace(cms::alpakatools::make_device_buffer<T3PassMaskType[]>(queue_, nTotalSegmentsOT_));
   alpaka::memset(queue_, *t3PassMask_buf, 0u);
-  t3LoosePointingMask_buf.emplace(cms::alpakatools::make_device_buffer<T3PassMaskType[]>(queue_, nTotalSegmentsOT_));
-  alpaka::memset(queue_, *t3LoosePointingMask_buf, 0u);
   float segByMDMB = 0;
   if (objectsStatistics_) {
     segByMDMB = bufferMB(*nSegByMD_buf) + bufferMB(*offsetSegByMD_buf) + bufferMB(*indexSegByMD_buf) +
-                bufferMB(*segInnerLowerModule_buf) + bufferMB(*t3PassMask_buf) + bufferMB(*t3LoosePointingMask_buf);
+                bufferMB(*lastSegByOuterMD_buf) + bufferMB(*previousSeg_buf) + bufferMB(*nMDsByHit_buf) +
+                bufferMB(*segInnerLowerModule_buf) + bufferMB(*t3PassMask_buf);
     trackTransientMB(segByMDMB);
-    lstWarning(
-        "[MEM] (transient) SegmentsByInnerMD and T3 pass masks: {} segments ({:.1f} MB)", nTotalSegmentsOT_, segByMDMB);
+    lstWarning("[MEM] (transient) Segments by MD, MDs by hit and T3 pass mask: {} segments ({:.1f} MB)",
+               nTotalSegmentsOT_,
+               segByMDMB);
   }
   alpaka::exec<Acc1D>(queue_,
                       cms::alpakatools::make_workdiv<Acc1D>(nLowerModules_, 128),
@@ -633,6 +643,23 @@ void LSTEvent::createTriplets() {
                       indexSegByMD_buf->data(),
                       segInnerLowerModule_buf->data());
 
+  alpaka::exec<Acc1D>(
+      queue_,
+      cms::alpakatools::make_workdiv<Acc1D>(std::max(cms::alpakatools::divide_up_by(nTotalSegmentsOT_, 256u), 1u), 256),
+      LinkSegmentsByOuterMD{},
+      segmentsDC_->const_view().segments(),
+      nTotalSegmentsOT_,
+      lastSegByOuterMD_buf->data(),
+      previousSeg_buf->data());
+  alpaka::exec<Acc1D>(queue_,
+                      cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nLowerModules_, 256), 256),
+                      CountMDsByHit{},
+                      modules_.const_view().modules(),
+                      miniDoubletsDC_->const_view().miniDoublets(),
+                      miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
+                      rangesDC_->const_view(),
+                      nMDsByHit_buf->data());
+
   // Flat over the inner segments (not one module per block), for the counting and the first creation step. Block shape:
   // inner segments in y, their outer segments over x (tuning values; the kernels use no warp-level operations).
   constexpr unsigned int kT3InnerSegmentsPerBlock = 16;
@@ -647,14 +674,12 @@ void LSTEvent::createTriplets() {
                       miniDoubletsDC_->const_view().miniDoublets(),
                       segmentsT3CountsDC_->view(),
                       segmentsDC_->view().segments(),
-                      ptCut_,
                       nSegByMD_buf->data(),
                       offsetSegByMD_buf->data(),
                       indexSegByMD_buf->data(),
                       segInnerLowerModule_buf->data(),
                       nTotalSegmentsOT_,
-                      t3PassMask_buf->data(),
-                      t3LoosePointingMask_buf->data());
+                      t3PassMask_buf->data());
 
   auto const createTripletArrayRanges_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
 
@@ -737,10 +762,10 @@ void LSTEvent::createTriplets() {
 
   if (nonZeroModules > 0) {
     alpaka::memcpy(queue_, index_gpu_buf, index_buf_h, nonZeroModules);
-    // Slots of the creation buffer that receive no match keep this flag (skipped by CreateTripletsFromMatches).
-    auto scratchFlags_view =
-        cms::alpakatools::make_device_view(queue_, looseTripletsDC.view().scratch().flags(), nLooseTriplets);
-    alpaka::memset(queue_, scratchFlags_view, kT3EmptySlot);
+    // Slots of the creation buffer that receive no match stay empty (skipped by CreateTripletsFromMatches).
+    auto isEmpty_view =
+        cms::alpakatools::make_device_view(queue_, looseTripletsDC.view().scratch().isEmpty(), nLooseTriplets);
+    alpaka::memset(queue_, isEmpty_view, 1);
 
     // Per-module cursor of the stored matches (step 1 is flat over the segments).
     auto matchCount_buf = cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, nLowerModules_);
@@ -754,32 +779,34 @@ void LSTEvent::createTriplets() {
                         segmentsDC_->const_view().segments(),
                         looseTripletsDC.view().scratch(),
                         rangesDC_->view(),
-                        ptCut_,
                         nSegByMD_buf->data(),
                         offsetSegByMD_buf->data(),
                         indexSegByMD_buf->data(),
                         segInnerLowerModule_buf->data(),
                         nTotalSegmentsOT_,
                         matchCount_buf.data(),
-                        t3PassMask_buf->data(),
-                        t3LoosePointingMask_buf->data());
+                        t3PassMask_buf->data());
     constexpr unsigned int kMatchesPerBlock = 256;
     alpaka::exec<Acc1D>(
         queue_,
         cms::alpakatools::make_workdiv<Acc1D>(
             std::max(cms::alpakatools::divide_up_by(nLooseTriplets, kMatchesPerBlock), 1u), kMatchesPerBlock),
         CreateTripletsFromMatches{},
+        modules_.const_view().modules(),
         miniDoubletsDC_->const_view().miniDoublets(),
         segmentsDC_->const_view().segments(),
+        miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
         looseTripletsDC.view().triplets(),
         looseTripletsDC.view().tripletsOccupancy(),
         looseTripletsDC.view().scratch(),
         tripletsListRangesDC_->view().tripletsRangesBySegment(),
         tripletsListRangesDC_->view().tripletCountsByMD(),
         rangesDC_->view(),
-        segInnerLowerModule_buf->data(),
-        nLooseTriplets,
-        ptCut_);
+        T3Surroundings{lastSegByOuterMD_buf->data(),
+                       previousSeg_buf->data(),
+                       segInnerLowerModule_buf->data(),
+                       nMDsByHit_buf->data()},
+        nLooseTriplets);
   }
 
   // Last reader of the per-segment T3 counter and of the segments-by-MD list.
@@ -787,9 +814,11 @@ void LSTEvent::createTriplets() {
   nSegByMD_buf.reset();
   offsetSegByMD_buf.reset();
   indexSegByMD_buf.reset();
+  lastSegByOuterMD_buf.reset();
+  previousSeg_buf.reset();
+  nMDsByHit_buf.reset();
   segInnerLowerModule_buf.reset();
   t3PassMask_buf.reset();
-  t3LoosePointingMask_buf.reset();
   if (objectsStatistics_)
     memoryLiveMB_ -= segByMDMB;
 
@@ -1222,7 +1251,6 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       nLowerModules_,
                       quadrupletsDC_->view().quadruplets(),
                       quadrupletsDC_->const_view().quadrupletsOccupancy(),
-                      tripletsDC_->const_view().triplets(),
                       trackCandidatesBaseDC_->view(),
                       trackCandidatesExtendedDC_->view(),
                       rangesDC_->const_view(),
@@ -1238,14 +1266,10 @@ void LSTEvent::createTrackCandidates(bool no_pls_dupclean, bool tc_pls_triplets)
                       pixelTripletsDC_->const_view(),
                       trackCandidatesBaseDC_->view(),
                       trackCandidatesExtendedDC_->view(),
-                      segmentsDC_->const_view().segments(),
                       segmentsDC_->const_view().segmentsOccupancy(),
                       lstInputDC_->const_view().pixelSeeds(),
                       pixelSegmentsDC_->view(),
-                      miniDoubletsDC_->const_view().miniDoublets(),
-                      lstInputDC_->const_view().hits(),
-                      quintupletsDC_->const_view().quintuplets(),
-                      quadrupletsDC_->const_view().quadruplets());
+                      quintupletsDC_->const_view().quintuplets());
 
   auto const addpLSasTrackCandidate_workDiv = cms::alpakatools::make_workdiv<Acc1D>(max_blocks, 384);
 
@@ -1445,18 +1469,14 @@ void LSTEvent::createQuintuplets() {
   const unsigned int nT5Tiles = std::max(cms::alpakatools::divide_up_by(nTripletSlots, kT5TileInnerT3s), 1u);
   auto const countT5_workDiv = cms::alpakatools::make_workdiv<Acc1D>(nT5Tiles, kT5BlockThreads);
 
-  // Counting-kernel buffers (transient, this stage only): the outer LS2 cut decisions per segment (see
-  // passInnerT3OuterLS2CutsCached; valid for both counting runs), the T5 count per module and the selected-pair count.
-  auto outerLS2PassCache_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nTotalSegmentsOT_);
-  alpaka::memset(queue_, outerLS2PassCache_buf, 0xFF);
+  // Counting-kernel buffers (transient, this stage only): the T5 count per module and the selected-pair count.
   auto moduleT5Count_buf = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, nLowerModules_);
   auto nSelected_d = cms::alpakatools::make_device_buffer<unsigned int[]>(queue_, 1u);
   double countingMB = 0;
   if (objectsStatistics_) {
     // Transient: live until the end of this function, not added to the allocated total.
     countingMB = (alpaka::getExtentProduct(nLSonT3ByMD_buf) + alpaka::getExtentProduct(offsetLSonT3ByMD_buf) +
-                  alpaka::getExtentProduct(indexLSonT3_buf) + alpaka::getExtentProduct(outerLS2PassCache_buf) +
-                  alpaka::getExtentProduct(moduleT5Count_buf)) *
+                  alpaka::getExtentProduct(indexLSonT3_buf) + alpaka::getExtentProduct(moduleT5Count_buf)) *
                  sizeof(unsigned int) / 1e6;
     trackTransientMB(countingMB);
     lstWarning("[MEM] (transient) T5 counting buffers: {:.1f} MB", countingMB);
@@ -1502,8 +1522,6 @@ void LSTEvent::createQuintuplets() {
                         offsetLSonT3ByMD_buf.data(),
                         indexLSonT3_buf.data(),
                         nTripletSlots,
-                        ptCut_,
-                        outerLS2PassCache_buf.data(),
                         moduleT5Count_buf.data(),
                         SelectedT5Pairs{nSelected_d.data(),
                                         capacity,
@@ -1627,7 +1645,6 @@ void LSTEvent::createQuintuplets() {
 #ifdef CUT_VALUE_DEBUG
                           miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
                           tripletsListRangesDC_->const_view().tripletCountsByMD(),
-                          ptCut_,
 #endif
                           densePass);
     }
@@ -1870,11 +1887,11 @@ void LSTEvent::createQuadruplets() {
                       tripletsListRangesDC_->const_view().tripletsRangesBySegment(),
                       miniDoubletsDC_->const_view().miniDoubletsOccupancy(),
                       tripletsListRangesDC_->const_view().tripletCountsByMD(),
-                      ptCut_,
                       t3ConnectedLSMax_buf.data(),
                       moduleT4Max_buf.data(),
                       t4PassMask_buf.data(),
-                      nTripletSlots);
+                      nTripletSlots,
+                      ptCut_);
 
   auto const createEligibleModulesListForQuadruplets_workDiv = cms::alpakatools::make_workdiv<Acc1D>(1, 1024);
 
@@ -1932,22 +1949,10 @@ void LSTEvent::createQuadruplets() {
                       quadrupletsDC_->view().quadruplets(),
                       quadrupletsDC_->view().quadrupletsOccupancy(),
                       rangesDC_->const_view(),
-                      ptCut_,
                       t3ConnectedLSMax_buf.data(),
                       t4PassMask_buf.data(),
-                      nTripletSlots);
-
-  // Several y blocks per module: the T4s of a dense jet module are not left to one block.
-  constexpr unsigned int kT4DupBlocksPerModule = 16;
-  auto const removeDupQuadrupletsAfterBuild_workDiv = cms::alpakatools::make_workdiv<Acc3D>(
-      {std::max<unsigned int>(nEligibleT4Modules, 1u), kT4DupBlocksPerModule, 1u}, {1, 16, 16});
-
-  alpaka::exec<Acc3D>(queue_,
-                      removeDupQuadrupletsAfterBuild_workDiv,
-                      RemoveDupQuadrupletsAfterBuild{},
-                      quadrupletsDC_->view().quadruplets(),
-                      quadrupletsDC_->const_view().quadrupletsOccupancy(),
-                      rangesDC_->const_view());
+                      nTripletSlots,
+                      ptCut_);
 
   compactQuadruplets(queue_, nEligibleT4Modules);
 

@@ -25,7 +25,8 @@ namespace lst {
                       SOA_COLUMN(uint16_t, nConnectedModules),
                       SOA_COLUMN(float, drdzs),
                       SOA_COLUMN(float, dxdys),
-                      // 2S endcap: strip half-vector (2.5 cm), hit edges = hit xy +- it; 0 elsewhere
+                      // half-vector of the strip (2S) or the macro-pixel (PS) in the transverse plane: the hit
+                      // lies within hit xy +- it; 0 in the flat barrel, where they are along z
                       SOA_COLUMN(float, edgeDx),
                       SOA_COLUMN(float, edgeDy),
                       SOA_COLUMN(uint16_t, partnerModuleIndices),
@@ -45,7 +46,6 @@ namespace lst {
                       SOA_COLUMN(bool, isAnchor),
                       SOA_COLUMN(ModuleType, moduleType),
                       SOA_COLUMN(ModuleLayerType, moduleLayerType),
-                      SOA_COLUMN(int, lstLayers),
                       SOA_SCALAR(uint16_t, nModules),
                       SOA_SCALAR(uint16_t, nLowerModules))
 

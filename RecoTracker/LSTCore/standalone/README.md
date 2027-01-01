@@ -82,6 +82,11 @@ The `-f` flag can be omitted when the code has already been compiled. If multipl
 
     lst_run -b cpu -s PU200 -n -1 -t myTag
 
+The input ntuple needs the cluster sizes of the outer tracker hits (`ph2_clustSize`), which are inputs of the T3 DNN and
+of the direction test of the segments. Older ntuples do not have them. The code still runs and prints a warning, but it
+reads widths of zero. It then accepts too many fake triplets and rejects some true segments, so the results are not those
+of CMSSW.
+
 ### Command explanations
 
 Compile the code with option flags. If none of `C,G,R,A` are used, then it defaults to compiling for CUDA and CPU.
