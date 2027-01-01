@@ -10,11 +10,12 @@ from ..modules.hltInitialStepTracks_cfi import *
 from ..modules.hltInitialStepTrajectorySeedsLST_cfi import *
 from ..modules.hltInitialStepTrajectorySeedsLSTTracks_cfi import *
 from ..modules.hltLST_cfi import *
+from ..modules.hltPhase2OtRecHitsSoA_cfi import *
 from ..sequences.HLTMkFitInputSequence_cfi import *
 from .HLTInitialStepHPSelectionSequence_cfi import *
 
 HLTInitialStepSequence = cms.Sequence(
-     hltInitialStepSeeds
+     hltPhase2OtRecHitsSoA
     +hltInputLST
     +hltLST
     +hltInitialStepTrajectorySeedsLST
@@ -30,10 +31,13 @@ HLTInitialStepSequence = cms.Sequence(
 # Empty sequence as a placeholder to be filled when alpakaValidationHLT is active
 HLTInitialStepSequenceSerialSync = cms.Sequence()
 
-hltInitialStepSeedsSerialSync = hltInitialStepSeeds.clone(
-    InputCollection = "hltPhase2PixelTracksSerialSync"
+hltPhase2OtRecHitsSoASerialSync = makeSerialClone(hltPhase2OtRecHitsSoA)
+hltInputLSTSerialSync = makeSerialClone(hltInputLST,
+    pixelTracksSoA = "hltPhase2PixelTrackTorchHighPuritySelectorSerialSync",
+    pixelTracks = "hltPhase2PixelTracksSerialSync",
+    caOTHits = "hltPhase2OtCAHitsSoASerialSync",
+    otRecHitsSoA = "hltPhase2OtRecHitsSoASerialSync"
 )
-hltInputLSTSerialSync = makeSerialClone(hltInputLST)
 hltLSTSerialSync = makeSerialClone(hltLST,
     lstInput = "hltInputLSTSerialSync"
 )
@@ -49,7 +53,7 @@ hltInitialStepTrajectorySeedsLSTTracksSerialSync = hltInitialStepTrajectorySeeds
 # and adding a module needed for CPU vs. GPU comparisons
 from Configuration.ProcessModifiers.alpakaValidationHLT_cff import alpakaValidationHLT
 alpakaValidationHLT.toReplaceWith(HLTInitialStepSequenceSerialSync, cms.Sequence(
-     hltInitialStepSeedsSerialSync
+     hltPhase2OtRecHitsSoASerialSync
     +hltInputLSTSerialSync
     +hltLSTSerialSync
     +hltInitialStepTrajectorySeedsLSTSerialSync
@@ -63,20 +67,16 @@ alpakaValidationHLT.toReplaceWith(HLTInitialStepSequence, _HLTHeterogeneousIniti
 
 
 from Configuration.ProcessModifiers.hltPhase2LegacyTracking_cff import hltPhase2LegacyTracking
-hltPhase2LegacyTracking.toReplaceWith(HLTInitialStepSequence,
-    HLTInitialStepSequence.copyAndExclude([
-        hltInputLST,
-        hltLST,
-        hltInitialStepTrajectorySeedsLST,
-        HLTMkFitInputSequence,
-        hltInitialStepMkFitSeeds,
-        hltInitialStepTrackCandidatesMkFit
-    ])
-)
+hltPhase2LegacyTracking.toReplaceWith(HLTInitialStepSequence, cms.Sequence(
+    hltInitialStepSeeds
+    +hltInitialStepTrackCandidates
+    +hltInitialStepTracks
+    +HLTInitialStepHPSelectionSequence
+))
 
 
 _HLTInitialStepSequenceLST = cms.Sequence(
-    hltInitialStepSeeds
+    hltPhase2OtRecHitsSoA
     +hltInputLST
     +hltLST
     +hltInitialStepTrackCandidates
@@ -90,7 +90,7 @@ trackingLST.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceLST)
 
 from ..modules.hltInitialStepTracksT4T5TCLST_cfi import *
 _HLTInitialStepSequenceNGTScouting = cms.Sequence(
-    hltInitialStepSeeds
+    hltPhase2OtRecHitsSoA
     +hltInputLST
     +hltLST
     +hltInitialStepTrackCandidates
@@ -103,7 +103,7 @@ ngtScouting.toReplaceWith(HLTInitialStepSequence,_HLTInitialStepSequenceNGTScout
 
 from ..modules.hltInitialStepTrackCandidatesMkFitFit_cfi import *
 _HLTInitialStepSequenceMkFitFit = cms.Sequence(
-    hltInitialStepSeeds
+    hltPhase2OtRecHitsSoA
     +hltInputLST
     +hltLST
     +hltInitialStepTrajectorySeedsLST
@@ -117,3 +117,21 @@ _HLTInitialStepSequenceMkFitFit = cms.Sequence(
 
 from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
 trackingMkFitFit.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitFit)
+
+
+# Under phase2CAVectorHits and ngtScouting the vector-hit CA does not make the CA OT hits that the device LST input
+# reads: the host LST input, built from the pixel seeds and the legacy OT rechits, replaces it. The replacement is made
+# after the serial clones above have set the parameters of the device input.
+from Configuration.ProcessModifiers.phase2CAVectorHits_cff import phase2CAVectorHits
+from ..modules.hltInputLST_cfi import _hltInputLSTHost
+hltInitialStepSeedsSerialSync = hltInitialStepSeeds.clone(
+    InputCollection = "hltPhase2PixelTracksSerialSync"
+)
+(phase2CAVectorHits | ngtScouting).toReplaceWith(hltInputLST, _hltInputLSTHost)
+(phase2CAVectorHits | ngtScouting).toReplaceWith(hltInputLSTSerialSync, makeSerialClone(_hltInputLSTHost,
+    pixelSeeds = ["hltInitialStepSeedsSerialSync"]
+))
+(phase2CAVectorHits | ngtScouting).toModify(HLTInitialStepSequence,
+    lambda s: s.replace(hltPhase2OtRecHitsSoA, hltInitialStepSeeds))
+(phase2CAVectorHits | ngtScouting).toModify(HLTInitialStepSequenceSerialSync,
+    lambda s: s.replace(hltPhase2OtRecHitsSoASerialSync, hltInitialStepSeedsSerialSync))

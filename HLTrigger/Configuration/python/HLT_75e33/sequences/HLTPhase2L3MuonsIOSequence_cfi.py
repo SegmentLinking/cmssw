@@ -33,6 +33,7 @@ from ..modules.hltInputLST_cfi import *
 from ..modules.hltInitialStepSeeds_cfi import *
 from ..modules.hltInitialStepTrajectorySeedsLST_cfi import *
 from ..modules.hltLST_cfi import *
+from ..modules.hltPhase2OtRecHitsSoA_cfi import *
 from ..modules.hltSiPhase2RecHits_cfi import *
 from ..sequences.HLTMkFitInputSequence_cfi import *
 # Muon imports
@@ -46,8 +47,8 @@ _HLTPhase2L3MuonsIOSequenceSeedsSelector = cms.Sequence(
     + HLTOtLocalRecoSequence
     + hltTrackerClusterCheck
     + HLTPhase2PixelTracksAndVerticesSequence
-    + hltInitialStepSeeds
     + hltSiPhase2RecHits
+    + hltPhase2OtRecHitsSoA
     + hltInputLST
     + hltLST
     + hltInitialStepTrajectorySeedsLST
@@ -60,6 +61,11 @@ _HLTPhase2L3MuonsIOSequenceSeedsSelector = cms.Sequence(
     + hltPhase2MuonIOTracks
     + hltPhase2MuonIOTrackSelectionHighPurityForest
 )
+
+# Where the pixel tracks come from the vector-hit CA, LST takes the host input (see HLTInitialStepSequence_cfi.py)
+from Configuration.ProcessModifiers.phase2CAVectorHits_cff import phase2CAVectorHits
+(phase2CAVectorHits | ngtScouting).toModify(_HLTPhase2L3MuonsIOSequenceSeedsSelector,
+    lambda s: s.replace(hltPhase2OtRecHitsSoA, hltInitialStepSeeds))
 
 from Configuration.ProcessModifiers.phase2MuonSeedsSelector_cff import phase2MuonSeedsSelector
 phase2MuonSeedsSelector.toReplaceWith(
