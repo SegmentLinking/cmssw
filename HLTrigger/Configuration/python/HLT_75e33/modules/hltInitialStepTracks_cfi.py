@@ -50,6 +50,51 @@ _hltInitialStepTracksMkFitFit = cms.EDProducer("MkFitOutputTrackConverter",
     mightGet = cms.optional.untracked.vstring
 )
 
+# The scouting menus have no mkFit step
+from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
 from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
-trackingMkFitFit.toReplaceWith(hltInitialStepTracks, _hltInitialStepTracksMkFitFit)
-(trackingMkFitFit & mtd_at_hlt).toModify(hltInitialStepTracks, trajectoryInEvent = True)
+(trackingMkFitFit & ~ngtScouting).toReplaceWith(hltInitialStepTracks, _hltInitialStepTracksMkFitFit)
+(trackingMkFitFit & ~ngtScouting & mtd_at_hlt).toModify(hltInitialStepTracks, trajectoryInEvent = True)
+
+_hltInitialStepTracksMkFitAlpaka = cms.EDProducer("MkFitAlpakaOutputTrackConverter",
+    tracks = cms.InputTag("hltInitialStepTrackCandidatesMkFitFitDevice"),
+    status = cms.VInputTag("hltInitialStepTrackCandidatesMkFitDevice", "hltInitialStepTrackCandidatesMkFitFitDevice"),
+    hitStates = cms.InputTag(""),
+    mkFitPixelHits = cms.InputTag("hltMkFitAlpakaEventOfHits", "pixelIndexToHit"),
+    mkFitStripHits = cms.InputTag("hltMkFitAlpakaPhase2ClusterIndexToHit"),
+    otClustersOnDemand = cms.InputTag(""),
+    Phase2StripCPE = cms.ESInputTag("hltESPPhase2StripCPE", "Phase2StripCPEHLT"),
+    seeds = cms.InputTag("hltInitialStepTrajectorySeedsLST"),
+    seedCount = cms.InputTag(""),
+    pcaStates = cms.InputTag(""),
+    algorithmName = cms.string('initialStep'),
+    beamSpot = cms.InputTag("hltOnlineBeamSpot"),
+    propagatorAlong = cms.ESInputTag('', 'PropagatorWithMaterial'),
+    propagatorOpposite = cms.ESInputTag('', 'PropagatorWithMaterialOpposite'),
+    qualityMaxInvPt = cms.double(100),
+    qualityMinTheta = cms.double(0.01),
+    qualityMaxR = cms.double(120),
+    qualityMaxZ = cms.double(280),
+    qualityMaxPosErr = cms.double(100),
+    qualitySignPt = cms.bool(True),
+    NavigationSchool = cms.ESInputTag('', 'SimpleNavigationSchool'),
+    trajectoryInEvent = cms.bool(False),
+    measurementTrackerEvent = cms.InputTag("hltMeasurementTrackerEvent"),
+    mightGet = cms.optional.untracked.vstring
+)
+
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
+(trackingMkFitAlpaka & ~ngtScouting).toReplaceWith(hltInitialStepTracks, _hltInitialStepTracksMkFitAlpaka)
+(trackingMkFitAlpaka & ~ngtScouting & mtd_at_hlt).toModify(hltInitialStepTracks,
+    trajectoryInEvent = True,
+    hitStates = "hltInitialStepTrackCandidatesMkFitFitDevice"
+)
+
+# No TrajectorySeeds and no legacy OT rechits
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltInitialStepTracks,
+    otClustersOnDemand = "hltSiPhase2Clusters",
+    seeds = "",
+    seedCount = "hltInitialStepMkFitSeedsDevice:pixelTrackOfSeed",
+    pcaStates = "hltInitialStepOutConvStates"
+)

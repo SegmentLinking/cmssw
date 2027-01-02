@@ -266,11 +266,15 @@ _phase2LSTmkFit.toModify(highPtTripletStepTrackCandidatesMkFitSeeds,
 )
 _phase2LSTmkFit.toModify(highPtTripletStepTrackCandidatesMkFit,
     stripHits = cms.InputTag("mkFitSiPhase2Hits"),
-    clustersToSkip = cms.InputTag("")
+    clustersToSkip = cms.InputTag(""),
+    buildingRoutine = 'v2p2'
 )
+# MkFinderV2p2 in the LST step: a layer the candidate does not reach counts as a hole for the bare pixel triplets
+# among its seeds, until the first hit beyond the seed, and hits are accepted on the plain chi2
 _phase2LSTmkFit.toModify(highPtTripletStepTrackCandidatesMkFitConfig,
     config = cms.FileInPath('RecoTracker/MkFit/data/mkfit-phase2-lstStep-offline.json'),
-    minPt = cms.double(0)                                                    
+    minPt = cms.double(0),
+    v2p2 = dict(outsideHoleMaxSeedHits = 3, hitChi2TrackFactor = 1.0)
 )
 
 # For Phase2PU140
@@ -503,3 +507,109 @@ _HighPtTripletStepTask_fastSim_phase2 = _HighPtTripletStepTask_fastSim.copy()
 _HighPtTripletStepTask_fastSim_phase2.replace(highPtTripletStep, highPtTripletStepSelector)
 fastSim.toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTask_fastSim)
 (fastSim & trackingPhase2PU140).toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTask_fastSim_phase2)
+
+# Phase 2 LST + mkFit: mkFit final fit instead of the CKF fit
+from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
+from Configuration.Eras.Modifier_phase2_timing_layer_cff import phase2_timing_layer as _phase2_timing_layer
+from RecoTracker.MkFit.MkFitFitProducerDefault_cfi import MkFitFitProducerDefault as _mkFitFitProducer
+from RecoTracker.MkFit.mkFitOutputTrackConverter_cfi import mkFitOutputTrackConverter as _mkFitOutputTrackConverter
+highPtTripletStepTrackCandidatesMkFitFit = _mkFitFitProducer.clone(
+    config = ('', 'highPtTripletStepTrackCandidatesMkFitConfig'),
+    tracks = 'highPtTripletStepTrackCandidatesMkFit',
+    pixelCPE = 'PixelCPEGeneric',
+    storeHitStates = True,
+)
+_highPtTripletStepTracksMkFitFit = _mkFitOutputTrackConverter.clone(
+    mkFitStripHits = 'mkFitSiPhase2Hits',
+    mkFitSeeds = 'highPtTripletStepTrackCandidatesMkFitSeeds',
+    src = 'highPtTripletStepTrackCandidatesMkFitFit',
+    seeds = 'highPtTripletStepSeedsPixelsWithLST',
+    algorithmName = 'highPtTripletStep',
+)
+_phase2LSTmkFitFit = _phase2LSTmkFit & trackingMkFitFit & ~fastSim
+_phase2LSTmkFitFit.toReplaceWith(highPtTripletStepTracks, _highPtTripletStepTracksMkFitFit)
+(_phase2LSTmkFitFit & _phase2_timing_layer).toModify(highPtTripletStepTracks, trajectoryInEvent = True)
+_HighPtTripletStepTask_mkFitFit = HighPtTripletStepTask.copy()
+_HighPtTripletStepTask_mkFitFit.add(highPtTripletStepTrackCandidatesMkFitFit)
+_phase2LSTmkFitFit.toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTask_mkFitFit)
+
+# Phase 2 LST + mkFit: hits, building and final fit of mkFit in Alpaka. The host building stays for the tracking DQM
+# (highPtTripletStepTrackCandidates) and runs only if that is in the job.
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
+from RecoTracker.MkFitAlpaka.mkFitAlpakaOTRecHitsProducer_cfi import mkFitAlpakaOTRecHitsProducer as _mkFitAlpakaOTRecHitsProducer
+from RecoTracker.MkFitAlpaka.mkFitAlpakaEventOfHitsProducer_cfi import mkFitAlpakaEventOfHitsProducer as _mkFitAlpakaEventOfHitsProducer
+from RecoTracker.MkFitAlpaka.mkFitAlpakaBuildProducer_cfi import mkFitAlpakaBuildProducer as _mkFitAlpakaBuildProducer
+from RecoTracker.MkFitAlpaka.mkFitAlpakaFitDeviceProducer_cfi import mkFitAlpakaFitDeviceProducer as _mkFitAlpakaFitDeviceProducer
+from RecoTracker.MkFitAlpaka.mkFitAlpakaOutputTrackConverter_cfi import mkFitAlpakaOutputTrackConverter as _mkFitAlpakaOutputTrackConverter
+mkFitAlpakaOTRecHits = _mkFitAlpakaOTRecHitsProducer.clone(
+    src = 'siPhase2Clusters',
+    seeds = 'highPtTripletStepTrackCandidatesMkFitSeeds',
+)
+mkFitAlpakaEventOfHits = _mkFitAlpakaEventOfHitsProducer.clone(
+    esData = ('', 'mkFitAlpakaES'),
+    pixelSoA = '',
+    pixelRecHits = 'siPixelRecHits',
+    pixelClusters = 'siPixelClusters',
+    otSoA = 'mkFitAlpakaOTRecHits',
+    otSoAQueue = 'mkFitAlpakaOTRecHits:queue',
+    otClusters = 'siPhase2Clusters',
+    seeds = 'highPtTripletStepTrackCandidatesMkFitSeeds',
+)
+highPtTripletStepTrackCandidatesMkFitDevice = _mkFitAlpakaBuildProducer.clone(
+    seeds = 'highPtTripletStepTrackCandidatesMkFitSeeds',
+    trajectorySeeds = 'highPtTripletStepSeedsPixelsWithLST',
+    iterationConfig = ('', 'highPtTripletStepTrackCandidatesMkFitConfig'),
+    eventOfHits = 'mkFitAlpakaEventOfHits',
+    beamSpot = 'offlineBeamSpot',
+    esData = ('', 'mkFitAlpakaES'),
+)
+highPtTripletStepTrackCandidatesMkFitFitDevice = _mkFitAlpakaFitDeviceProducer.clone(
+    tracks = 'highPtTripletStepTrackCandidatesMkFitDevice',
+    tracksQueue = 'highPtTripletStepTrackCandidatesMkFitDevice:queue',
+    eventOfHits = 'mkFitAlpakaEventOfHits',
+    eventOfHitsQueue = 'mkFitAlpakaEventOfHits:queue',
+    pixelHits = 'mkFitSiPixelHits',
+    pixelClusters = 'siPixelClusters',
+    pixelClustersSoA = '',
+    esData = ('', 'mkFitAlpakaES'),
+    storeHitStates = True,
+)
+_highPtTripletStepTracksMkFitAlpaka = _mkFitAlpakaOutputTrackConverter.clone(
+    tracks = 'highPtTripletStepTrackCandidatesMkFitFitDevice',
+    status = ['highPtTripletStepTrackCandidatesMkFitDevice', 'highPtTripletStepTrackCandidatesMkFitFitDevice'],
+    hitStates = 'highPtTripletStepTrackCandidatesMkFitFitDevice',
+    mkFitStripHits = 'mkFitSiPhase2Hits',
+    seeds = 'highPtTripletStepSeedsPixelsWithLST',
+    algorithmName = 'highPtTripletStep',
+)
+_phase2LSTmkFitAlpaka = _phase2LSTmkFit & trackingMkFitAlpaka & ~fastSim
+_phase2LSTmkFitAlpaka.toReplaceWith(highPtTripletStepTracks, _highPtTripletStepTracksMkFitAlpaka)
+(_phase2LSTmkFitAlpaka & _phase2_timing_layer).toModify(highPtTripletStepTracks, trajectoryInEvent = True)
+_HighPtTripletStepTask_mkFitAlpaka = HighPtTripletStepTask.copy()
+_HighPtTripletStepTask_mkFitAlpaka.add(
+    mkFitAlpakaOTRecHits,
+    mkFitAlpakaEventOfHits,
+    highPtTripletStepTrackCandidatesMkFitDevice,
+    highPtTripletStepTrackCandidatesMkFitFitDevice,
+)
+_phase2LSTmkFitAlpaka.toReplaceWith(HighPtTripletStepTask, _HighPtTripletStepTask_mkFitAlpaka)
+
+def _addProcessMkFitAlpakaESProducers(process):
+    process.load('RecoTracker.MkFitAlpaka.mkFitAlpakaESProducers_cff')
+modifyConfigurationForMkFitAlpakaESProducers_ = _phase2LSTmkFitAlpaka.makeProcessModifier(_addProcessMkFitAlpakaESProducers)
+
+# the tracks from the serial copy of LST (alpakaValidationLST) with the same final fit
+highPtTripletStepTrackCandidatesMkFitFitSerialSync = highPtTripletStepTrackCandidatesMkFitFit.clone(
+    tracks = 'highPtTripletStepTrackCandidatesMkFitSerialSync',
+)
+_highPtTripletStepTracksMkFitFitSerialSync = _highPtTripletStepTracksMkFitFit.clone(
+    mkFitSeeds = 'highPtTripletStepTrackCandidatesMkFitSeedsSerialSync',
+    src = 'highPtTripletStepTrackCandidatesMkFitFitSerialSync',
+    seeds = 'highPtTripletStepSeedsPixelsWithLSTSerialSync',
+)
+_phase2LSTmkFitFitValidation = _phase2LSTmkFitValidation & (trackingMkFitFit | trackingMkFitAlpaka) & ~fastSim
+_phase2LSTmkFitFitValidation.toReplaceWith(highPtTripletStepTracksSerialSync,
+                                           _highPtTripletStepTracksMkFitFitSerialSync)
+_HighPtTripletStepTaskSerialSync_mkFitFit = HighPtTripletStepTaskSerialSync.copy()
+_HighPtTripletStepTaskSerialSync_mkFitFit.add(highPtTripletStepTrackCandidatesMkFitFitSerialSync)
+_phase2LSTmkFitFitValidation.toReplaceWith(HighPtTripletStepTaskSerialSync, _HighPtTripletStepTaskSerialSync_mkFitFit)

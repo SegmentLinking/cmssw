@@ -16,3 +16,6 @@ hltLST = cms.EDProducer('LSTProducer@alpaka',
 from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
 trackingLST.toModify(hltLST, nopLSDupClean = False,
                              tcpLSTriplets = False)
+
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltLST, lstInput = 'hltInputLSTDevice')

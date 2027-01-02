@@ -114,6 +114,7 @@ fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltESPBLBFieldMap_cf
 fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltESPTTRHBuilderWithoutRefit_cfi")
 fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltMkFitGeometryESProducer_cfi")
 fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltInitialStepTrackCandidatesMkFitConfig_cfi")
+fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltMkFitAlpakaESProducers_cfi")
 fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltMTDCPEESProducer_cfi")
 fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltMTDTimeCalibESProducer_cfi")
 fragment.load("HLTrigger/Configuration/HLT_75e33/eventsetup/hltMTDTransientTrackingRecHitBuilder_cfi")

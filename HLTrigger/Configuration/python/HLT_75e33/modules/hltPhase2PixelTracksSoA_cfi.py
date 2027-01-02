@@ -233,6 +233,11 @@ hltPhase2PixelTracksSoA = cms.EDProducer('CAHitNtupletAlpakaPhase2OT@alpaka',
     alpaka = cms.untracked.PSet(backend = cms.untracked.string(''))
 )
 
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(hltPhase2PixelTracksSoA,
+    trackerRecHitsSoA = 'hltMkFitAlpakaOTRecHits:ca'
+)
+
 from Configuration.ProcessModifiers.phase2CAVectorHits_cff import phase2CAVectorHits
 from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
 from .hltPhase2PixelTracksSoAWithVectorHits_cfi import hltPhase2PixelTracksSoAWithVectorHits as _hltPhase2PixelTracksSoAWithVectorHits

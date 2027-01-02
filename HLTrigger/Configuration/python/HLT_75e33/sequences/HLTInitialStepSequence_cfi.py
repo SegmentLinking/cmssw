@@ -115,5 +115,120 @@ _HLTInitialStepSequenceMkFitFit = cms.Sequence(
     +HLTInitialStepHPSelectionSequence
 )
 
+# The scouting menus have no mkFit step
 from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
-trackingMkFitFit.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitFit)
+(trackingMkFitFit & ~ngtScouting).toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitFit)
+
+
+# The mkFit hits, building and final fit in Alpaka
+from ..modules.hltInitialStepTrackCandidatesMkFitDevice_cfi import *
+from ..modules.hltInitialStepTrackCandidatesMkFitFitDevice_cfi import *
+from ..sequences.HLTMkFitAlpakaInputSequence_cfi import *
+_HLTInitialStepSequenceMkFitAlpaka = cms.Sequence(
+    hltInitialStepSeeds
+    +hltInputLST
+    +hltLST
+    +hltInitialStepTrajectorySeedsLST
+    +hltInitialStepMkFitSeeds
+    +HLTMkFitAlpakaInputSequence
+    +hltInitialStepTrackCandidatesMkFitDevice
+    +hltInitialStepTrackCandidatesMkFitFitDevice
+    +hltInitialStepTracks
+    +HLTInitialStepHPSelectionSequence
+)
+
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpaka
+_mkFitAlpaka = trackingMkFitAlpaka & ~ngtScouting
+_mkFitAlpaka.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitAlpaka)
+
+# The two sequences with the mkFit final fit also need the module for CPU vs. GPU comparisons
+_HLTHeterogeneousInitialStepSequenceMkFitFit = HLTInitialStepSequence.copy()
+_HLTHeterogeneousInitialStepSequenceMkFitFit += hltInitialStepTrajectorySeedsLSTTracks
+(alpakaValidationHLT & ((trackingMkFitFit & ~ngtScouting) | _mkFitAlpaka)).toReplaceWith(
+    HLTInitialStepSequence, _HLTHeterogeneousInitialStepSequenceMkFitFit
+)
+
+# With the input of LST and the seeds in Alpaka: no TrajectorySeeds, also not for the CPU vs. GPU comparisons
+from ..modules.hltInitialStepMkFitSeedsDevice_cfi import *
+from ..modules.hltInitialStepOutConvStates_cfi import *
+from ..modules.hltInputLSTDevice_cfi import *
+_HLTInitialStepSequenceMkFitAlpakaDeviceSeeds = cms.Sequence(
+    HLTMkFitAlpakaInputSequence
+    +hltInputLSTDevice
+    +hltLST
+    +hltInitialStepMkFitSeedsDevice
+    +hltInitialStepTrackCandidatesMkFitDevice
+    +hltInitialStepTrackCandidatesMkFitFitDevice
+    +hltInitialStepOutConvStates
+    +hltInitialStepTracks
+    +HLTInitialStepHPSelectionSequence
+)
+
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitAlpakaDeviceSeeds)
+
+# CPU vs. GPU validation of the mkFit chain in Alpaka: its SerialSync copy, up to the tracks, always with the host
+# seeds
+hltInitialStepMkFitSeedsSerialSync = hltInitialStepMkFitSeeds.clone(
+    seeds = "hltInitialStepTrajectorySeedsLSTSerialSync"
+)
+hltMkFitAlpakaOTRecHitsSerialSync = makeSerialClone(hltMkFitAlpakaOTRecHits,
+    seeds = "hltInitialStepMkFitSeedsSerialSync",
+    produceCAHits = False
+)
+hltMkFitAlpakaEventOfHitsSerialSync = makeSerialClone(hltMkFitAlpakaEventOfHits,
+    otSoA = "hltMkFitAlpakaOTRecHitsSerialSync",
+    otSoAQueue = "hltMkFitAlpakaOTRecHitsSerialSync:queue",
+    seeds = "hltInitialStepMkFitSeedsSerialSync",
+    producePixelSrcRows = False
+)
+hltInitialStepTrackCandidatesMkFitDeviceSerialSync = makeSerialClone(hltInitialStepTrackCandidatesMkFitDevice,
+    seeds = "hltInitialStepMkFitSeedsSerialSync",
+    trajectorySeeds = "hltInitialStepTrajectorySeedsLSTSerialSync",
+    deviceSeeds = "",
+    pixelSeedStates = "",
+    pixelTrackOfSeed = "",
+    statusInputs = [],
+    eventOfHits = "hltMkFitAlpakaEventOfHitsSerialSync"
+)
+hltInitialStepTrackCandidatesMkFitFitDeviceSerialSync = makeSerialClone(hltInitialStepTrackCandidatesMkFitFitDevice,
+    tracks = "hltInitialStepTrackCandidatesMkFitDeviceSerialSync",
+    tracksQueue = "hltInitialStepTrackCandidatesMkFitDeviceSerialSync:queue",
+    eventOfHits = "hltMkFitAlpakaEventOfHitsSerialSync",
+    eventOfHitsQueue = "hltMkFitAlpakaEventOfHitsSerialSync:queue",
+    pixelHits = "hltMkFitAlpakaEventOfHitsSerialSync:pixelIndexToHit"
+)
+hltInitialStepTracksSerialSync = hltInitialStepTracks.clone()
+_mkFitAlpaka.toModify(hltInitialStepTracksSerialSync,
+    tracks = "hltInitialStepTrackCandidatesMkFitFitDeviceSerialSync",
+    status = ["hltInitialStepTrackCandidatesMkFitDeviceSerialSync",
+              "hltInitialStepTrackCandidatesMkFitFitDeviceSerialSync"],
+    mkFitPixelHits = "hltMkFitAlpakaEventOfHitsSerialSync:pixelIndexToHit",
+    seeds = "hltInitialStepTrajectorySeedsLSTSerialSync",
+    seedCount = "",
+    pcaStates = ""
+)
+from Configuration.ProcessModifiers.mtd_at_hlt_cff import mtd_at_hlt
+(_mkFitAlpaka & mtd_at_hlt).toModify(hltInitialStepTracksSerialSync,
+    hitStates = "hltInitialStepTrackCandidatesMkFitFitDeviceSerialSync"
+)
+_HLTInitialStepSequenceSerialSyncMkFitAlpaka = HLTInitialStepSequenceSerialSync.copy()
+_HLTInitialStepSequenceSerialSyncMkFitAlpaka += cms.Sequence(
+    hltInitialStepMkFitSeedsSerialSync
+    +hltMkFitAlpakaOTRecHitsSerialSync
+    +hltMkFitAlpakaEventOfHitsSerialSync
+    +hltMkFitAlpakaPhase2ClusterIndexToHit
+    +hltInitialStepTrackCandidatesMkFitDeviceSerialSync
+    +hltInitialStepTrackCandidatesMkFitFitDeviceSerialSync
+    +hltInitialStepTracksSerialSync
+)
+(alpakaValidationHLT & _mkFitAlpaka).toReplaceWith(
+    HLTInitialStepSequenceSerialSync, _HLTInitialStepSequenceSerialSyncMkFitAlpaka)
+
+# With the seeds in Alpaka the nominal sequence makes neither the legacy OT rechits nor the host pixel seeds
+from ..modules.hltSiPhase2RecHits_cfi import *
+trackingMkFitAlpakaDeviceSeeds.toModify(hltInputLSTSerialSync, pixelSeeds = ["hltInitialStepSeedsSerialSync"])
+(alpakaValidationHLT & trackingMkFitAlpakaDeviceSeeds).toReplaceWith(HLTInitialStepSequenceSerialSync, cms.Sequence(
+    hltSiPhase2RecHits
+    +HLTInitialStepSequenceSerialSync.copyAndExclude([hltInitialStepTrajectorySeedsLSTTracksSerialSync])
+))

@@ -65,6 +65,16 @@ alpakaValidationHLT.toReplaceWith(HLTPhase2PixelTracksAndVerticesSequenceSerialS
     )
 )
 
+# The OT rechits of the mkFit chain in Alpaka are also the ones of the pixel tracks
+from ..modules.hltMkFitAlpakaOTRecHits_cfi import hltMkFitAlpakaOTRecHits
+from Configuration.ProcessModifiers.trackingMkFitAlpaka_cff import trackingMkFitAlpakaDeviceSeeds
+trackingMkFitAlpakaDeviceSeeds.toModify(HLTPhase2PixelTracksAndVerticesSequence,
+    lambda s: s.replace(hltPhase2OtRecHitsSoA, hltMkFitAlpakaOTRecHits)
+)
+trackingMkFitAlpakaDeviceSeeds.toModify(HLTPhase2PixelTracksAndVerticesSequenceSerialSync,
+    lambda s: s.replace(hltPhase2OtRecHitsSoA, hltMkFitAlpakaOTRecHits)
+)
+
 from Configuration.ProcessModifiers.hltPhase2LegacyTracking_cff import hltPhase2LegacyTracking
 _HLTPhase2PixelTracksAndVerticesSequenceLegacy = cms.Sequence(
     hltPhase2PixelTracksSeedLayers
